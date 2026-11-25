@@ -32,6 +32,11 @@ export const COLLECTIONS = {
   freshness: "veille",
   /** Calendrier des sorties de la semaine (un document par jour). */
   calendar: "calendriers",
+  /**
+   * Le plan de Miaw : un document par fiche (film/série) annoncée dans son
+   * sitemap. C'est lui qui décide de ce que le catalogue a le droit de montrer.
+   */
+  miawCatalogue: "miawCatalogue",
 } as const;
 
 /**

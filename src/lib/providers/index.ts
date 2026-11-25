@@ -48,11 +48,22 @@ export type ProviderDefinition = {
  * - **Cinestream** : ses serveurs ne servent pas de VF malgré ce qu'annonce
  *   le site (One Piece sort en japonais). Une source annoncée VF qui joue
  *   autre chose est pire qu'une source absente.
+ * - **Anime-Sama, Purstream, Coflix, Franime** : retirées quand Miaw est
+ *   devenue la seule source du site (son catalogue décide des fiches).
  *
  * Pour rallumer une source, retirer son identifiant d'ici : le filtre en fin
  * de `PROVIDERS` s'en occupe.
  */
-export const DISABLED_PROVIDERS = new Set<string>(["vidzy", "cinestream"]);
+export const DISABLED_PROVIDERS = new Set<string>([
+  "vidzy",
+  "cinestream",
+  // Le catalogue du site est celui de Miaw : les autres sources serviraient
+  // des fiches qu'il ne connaît pas, ou un autre flux que celui choisi.
+  "anime-sama",
+  "purstream",
+  "coflix",
+  "franime",
+]);
 
 export const PROVIDERS: ProviderDefinition[] = ([
   {
