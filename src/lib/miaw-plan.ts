@@ -1,0 +1,362 @@
+/**
+ * Le catalogue Miaw, tel quel — Miaw EST le catalogue.
+ *
+ * Le site ne montre plus ce que TMDB propose (des dizaines de milliers de
+ * fiches dont Miaw ne possède rien) : il montre ce que Miaw diffuse, et rien
+ * d'autre. Chaque liste de Miaw (`/?sort=…&page=n`, 40 fiches par page) est lue
+ * dans son HTML : le payload RSC y écrit pour chaque carte un objet
+ * `{"kind":"series","id":300523,"slug":"the-blue-road","title":"…",
+ *   "posterPath":"/x.jpg","year":2026,"voteAverage":7.6}`.
+ *
+ * L'`id` est le tmdbId, le `posterPath` un chemin TMDB : Miaw s'appuie sur TMDB
+ * pour les images, mais c'est bien son plan qui décide de ce qui existe ici.
+ *
+ * Résultat mis en cache : 30 min en mémoire, et une copie Mongo pour survivre à
+ * un redémarrage. La veille (voir `src/lib/freshness.ts`) peut forcer le
+ * rafraîchissement.
+ */
+
+import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import type { AnimeSummary } from "@/lib/anime-types";
+import type { MediaType } from "@/lib/providers/types";
+
+const SITE = "https://miaw.tv";
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/** Une fiche du catalogue, telle que Miaw l'affiche. */
+export type CatalogueEntry = {
+  id: string; // `tv-37854` / `movie-1726`
+  mediaType: MediaType;
+  tmdbId: number;
+  slug: string;
+  title: string;
+  posterPath: string | null;
+  year: number | null;
+  voteAverage: number | null;
+};
+
+export type CatalogueSort = "recent" | "az" | "rating";
+
+type MiawDoc = CatalogueEntry & {
+  _id: string;
+  sort: CatalogueSort;
+  rank: number;
+  seen: number;
+};
+
+const PAGE_SIZE = 40;
+/** Miaw s'arrête autour de 145 pages de séries et 640 de films. */
+const MAX_PAGES = 700;
+
+const memory = () => {
+  const g = globalThis as unknown as {
+    __miawPlan?: {
+      lists: Record<string, { at: number; items: CatalogueEntry[] }>;
+      building?: Record<string, Promise<CatalogueEntry[] | null>>;
+    };
+  };
+  g.__miawPlan ??= { lists: {} };
+  return g.__miawPlan;
+};
+
+const LIST_TTL = 30 * 60_000;
+
+/** Extrait les fiches d'une page de liste Miaw. */
+export function parseMiawList(html: string): CatalogueEntry[] {
+  const text = html.replace(/\\"/g, '"');
+  const pattern =
+    /\{"kind":"(series|movie)","id":(\d+),"slug":"([^"]+)","title":"((?:[^"\\]|\\.)*)","posterPath":(null|"(?:[^"\\]|\\.)*"),"year":(\d{4}|null),"voteAverage":([\d.]+|null)\}/g;
+  const out: CatalogueEntry[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(pattern)) {
+    const mediaType: MediaType = match[1] === "movie" ? "movie" : "tv";
+    const tmdbId = Number(match[2]);
+    if (!Number.isFinite(tmdbId) || tmdbId <= 0) continue;
+    const id = `${mediaType === "movie" ? "movie" : "tv"}-${tmdbId}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      mediaType,
+      tmdbId,
+      slug: match[3]!,
+      title: match[4]!.replace(/\\"/g, '"').trim(),
+      posterPath: match[5] === "null" ? null : match[5]!.slice(1, -1),
+      year: match[6] === "null" ? null : Number(match[6]),
+      voteAverage: match[7] === "null" ? null : Number(match[7]),
+    });
+  }
+  return out;
+}
+
+async function fetchListPage(
+  kind: "series" | "movies",
+  sort: CatalogueSort,
+  page: number,
+  signal?: AbortSignal,
+): Promise<CatalogueEntry[]> {
+  const url = `${SITE}/${kind}?sort=${sort}&page=${page}`;
+  try {
+    const response = await fetch(url, {
+      headers: { "User-Agent": UA, Accept: "text/html" },
+      signal: signal ?? AbortSignal.timeout(15_000),
+      cache: "no-store",
+    });
+    if (!response.ok) return [];
+    return parseMiawList(await response.text());
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Toutes les fiches d'un tri, séries et films confondus.
+ *
+ * `budgetMs` borne le temps passé : une page complète coûte ~1 s, et l'accueil
+ * ne peut pas attendre 700 pages. On garde donc la copie Mongo quand elle
+ * existe, et on ne reconstruit en entier que sur demande explicite
+ * (`refreshPlan`).
+ */
+async function buildList(
+  sort: CatalogueSort,
+  options: { budgetMs?: number; signal?: AbortSignal; from?: number; to?: number; into?: Map<string, CatalogueEntry> } = {},
+): Promise<CatalogueEntry[]> {
+  const started = Date.now();
+  const budget = options.budgetMs ?? 60_000;
+  const merged = options.into ?? new Map<string, CatalogueEntry>();
+  const out: CatalogueEntry[] = [];
+  const seen = new Set<string>(merged.keys());
+  for (const kind of ["series", "movies"] as const) {
+    for (let page = options.from ?? 1; page <= (options.to ?? MAX_PAGES); page += 1) {
+      if (Date.now() - started > budget) return out;
+      const items = await fetchListPage(kind, sort, page, options.signal);
+      // Page vide = fin de la liste (Miaw renvoie 2 fiches sur les pages hors
+      // limite : 40 ou rien ne sont les seules réponses valables).
+      if (items.length === 0) break;
+      for (const item of items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        out.push(item);
+      }
+      if (items.length < PAGE_SIZE) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Le plan COMPLET de Miaw.
+ *
+ * Aucun tri ne suffit : `?sort=recent` s'arrête à 5 920 séries mais ne montre
+ * que 160 films, `?sort=az` donne 2 319 films, `?sort=rating` en ajoute
+ * d'autres. Mesuré sur Miaw : l'union des trois tris fait **9 864 fiches**
+ * (5 920 séries, 3 944 films). C'est cet ensemble qui décide du catalogue.
+ */
+async function buildEverything(options: { budgetMs?: number; signal?: AbortSignal } = {}): Promise<CatalogueEntry[]> {
+  const started = Date.now();
+  const budget = options.budgetMs ?? 20 * 60_000;
+  const merged = new Map<string, CatalogueEntry>();
+  for (const sort of ["recent", "az", "rating"] as CatalogueSort[]) {
+    if (Date.now() - started > budget) break;
+    const items = await buildList(sort, { budgetMs: budget - (Date.now() - started), signal: options.signal, into: merged });
+    for (const item of items) merged.set(item.id, item);
+  }
+  return [...merged.values()];
+}
+
+/** Lit la copie Mongo du plan (écrite par la veille). */
+async function readPlanFromDb(sort: CatalogueSort): Promise<CatalogueEntry[] | null> {
+  try {
+    const db = await getDb();
+    const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
+    const total = await collection.estimatedDocumentCount();
+    if (total === 0) return null;
+    const docs = await collection.find({ sort }).sort({ rank: 1 }).toArray();
+    if (docs.length < 100) return null;
+    return docs.map((doc) => ({
+      id: doc.id,
+      mediaType: doc.mediaType,
+      tmdbId: doc.tmdbId,
+      slug: doc.slug,
+      title: doc.title,
+      posterPath: doc.posterPath,
+      year: doc.year,
+      voteAverage: doc.voteAverage,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Le plan Miaw pour un tri donné, du plus rapide au plus complet :
+ * mémoire → Mongo → Miaw lui-même (budget court).
+ */
+export async function miawPlan(sort: CatalogueSort = "az"): Promise<CatalogueEntry[]> {
+  const mem = memory();
+  const hit = mem.lists[sort];
+  if (hit && Date.now() - hit.at < LIST_TTL) return hit.items;
+
+  const fromDb = await readPlanFromDb(sort);
+  if (fromDb) {
+    mem.lists[sort] = { at: Date.now(), items: fromDb };
+    return fromDb;
+  }
+  const built = await buildList(sort, { budgetMs: 25_000 });
+  if (built.length > 0) mem.lists[sort] = { at: Date.now(), items: built };
+  return built;
+}
+
+/**
+ * Reconstruit le plan complet chez Miaw et l'écrit en base.
+ *
+ * C'est l'opération longue (quelques minutes pour ~28 000 fiches) : elle est
+ * appelée par la veille, jamais par une page.
+ */
+export async function refreshPlan(options: { sort?: CatalogueSort } = {}): Promise<{ entries: number; wrote: number }> {
+  const sort = options.sort ?? "az";
+  const entries = await buildEverything({ budgetMs: 20 * 60_000 });
+  if (entries.length === 0) return { entries: 0, wrote: 0 };
+  const db = await getDb();
+  const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
+  await collection.createIndex({ sort: 1, rank: 1 });
+  await collection.createIndex({ id: 1 });
+  await collection.deleteMany({ sort });
+  const docs: MiawDoc[] = entries.map((entry, rank) => ({
+    ...entry,
+    _id: `${sort}:${entry.id}`,
+    sort,
+    rank,
+    seen: Date.now(),
+  }));
+  for (let i = 0; i < docs.length; i += 2000) {
+    await collection.insertMany(docs.slice(i, i + 2000), { ordered: false }).catch(() => undefined);
+  }
+  const mem = memory();
+  mem.lists[sort] = { at: Date.now(), items: entries };
+  return { entries: entries.length, wrote: docs.length };
+}
+
+/** Une fiche par identifiant, sans savoir à quel tri elle appartient. */
+export async function miawEntry(id: string): Promise<CatalogueEntry | null> {
+  const plan = await miawPlan("az");
+  return plan.find((entry) => entry.id === id) ?? null;
+}
+
+/** Nombre de fiches connues, pour l'affichage « X titres disponibles ». */
+export async function miawPlanSize(): Promise<number> {
+  const plan = await miawPlan("az");
+  return plan.length;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Ce que le site affiche                                                     */
+/* -------------------------------------------------------------------------- */
+
+/** Affiche TMDB d'un chemin Miaw (`/abc.jpg` → URL `w500`). */
+function posterUrl(path: string | null): string | null {
+  if (!path) return null;
+  return `https://image.tmdb.org/t/p/w500${path}`;
+}
+
+/** Une fiche Miaw → une carte du site (le format qu'attendent les composants). */
+export function entryToSummary(entry: CatalogueEntry): AnimeSummary {
+  return {
+    id: entry.id,
+    titre: entry.title,
+    autresNoms: [],
+    type: entry.mediaType === "movie" ? "Film" : "Série",
+    synopsis: "",
+    affiche: posterUrl(entry.posterPath),
+    banniere: null,
+    logo: null,
+    genres: [],
+    score: entry.voteAverage ?? 0,
+    date: entry.year ? `${entry.year}-01-01` : "",
+  };
+}
+
+/** Normalisation pour la recherche : sans accents, en minuscules. */
+function normalize(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Une page de catalogue, dans l'ordre de Miaw.
+ *
+ * Aucun appel TMDB : tout vient du plan. Miaw est trié par ajout, du plus
+ * récent au plus ancien, ce qui est justement l'ordre que le site veut.
+ */
+export async function miawCataloguePage(options: {
+  q?: string;
+  mediaType?: MediaType | "all";
+  sort?: string | null;
+  page?: number;
+  pageSize?: number;
+} = {}): Promise<{
+  items: AnimeSummary[];
+  total: number;
+  page: number;
+  pages: number;
+  pageSize: number;
+  genres: Array<{ name: string; count: number }>;
+  totalCatalog: number;
+}> {
+  const plan = await miawPlan("recent");
+  const pageSize = Math.max(1, Math.min(60, options.pageSize ?? 24));
+  const wanted = normalize(options.q ?? "");
+  let items = plan;
+  if (options.mediaType && options.mediaType !== "all") {
+    items = items.filter((entry) => entry.mediaType === options.mediaType);
+  }
+  if (wanted) {
+    // Tous les mots doivent apparaître, dans le titre ou le slug.
+    const words = wanted.split(" ").filter(Boolean);
+    items = items.filter((entry) => {
+      const haystack = `${normalize(entry.title)} ${normalize(entry.slug)}`;
+      return words.every((word) => haystack.includes(word));
+    });
+  }
+  if (options.sort === "az") {
+    items = [...items].sort((a, b) => a.title.localeCompare(b.title, "fr"));
+  } else if (options.sort === "note") {
+    items = [...items].sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0));
+  }
+  const total = items.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.max(1, Math.min(pages, Math.floor(options.page ?? 1)));
+  const slice = items.slice((page - 1) * pageSize, page * pageSize);
+  return {
+    items: slice.map(entryToSummary),
+    total,
+    page,
+    pages,
+    pageSize,
+    genres: [],
+    totalCatalog: plan.length,
+  };
+}
+
+/**
+ * Les nouveautés de Miaw : les fiches les plus récemment ajoutées à son
+ * catalogue, séries et films mêlés.
+ */
+export async function miawNewReleases(limit = 24): Promise<AnimeSummary[]> {
+  const plan = await miawPlan("recent");
+  return plan.slice(0, Math.max(1, Math.min(200, limit))).map(entryToSummary);
+}
+
+/** Les mieux notées du plan (`?sort=rating` chez Miaw). */
+export async function miawTopRated(limit = 12): Promise<AnimeSummary[]> {
+  const plan = await miawPlan("rating");
+  return plan.slice(0, Math.max(1, Math.min(200, limit))).map(entryToSummary);
+}
+
+export const __miawPlanInternals = { parseMiawList, SITE };

@@ -18,6 +18,7 @@ import {
   tmdbGenreStats,
 } from "./catalogue-tmdb";
 import { orderedSeasons } from "./media-layout";
+import { miawCataloguePage } from "./miaw-plan";
 import { imageUrl, localeParams, tmdbCached, tmdbGet, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
 
 export type { MediaType };
@@ -328,15 +329,23 @@ export async function searchCatalog(params: {
   sort?: string;
   page?: number;
 }): Promise<CatalogResult> {
-  // Catalogue TMDB : recherche, genre, tri et pagination servis par l'API.
-  const page = await queryCatalogueTmdb({
+  // Catalogue = ce que MIAW diffuse. TMDB ne sert plus qu'à habiller une fiche
+  // qu'on ouvre (titre, synopsis, saisons) : la liste, elle, sort du plan Miaw,
+  // donc plus aucune fiche « disponible nulle part ».
+  const kind = params.type === "film" || params.type === "movie"
+    ? "movie"
+    : params.type === "serie" || params.type === "series" || params.type === "tv"
+      ? "tv"
+      : "all";
+  const page = await miawCataloguePage({
     q: params.q,
-    genre: params.genre,
+    mediaType: kind,
     sort: params.sort,
     page: params.page,
+    pageSize: PAGE_SIZE,
   });
   return {
-    items: await filterAvailable(page.items),
+    items: page.items,
     total: page.total,
     page: page.page,
     pages: page.pages,

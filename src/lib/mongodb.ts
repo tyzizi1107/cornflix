@@ -37,6 +37,13 @@ export const COLLECTIONS = {
    * sitemap. C'est lui qui décide de ce que le catalogue a le droit de montrer.
    */
   miawCatalogue: "miawCatalogue",
+  /**
+   * Le catalogue complet tel que Miaw l'affiche (tri + rang) : titre, année,
+   * note et affiche viennent de là, plus de TMDB.
+   */
+  miawPlan: "miawPlan",
+  /** Repères d'ouverture / générique appris pour un épisode. */
+  markers: "reperes",
 } as const;
 
 /**
