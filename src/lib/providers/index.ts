@@ -14,6 +14,7 @@ import { catalogId, getTitlesForProviders, isTmdbNotFound, parseCatalogId, type 
 import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/availability";
 import { extractAnimeSamaStreams } from "./anime-sama";
 import { extractCinestreamStreams } from "./cinestream";
+import { extractCoflixStreams } from "./coflix";
 import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
@@ -74,6 +75,18 @@ export const PROVIDERS: ProviderDefinition[] = [
     category: "general",
     timeoutMs: 14_000,
     extract: extractPurstreamStreams,
+  },
+  {
+    // Films et séries VF + VOSTFR. Pas de compte : ses embeds (Vidzy,
+    // Uqload, Doodstream, Kokoflix) passent par les résolveurs du site.
+    // Recherche : `/filter?keyword=` (les autres paramètres renvoient tout).
+    id: "coflix",
+    label: "Coflix",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 26_000,
+    extract: extractCoflixStreams,
   },
   {
     // Films et séries en VF. Le site réserve ses flux aux comptes : les
