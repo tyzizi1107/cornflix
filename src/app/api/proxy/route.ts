@@ -22,6 +22,15 @@ const TIMEOUT_MS = 60_000;
  * `scripts/curl-impersonate.py` (`curl_cffi`, `impersonate="chrome"`).
  */
 const IMPERSONATE_HOSTS = /(?:tnmr\.org|owphbf24\.com|cloudwindow-route\.com|sprintcdn\.|vmnow\.online|vmget\.online)$/i;
+
+/**
+ * CDN qui répondent une AUTRE CHOSE selon le `Referer` : uqload sert le vrai
+ * segment à qui n'envoie pas de Referer, et une page « Premium » (playlist de
+ * 105 o) à qui envoie celui du site émetteur. Constaté sur Miaw : le même
+ * segment faisait 376 Ko sans Referer et 105 o avec. Pour ces hôtes, le
+ * Referer du site source est retiré (le User-Agent Chrome reste).
+ */
+const REFERER_SENSITIVE_HOSTS = /(?:^|\.)uqload\.(?:vc|to|com|org)$/i;
 const IMPERSONATE_SCRIPT = path.join(process.cwd(), "scripts", "curl-impersonate.py");
 const IMPERSONATE_PYTHON = process.env.CURL_CFFI_PYTHON ?? "python3";
 
@@ -166,8 +175,13 @@ export async function GET(request: Request) {
     Accept: "*/*",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
   };
-  const referer = requestUrl.searchParams.get("referer");
-  const origin = requestUrl.searchParams.get("origin");
+  const sentReferer = requestUrl.searchParams.get("referer");
+  const sentOrigin = requestUrl.searchParams.get("origin");
+  // Voir REFERER_SENSITIVE_HOSTS : ces CDN renvoient une page d'attente
+  // « Premium » dès qu'ils reconnaissent le site émetteur.
+  const dropReferer = REFERER_SENSITIVE_HOSTS.test(target.hostname);
+  const referer = dropReferer ? null : sentReferer;
+  const origin = dropReferer ? null : sentOrigin;
   if (referer) headers.Referer = referer;
   if (origin) headers.Origin = origin;
   const range = request.headers.get("range");

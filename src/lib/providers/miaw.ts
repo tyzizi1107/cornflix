@@ -211,6 +211,11 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
     const players = parsePlayers(html);
     if (players.length === 0) continue;
 
+    // `taunt/promo` : uqload sert une bande-annonce publicitaire de 30 s à la
+    // place de l'épisode quand on lui présente le Referer du site émetteur
+    // (le proxy le retire, voir `REFERER_SENSITIVE_HOSTS`). Ce qui arrive ici
+    // est une URL déjà résolue : on écarte la promo par prudence.
+    const isPromo = (value: string) => /\/taunt\/promo\//i.test(value);
     const streams: ProviderStream[] = [];
     const seen = new Set<string>();
     for (const player of players) {
@@ -229,7 +234,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       }
       // Les autres types sont des embeds tiers (fxpy, fluxora, wave, cinesrc,
       // vidcore, vidzy) : non résolus ici.
-      if (!url || seen.has(url)) continue;
+      if (!url || isPromo(url) || seen.has(url)) continue;
       seen.add(url);
 
       streams.push({
