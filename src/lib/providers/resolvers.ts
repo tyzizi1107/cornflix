@@ -522,6 +522,16 @@ export async function resolveProviderStream(
 ): Promise<ResolvedStream | null> {
   // Hébergeur connu comme mort : inutile de consommer le budget du provider.
   if (isDeadHost(stream.url)) return null;
+  // Un flux déjà direct mais sans extension (Cinestream : `/api/s/<jeton>`)
+  // porte son type : sans cette branche il n'était ni reconnu ni résolu.
+  if (stream.format && /^https?:\/\//i.test(stream.url)) {
+    return {
+      url: stream.url,
+      type: stream.format,
+      headers: stream.headers ?? {},
+      quality: null,
+    };
+  }
   if (isPlayableUrl(stream.url)) {
     return {
       url: stream.url,

@@ -23,6 +23,11 @@ export type ProviderStream = {
   title?: string;
   /** En-têtes requis pour lire le flux (Referer, Origin…). */
   headers?: Record<string, string>;
+  /**
+   * Type de média quand l'URL ne le dit pas (`/api/s/<jeton>` de Cinestream
+   * sert du HLS sans extension). Sans lui, le résolveur écarte la source.
+   */
+  format?: "hls" | "mp4" | "dash";
   /** Saison/épisode réellement ciblés chez le provider. */
   seasonNumber?: number;
   episodeNumber?: number;

@@ -530,6 +530,17 @@ export function EmbedPlayer({
           const hls = new HlsLib({
             enableWorker: true,
             backBufferLength: 90,
+            // Évite de recharger depuis le début sur un simple ralentissement réseau
+            maxBufferLength: 60,
+            maxMaxBufferLength: 120,
+            maxBufferSize: 60 * 1000 * 1000,
+            maxBufferHole: 0.5,
+            // Tolérance avant de considérer l'erreur comme fatale
+            fragLoadingTimeOut: 30000,
+            manifestLoadingTimeOut: 15000,
+            levelLoadingTimeOut: 15000,
+            // Ne pas abandonner au premier trou de buffer
+            appendErrorMaxRetry: 3,
           });
           hlsRef.current = hls;
           // Le master déclare les pistes audio (VF + japonais dans un même
@@ -588,12 +599,28 @@ export function EmbedPlayer({
           // Une coupure réseau n'est pas une source morte : on recharge la même
           // source plusieurs fois avant d'envisager la suivante.
           let networkRetries = 0;
+          // Un buffer bloqué n'est PAS une erreur fatale : hls.js réessaie de
+          // charger le segment tout seul. On ne fait donc rien ici — c'est ce
+          // qui évitait de repartir au début quand la roue tournait longtemps.
+          hls.on("hlsBufferStalledError" as never, (() => undefined) as never);
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
             if (!data.fatal) return;
+            // Jeton du CDN expiré (403, « play limit » de Vidzy) : recharger
+            // le même manifeste ne sert à rien — il faut un embed NEUF, donc
+            // une nouvelle recherche de source, pas un `startLoad()`.
+            const details = String((data as { details?: string }).details ?? "");
+            const expired = /403|manifestLoadError|levelLoadError|fragLoadError/i.test(details)
+              || /HTTP 403/.test(String((data as { response?: { code?: number } }).response?.code ?? ""));
+            if (expired && data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
+              setNotice("Le flux a expiré — nouvelle source…");
+              handleStreamError();
+              return;
+            }
             if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
               networkRetries += 1;
               if (networkRetries <= 6) {
-                window.setTimeout(() => hls.startLoad(), 800 * networkRetries);
+                // On reprend à la position atteinte, jamais au début.
+                window.setTimeout(() => hls.startLoad(liveTime.current || undefined), 800 * networkRetries);
                 return;
               }
               setError("Le flux s'est interrompu.");
@@ -764,7 +791,15 @@ export function EmbedPlayer({
       // calque restait alors vide alors que les répliques étaient chargées.
       const active = Array.from(video.textTracks).find((track) => track.mode === "hidden")
         ?? Array.from(video.textTracks).find((track) => track.mode === "showing");
-      const cues = active?.activeCues ? Array.from(active.activeCues as unknown as Array<{ text?: string }>) : [];
+      // En mode "hidden", le navigateur NE met PAS à jour `activeCues` :
+      // on filtre nous-mêmes les cues selon le temps courant.
+      // `cues` est `undefined` tant que le .vtt n'est pas chargé (et lève
+      // une TypeError qui faisait tomber tout le lecteur).
+      const allCues = active && active.cues
+        ? Array.from(active.cues) as Array<{ startTime: number; endTime: number; text?: string }>
+        : [];
+      const now = video.currentTime;
+      const cues = allCues.filter((cue) => cue.startTime <= now && cue.endTime > now);
       const next = cues.map((cue) => (cue.text ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
       // Comparaison avec la RÉF, jamais avec l'état : la closure de l'intervalle
       // garde un état périmé, et `current === next` renvoyait toujours l'ancien

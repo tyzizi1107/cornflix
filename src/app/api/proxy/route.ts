@@ -11,7 +11,10 @@ const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 // le CDN de Vidzy renvoie une playlist de variantes au lieu des segments.
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-const TIMEOUT_MS = 20_000;
+// Les segments Vidzy font 1 à 3 Mo et le CDN met 2 à 11 s à les servir :
+// 20 s coupait le téléchargement au milieu et le lecteur recevait une erreur
+// fatale, ce qui le faisait repartir du début.
+const TIMEOUT_MS = 60_000;
 
 /**
  * CDN qui filtrent sur l'empreinte TLS : un `fetch` Node récolte un `403 nginx`
@@ -209,7 +212,11 @@ export async function GET(request: Request) {
     });
 
     if (!response.ok && response.status !== 206) {
-      return NextResponse.json({ error: `Flux indisponible (HTTP ${response.status}).` }, { status: response.status === 404 ? 404 : 502 });
+      // 403 renvoyé par le CDN Vidzy = jeton expiré ou limite du plan gratuit
+      // (`play_limit_box` dans l'embed). On le transmet tel quel pour que le
+      // lecteur puisse redemander un embed neuf au lieu de boucler.
+      const status = response.status === 404 ? 404 : response.status === 403 ? 403 : 502;
+      return NextResponse.json({ error: `Flux indisponible (HTTP ${response.status}).`, upstream: response.status }, { status });
     }
 
     const contentType = response.headers.get("content-type") ?? "";

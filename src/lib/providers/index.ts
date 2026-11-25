@@ -12,6 +12,9 @@
 import { getCatalogueDocument } from "@/lib/catalogue-db";
 import { catalogId, getTitlesForProviders, isTmdbNotFound, parseCatalogId, type MediaType } from "@/lib/animes";
 import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/availability";
+import { extractAnimeSamaStreams } from "./anime-sama";
+import { extractCinestreamStreams } from "./cinestream";
+import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderResult, type ProviderStream } from "./types";
@@ -36,7 +39,7 @@ export type ProviderDefinition = {
 
 export const PROVIDERS: ProviderDefinition[] = [
   {
-    // Seule source du site : Vidzy travaille par tmdbId (aucune recherche de
+    // Source principale : Vidzy travaille par tmdbId (aucune recherche de
     // titre, donc aucun homonyme), films et séries, VF et VOSTFR.
     id: "vidzy",
     label: "Vidzy",
@@ -45,6 +48,44 @@ export const PROVIDERS: ProviderDefinition[] = [
     category: "general",
     timeoutMs: 18_000,
     extract: extractVidzyStreams,
+  },
+  {
+    // Secours. Le CDN de Vidzy ne sert que ~90 s par épisode aux comptes
+    // gratuits (`play_limit_box`, plan « P1 ») : passé le 9ᵉ segment, chaque
+    // requête répond 403 et la lecture ne peut pas continuer. Anime-Sama
+    // publie le même épisode chez ses propres hébergeurs, sans cette coupure
+    // (vérifié : lecture continue à 10 min).
+    id: "anime-sama",
+    label: "Anime-Sama",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "anime",
+    timeoutMs: 22_000,
+    extract: extractAnimeSamaStreams,
+  },
+  {
+    // Films et séries (VF « MULTI »). API JSON sans Cloudflare, flux HLS
+    // directs sur `free.finepulfe.xyz` : aucun embed à résoudre, donc la
+    // source la plus rapide des trois.
+    id: "purstream",
+    label: "Purstream",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 14_000,
+    extract: extractPurstreamStreams,
+  },
+  {
+    // Films et séries en VF. Le site réserve ses flux aux comptes : les
+    // identifiants viennent de `CINESTREAM_EMAIL` / `CINESTREAM_PASSWORD`.
+    // Ses playlists vont au-delà de la limite de Vidzy (segment 201 vérifié).
+    id: "cinestream",
+    label: "Cinestream",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf"],
+    category: "general",
+    timeoutMs: 24_000,
+    extract: extractCinestreamStreams,
   },
 ];
 
