@@ -54,7 +54,9 @@ function rank(a: SubtitleItem, b: SubtitleItem): number {
 
 /** `00:01:31,008` → `00:01:31.008` (le SRT utilise la virgule). */
 function srtTimeToVtt(value: string): string {
-  return value.trim().replace(",", ".");
+  const clean = value.trim().replace(",", ".");
+  // WebVTT exige `HH:MM:SS.mmm` : un SRT peut n'écrire que `MM:SS,mmm`.
+  return /^\d{1,2}:\d{2}\./.test(clean) ? `00:${clean.padStart(9, "0")}` : clean;
 }
 
 /** Convertit un SRT (n'importe quel encodage courant) en WebVTT. */
@@ -68,11 +70,14 @@ export function srtToVtt(body: string): string {
     // Le numéro de séquence est facultatif : on repère la ligne d'horodatage.
     const timingIndex = lines.findIndex((line) => /-->/.test(line));
     if (timingIndex < 0) continue;
-    const [start, end] = lines[timingIndex].split("-->");
-    if (!start || !end) continue;
+    // `00:00:08,450 --> 00:00:10,250` : les deux bornes sont sur la même ligne,
+    // séparées par « --> » ; couper sur l'espace donnait une fin vide, et le
+    // navigateur rejetait TOUT le fichier (readyState 2, zéro réplique).
+    const match = /(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})/.exec(lines[timingIndex] ?? "");
+    if (!match) continue;
     const content = lines.slice(timingIndex + 1).join("\n");
     if (!content.trim()) continue;
-    out.push(`${srtTimeToVtt(start)} --> ${srtTimeToVtt(end.split(" ")[0] ?? end)}`);
+    out.push(`${srtTimeToVtt(match[1]!)} --> ${srtTimeToVtt(match[2]!)}`);
     out.push(content);
     out.push("");
   }

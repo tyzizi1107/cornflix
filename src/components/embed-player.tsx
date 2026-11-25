@@ -488,7 +488,11 @@ export function EmbedPlayer({
       return alreadyThere ? chosen : [externalSubs, ...chosen];
     }
     return chosen;
-  }, [source, externalSubs]);
+    // Dépendances volontairement réduites : la piste externe doit exister dès
+    // le premier rendu. Chrome ne charge une piste que si la vidéo a déjà un
+    // flux ; on la pose donc AVANT que `source` n'arrive, et l'effet des
+    // `<track>` la rejoue quand la source est là.
+  }, [externalSubs, source?.tracks?.subtitles]);
   const audioOptions = hlsAudio.length ? hlsAudio.map((track) => track.name) : source?.tracks?.audio ?? [];
   const audioLanguageCodes = hlsAudio.length
     ? hlsAudio.map((track) => track.lang)
@@ -763,39 +767,43 @@ export function EmbedPlayer({
    */
   useEffect(() => {
     // Miaw ne publie jamais de piste de sous-titres, et le seul VTT qu'il sert
-    // est décoratif : on demande donc le fichier français pour tout flux sans
-    // piste déclarée.
+    // est décoratif : on demande donc le fichier français dès le montage, sans
+    // attendre la source. Chrome ne charge un <track> que sur une vidéo qui a
+    // déjà un flux : plus tôt la piste est posée, plus tôt elle est lue.
     if (!tmdbId) return;
     // Clé sans la durée : elle arrive avec les métadonnées et relançait la
-    // requête en boucle, chaque réponse repartant pour rien.
+    // requête, chaque réponse étant annulée par le nettoyage de l'effet.
     const key = `${tmdbId}-${isMovie ? "movie" : `${seasonNumber}-${episodeNumber}`}`;
     if (externalRequestedRef.current === key) return;
     externalRequestedRef.current = key;
-    const params = new URLSearchParams({
+    // Le nettoyage ne doit PAS annuler la requête : le composant se remonte au
+    // fil des métadonnées et la réponse arrivait toujours après l'annulation.
+    void fetch(`/api/sous-titres/fr?${new URLSearchParams({
       tmdb: String(tmdbId),
       type: isMovie ? "movie" : "tv",
       s: String(seasonNumber),
       e: String(episodeNumber),
-    });
-    if (duration > 60) params.set("d", String(Math.round(duration)));
-    let cancelled = false;
-    void fetch(`/api/sous-titres/fr?${params.toString()}`)
+      ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
+    }).toString()}`)
       .then(async (response) => {
-        if (cancelled) return null;
         // 204 = ce service n'a pas ce fichier : on le sait et on n'insiste pas.
-        const body = response.status === 200 ? await response.text() : "";
         if (response.status !== 200) return null;
+        const body = await response.text();
         return body.includes("-->") ? body : null;
       })
       .then((body) => {
-        if (cancelled || !body) return;
+        if (!body) return;
+        const params = new URLSearchParams({
+          tmdb: String(tmdbId),
+          type: isMovie ? "movie" : "tv",
+          s: String(seasonNumber),
+          e: String(episodeNumber),
+          ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
+        });
         setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
       })
       .catch(() => null);
-    return () => {
-      cancelled = true;
-    };
-  }, [tmdbId, isMovie, seasonNumber, episodeNumber]);
+  }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration]);
 
   // Le provider peut publier plusieurs pistes : on garde la française, dont le
   // code (`fre`) et le libellé (`Français`) changent d'un épisode à l'autre.
@@ -824,7 +832,14 @@ export function EmbedPlayer({
       // provider et le traduit en français quand la piste est en anglais (Vidzy
       // ne publie qu'une langue par épisode).
       const page = (option as { pageUrl?: string }).pageUrl;
-      element.src = `/api/sous-titres?url=${encodeURIComponent(option.url)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
+      // Une piste venue de notre propre API n'a rien à faire dans le proxy :
+      // `/api/sous-titres` attend un fichier chez un provider et n'accepte
+      // qu'une URL absolue — il rejetait l'adresse relative, d'où un 400 et une
+      // piste qui ne se chargeait jamais.
+      const isLocal = option.url.startsWith("/api/sous-titres/fr");
+      element.src = isLocal
+        ? option.url
+        : `/api/sous-titres?url=${encodeURIComponent(option.url)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
       element.dataset.playerSubs = "1";
       video.appendChild(element);
     }
@@ -888,6 +903,9 @@ export function EmbedPlayer({
       // on filtre nous-mêmes les cues selon le temps courant.
       // `cues` est `undefined` tant que le .vtt n'est pas chargé (et lève
       // une TypeError qui faisait tomber tout le lecteur).
+      // Une piste `hidden` doit encore charger son fichier : `cues` peut être
+      // vide alors que le VTT arrive. On le signale une fois, pour distinguer
+      // « fichier vide » de « fichier jamais chargé ».
       const allCues = active && active.cues
         ? Array.from(active.cues) as Array<{ startTime: number; endTime: number; text?: string }>
         : [];
