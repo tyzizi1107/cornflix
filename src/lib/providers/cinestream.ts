@@ -35,6 +35,7 @@ type CinestreamExtract = {
   streamType?: string;
   source?: string;
   subtitles?: Array<{ lang?: string; label?: string; url?: string; language?: string }>;
+  error?: string;
 };
 
 async function login(signal?: AbortSignal): Promise<string | null> {
