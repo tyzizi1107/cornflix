@@ -42,12 +42,17 @@ export type ProviderDefinition = {
  * Sources DÉSACTIVÉES : elles ne sont plus interrogées.
  *
  * - **Vidzy** : son plan gratuit coupe chaque épisode au 9ᵉ segment (~90 s)
- *   et le CDN répond 403 ensuite. Retirée sur demande ; pour la rallumer,
- *   remettre son entrée dans `PROVIDERS` ci-dessous.
+ *   et le CDN répond 403 ensuite.
+ * - **Cinestream** : ses serveurs ne servent pas de VF malgré ce qu'annonce
+ *   le site (One Piece sort en japonais). Une source annoncée VF qui joue
+ *   autre chose est pire qu'une source absente.
+ *
+ * Pour rallumer une source, retirer son identifiant d'ici : le filtre en fin
+ * de `PROVIDERS` s'en occupe.
  */
-export const DISABLED_PROVIDERS = new Set<string>(["vidzy"]);
+export const DISABLED_PROVIDERS = new Set<string>(["vidzy", "cinestream"]);
 
-export const PROVIDERS: ProviderDefinition[] = [
+export const PROVIDERS: ProviderDefinition[] = ([
   {
     // Secours. Le CDN de Vidzy ne sert que ~90 s par épisode aux comptes
     // gratuits (`play_limit_box`, plan « P1 ») : passé le 9ᵉ segment, chaque
@@ -98,7 +103,7 @@ export const PROVIDERS: ProviderDefinition[] = [
     timeoutMs: 24_000,
     extract: extractCinestreamStreams,
   },
-];
+] satisfies ProviderDefinition[] as ProviderDefinition[]).filter((provider) => !DISABLED_PROVIDERS.has(provider.id));
 
 export type StreamQuery = {
   /** `tv-123` / `movie-123` (ou un ancien identifiant). */
