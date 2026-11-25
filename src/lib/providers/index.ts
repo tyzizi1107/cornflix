@@ -15,9 +15,11 @@ import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/av
 import { extractAnimeSamaStreams } from "./anime-sama";
 import { extractCinestreamStreams } from "./cinestream";
 import { extractCoflixStreams } from "./coflix";
+import { extractMiawStreams } from "./miaw";
 import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
+import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderResult, type ProviderStream } from "./types";
 
 export const PROVIDER_TIMEOUT_MS = 22_000;
@@ -71,6 +73,18 @@ export const PROVIDERS: ProviderDefinition[] = ([
     // Films et séries (VF « MULTI »). API JSON sans Cloudflare, flux HLS
     // directs sur `free.finepulfe.xyz` : aucun embed à résoudre, donc la
     // source la plus rapide des trois.
+    // Films, séries et animés, VF et VOSTFR. Le site rend ses lecteurs dans
+    // le HTML ; seuls les flux HLS directs et `api.moviez.ac` sont résolus
+    // (les iframes tierces sont ignorées). Voir `miaw.ts`.
+    id: "miaw",
+    label: "Miaw",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 20_000,
+    extract: extractMiawStreams,
+  },
+  {
     id: "purstream",
     label: "Purstream",
     mediaTypes: ["tv", "movie"],
@@ -392,7 +406,10 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
         embedUrl: stream.url,
         category: categoryById.get(stream.provider) ?? "general",
         host: stream.host ?? host,
-        source: neutralSource(stream.host ?? host),
+        // Le libellé porte la provenance : plusieurs providers servent le même
+        // hébergeur (uqload chez Anime-Sama ET Miaw) et la liste des sources
+        // affichait alors deux entrées identiques.
+        source: `${PROVIDER_LABELS[stream.provider] ?? neutralSource(stream.host ?? host)} · ${neutralSource(stream.host ?? host)}`,
         provider: stream.provider,
         language: stream.language,
         languageLabel: stream.language === "vf" ? "VF" : "VOSTFR",

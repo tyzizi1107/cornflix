@@ -79,6 +79,14 @@ function relayWithImpersonation(
  * forme reste intacte, l'autre est réécrite pour que ses segments passent par
  * le proxy — sinon le lecteur ne lit qu'un fichier de quelques secondes.
  */
+/** Extensions de segments : jamais du texte, quoi qu'annonce le CDN. */
+const SEGMENT_EXT = /\.(?:ts|m4s|mp4|m4v|aac|m4a|mp3|vtt|key|jpg|jpeg|png|webp|webm|cmfv|cmfa)$/i;
+
+function isPlaylistUrl(url: URL, contentType: string): boolean {
+  if (SEGMENT_EXT.test(url.pathname)) return false;
+  return /mpegurl/i.test(contentType) || /\.m3u8(?:[?#]|$)/i.test(url.pathname + url.search);
+}
+
 function isMasterPlaylist(body: string, url: URL): boolean {
   if (!/#EXT-X-STREAM-INF/i.test(body)) return false;
   return /\/\.urlset\/master\.m3u8$/i.test(url.pathname);
@@ -179,7 +187,11 @@ export async function GET(request: Request) {
           { status: relayed.status === 404 ? 404 : 502 },
         );
       }
-      const isPlaylist = /mpegurl/i.test(relayed.contentType) || /\.m3u8(?:[?#]|$)/i.test(target.pathname + target.search);
+      // Un segment `.ts` n'est JAMAIS une playlist, même quand le CDN annonce
+      // `application/vnd.apple.mpegurl` par défaut sur tout son domaine (cas
+      // uqload/Miaw) : le réécrire rendait 230 o de texte au lieu de la vidéo,
+      // et hls.js tombait en `fragParsingError`.
+      const isPlaylist = isPlaylistUrl(target, relayed.contentType);
       const raw = rawRequested && isMasterPlaylist(relayed.body.toString("utf8"), target);
       if (isPlaylist) {
         return new NextResponse(raw ? relayed.body.toString("utf8") : rewritePlaylist(relayed.body.toString("utf8"), target.toString(), requestUrl), {
@@ -220,7 +232,7 @@ export async function GET(request: Request) {
     }
 
     const contentType = response.headers.get("content-type") ?? "";
-    const isPlaylist = /mpegurl/i.test(contentType) || /\.m3u8(?:[?#]|$)/i.test(target.pathname + target.search);
+    const isPlaylist = isPlaylistUrl(target, contentType);
 
     if (isPlaylist) {
       const body = await response.text();

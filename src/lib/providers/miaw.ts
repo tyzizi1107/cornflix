@@ -1,0 +1,256 @@
+/**
+ * Miaw (`miaw.tv`) — films, séries et animés, VF et VOSTFR.
+ *
+ * Le site est en Next.js (App Router) : les fiches sont rendues côté serveur et
+ * les lecteurs sont **dans le HTML**, sérialisés dans le payload RSC. Aucune
+ * API à appeler, aucun BotBlocker : deux `fetch` suffisent.
+ *
+ *   1. `GET /api/search?q=<titre>` → JSON
+ *      `{ data: { titles: [{ kind: "series"|"movie", id: <tmdbId>, slug, title, year, available }] } }`
+ *      `id` **est** le `tmdbId` : le contrôle de cohérence est exact, donc
+ *      aucun homonyme possible.
+ *   2. `GET /series/<slug>/episode/<n>/saison/<s>` (ou `/movies/<slug>`) → HTML
+ *      contenant `"players":[{ entryId, type, language, name, src, … }]`.
+ *
+ * Chaque `player` est un flux possible, mais tous ne sont pas jouables :
+ *
+ * - `type: "blink"` avec `src: "/api/uqload/hd/<code>.m3u8"` → **master HLS
+ *   direct**, la seule entrée qui ne demande aucune résolution d'embed.
+ * - `type: "moviez"` → page `/player2` de `api.moviez.ac` ; son JavaScript
+ *   échange un jeton (`window.P2.t`, valable 15 min) contre le vrai `hls` en
+ *   `POST /api/v2/stream { t }`. Résolu ici : c'est du HLS uqload, sans pub.
+ * - `type: "embed"` / `"vidzy"` → iframes (fxpy, fluxora, wave, cinesrc,
+ *   vidcore, vidzy). Laissées de côté : ce sont des embeds tiers à déjouer,
+ *   et `vidzy` est justement la source qu'on a désactivée pour sa coupure.
+ *
+ * Numérotation : Miaw numérote comme TMDB dans l'URL (`?saison=2` liste les
+ * épisodes 62 à 77 de One Piece), mais `context.episode` arrive parfois en
+ * absolu. On tente donc les deux, et on vérifie la saison renvoyée par le
+ * payload avant de garder le flux.
+ */
+
+import { BASE_HEADERS, fetchText, normalizeTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+
+const SITE = "https://miaw.tv";
+const MOVIEZ = "https://api.moviez.ac";
+
+type MiawSearchItem = {
+  kind?: string;
+  id?: number;
+  slug?: string;
+  title?: string;
+  year?: number;
+  available?: boolean;
+};
+
+type MiawSearchResponse = { data?: { titles?: MiawSearchItem[] } };
+
+type MiawPlayer = {
+  entryId?: string;
+  type?: string;
+  language?: string;
+  name?: string;
+  src?: string;
+  host?: string;
+};
+
+/** `language: "vf" | "vostfr" | "vo"` → la langue qu'on sait étiqueter. */
+function toLanguage(value: string | undefined): ProviderLanguage | null {
+  const raw = (value ?? "").toLowerCase();
+  if (raw === "vf") return "vf";
+  if (raw === "vostfr") return "vostfr";
+  // `vo` : version originale, sous-titrée par défaut chez Miaw.
+  if (raw === "vo") return "vostfr";
+  return null;
+}
+
+async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
+  const response = await fetchText(url, {
+    headers: { ...BASE_HEADERS, Accept: "application/json" },
+    signal,
+    timeoutMs: 6_000,
+  });
+  if (!response?.ok) return null;
+  try {
+    return JSON.parse(response.text) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function getHtml(url: string, signal: AbortSignal): Promise<string | null> {
+  const response = await fetchText(url, {
+    headers: { ...BASE_HEADERS, Accept: "text/html" },
+    signal,
+    timeoutMs: 10_000,
+  });
+  if (!response?.ok) return null;
+  return response.text;
+}
+
+/**
+ * Extrait `"players":[…]` du payload RSC.
+ *
+ * Les objets y sont échappés (`\"`) et l'ordre des clés n'est pas garanti :
+ * on isole le tableau par comptage de crochets, puis on découpe sur `{`.
+ */
+function parsePlayers(html: string): MiawPlayer[] {
+  const text = html.replace(/\\"/g, '"');
+  const start = text.indexOf('"players":[');
+  if (start < 0) return [];
+  const open = text.indexOf("[", start);
+  let depth = 0;
+  let end = open;
+  for (let i = open; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "[") depth += 1;
+    else if (char === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const body = text.slice(open + 1, end);
+  const players: MiawPlayer[] = [];
+  // Chaque lecteur commence par `{"entryId"` ; on découpe là.
+  for (const chunk of body.split(/(?=\{"entryId")/)) {
+    if (!chunk.includes('"entryId"')) continue;
+    const pick = (key: string) => new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(chunk)?.[1];
+    players.push({
+      entryId: pick("entryId"),
+      type: pick("type"),
+      language: pick("language"),
+      name: pick("name"),
+      src: pick("src")?.replace(/\\u0026/g, "&"),
+      host: pick("host"),
+    });
+  }
+  return players;
+}
+
+/** Saison/épisode que la page déclare réellement (`tmdbId`, `season`, `episode`). */
+function parseTarget(html: string): { tmdbId: number | null; season: number | null; episode: number | null } {
+  const text = html.replace(/\\"/g, '"');
+  const target = /"target":\{([^}]{0,200})\}/.exec(text)?.[1];
+  const num = (key: string) => {
+    const value = new RegExp(`"${key}":(\\d+)`).exec(target ?? "")?.[1];
+    return value ? Number(value) : null;
+  };
+  return { tmdbId: num("tmdbId"), season: num("season"), episode: num("episode") };
+}
+
+/**
+ * `api.moviez.ac` : le lecteur ne joue rien tant que le jeton de la page n'a
+ * pas été échangé. `POST /api/v2/stream { t }` rend le vrai master HLS.
+ */
+async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<string | null> {
+  const html = await getHtml(pageUrl, signal);
+  if (!html) return null;
+  const token = /"t":\s*"([^"]+)"/.exec(html)?.[1];
+  if (!token) return null;
+  const response = await fetchText(`${MOVIEZ}/api/v2/stream`, {
+    method: "POST",
+    headers: {
+      ...BASE_HEADERS,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Referer: pageUrl,
+      Origin: MOVIEZ,
+    },
+    body: JSON.stringify({ t: token }),
+    signal,
+    timeoutMs: 10_000,
+  });
+  if (!response?.ok) return null;
+  try {
+    const payload = JSON.parse(response.text) as { hls?: string };
+    return payload.hls && /^https?:\/\//.test(payload.hls) ? payload.hls : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function extractMiawStreams(context: ProviderContext): Promise<ProviderStream[]> {
+  const { titles, season, episode, mediaType, tmdbId, signal } = context;
+  const query = titles[0];
+  if (!query) return [];
+
+  // 1. Recherche. `id` est le tmdbId : on garde la fiche EXACTE, rien d'autre.
+  const search = await getJson<MiawSearchResponse>(`${SITE}/api/search?q=${encodeURIComponent(query)}`, signal);
+  const found = search?.data?.titles ?? [];
+  const wantedKind = mediaType === "tv" ? "series" : "movie";
+  const exact = found.find((item) => item.id === tmdbId && item.available !== false && (item.kind ?? wantedKind) === wantedKind)
+    ?? found.find((item) => item.id === tmdbId && item.available !== false);
+  if (!exact?.slug) return [];
+
+  // 2. Page de lecture. La numérotation de Miaw suit TMDB, mais `episode`
+  //    peut arriver en absolu : on tente la valeur telle quelle puis l'absolu.
+  const pageUrls: string[] = [];
+  if (mediaType === "tv") {
+    const candidates = new Set<number>([Number(episode ?? 1)]);
+    if (context.absoluteEpisode) candidates.add(context.absoluteEpisode);
+    for (const number of candidates) {
+      pageUrls.push(`${SITE}/series/${exact.slug}/episode/${number}/saison/${season ?? 1}`);
+    }
+  } else {
+    // Les films ont leur page de lecture à part (`/film/<slug>/regarder`),
+    // la fiche `/film/<slug>` ne contient aucun lecteur.
+    pageUrls.push(`${SITE}/film/${exact.slug}/regarder`);
+  }
+
+  for (const pageUrl of pageUrls) {
+    const html = await getHtml(pageUrl, signal);
+    if (!html) continue;
+    const target = parseTarget(html);
+    // Garde-fou : la page doit parler du même tmdbId et du même épisode.
+    if (target.tmdbId && target.tmdbId !== tmdbId) continue;
+    if (mediaType === "tv" && target.season != null && target.season !== (season ?? 1)) continue;
+
+    const players = parsePlayers(html);
+    if (players.length === 0) continue;
+
+    const streams: ProviderStream[] = [];
+    const seen = new Set<string>();
+    for (const player of players) {
+      const language = toLanguage(player.language);
+      const src = player.src;
+      if (!language || !src) continue;
+
+      let url: string | null = null;
+      // `blink` sert les séries sous `/api/uqload/…` et les films sous
+      // `/api/miwav/…` : dans les deux cas un master HLS servi par Miaw.
+      if (player.type === "blink" && /^\/api\/(?:uqload|miwav)\/.+\.m3u8/.test(src)) {
+        // Master HLS servi par Miaw lui-même : rien à déchiffrer.
+        url = `${SITE}${src}`;
+      } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
+        url = await resolveMoviez(src, signal);
+      }
+      // Les autres types sont des embeds tiers (fxpy, fluxora, wave, cinesrc,
+      // vidcore, vidzy) : non résolus ici.
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+
+      streams.push({
+        url,
+        provider: "miaw",
+        source: player.name ? `Miaw · ${player.name}` : "Miaw",
+        language,
+        format: "hls",
+        title: `${exact.title ?? query}${mediaType === "tv" ? ` S${target.season ?? season}S${target.episode ?? episode}` : ""} ${language === "vf" ? "VF" : "VOSTFR"}`,
+        seasonNumber: target.season ?? season,
+        episodeNumber: target.episode ?? episode,
+        host: player.host,
+        // Le CDN uqload vérifie le Referer ; Miaw envoie le sien.
+        headers: { Referer: `${SITE}/`, Origin: SITE },
+      });
+    }
+
+    if (streams.length > 0) return streams;
+  }
+
+  return [];
+}
+
+export const __miawInternals = { parsePlayers, parseTarget, toLanguage, normalizeTitle };

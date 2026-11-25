@@ -13,14 +13,7 @@ import type Hls from "hls.js";
 import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-types";
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
-const PROVIDER_LABELS: Record<string, string> = {
-  vidzy: "Vidzy",
-  franime: "Franime",
-  "anime-sama": "Anime-Sama",
-  purstream: "Purstream",
-  cinestream: "Cinestream",
-  coflix: "Coflix",
-};
+import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { useLibrary } from "@/lib/library";
 
 import { CheckIcon, ChevronDownIcon } from "@/components/icons";
