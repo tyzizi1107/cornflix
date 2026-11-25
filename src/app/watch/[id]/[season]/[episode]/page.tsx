@@ -71,6 +71,8 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
       animeId={anime.id}
       // tmdbId : les sous-titres français se retrouvent par cet identifiant.
       tmdbId={parseCatalogId(anime.id)?.tmdbId ?? null}
+      // IntroDB : les vrais repères d'ouverture et de générique, par IMDb.
+      imdbId={anime.imdbId ?? null}
       title={anime.titre}
       seasonSlug={season.slug}
       seasonName={isMovie ? "" : season.name}

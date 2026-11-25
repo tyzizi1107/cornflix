@@ -151,3 +151,120 @@ export async function writeMarkers(key: string, markers: Markers): Promise<void>
     // Sans base, les repères valent pour la session en cours.
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* IntroDB : les vrais repères d'ouverture et de générique                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Une base communautaire de repères : `intro` (générique d'ouverture),
+ * `outro` (générique de fin), `recap`. C'est exactement ce dont les boutons
+ * « Passer l'intro » et « Épisode suivant » ont besoin, au lieu des 90 s
+ * devinées par défaut.
+ *
+ * Mesuré sur l'API ouverte (`https://api.introdb.app`) :
+ *   GET /segments?imdb_id=tt0388629&season=1&episode=1
+ *   → intro 28,8 s → 118,8 s, outro 1382 s → 1422 s
+ *   films : `?imdb_id=…&is_movie=true` (ni saison ni épisode)
+ * Lecture libre, sans clé. `theintrodb.org/api/v1/segments` sert la même chose.
+ */
+export type IntroSegments = {
+  intro: { start: number; end: number } | null;
+  outro: { start: number; end: number } | null;
+  recap: { start: number; end: number } | null;
+  /** La communauté a confirmé qu'il n'y a rien à sauter. */
+  noIntro: boolean;
+  noOutro: boolean;
+};
+
+type RawSegment = { start_sec?: number; end_sec?: number } | null;
+
+type RawSegments = {
+  intro?: RawSegment;
+  outro?: RawSegment;
+  recap?: RawSegment;
+  post_credits?: RawSegment;
+  no_intro?: boolean;
+  no_outro?: boolean;
+};
+
+const INTRODB_ENDPOINTS = ["https://api.introdb.app/segments", "https://theintrodb.org/api/v1/segments"];
+
+const introMemory = () => {
+  const g = globalThis as unknown as { __introdb?: Map<string, { at: number; value: IntroSegments | null }> };
+  g.__introdb ??= new Map();
+  return g.__introdb;
+};
+
+type SegmentDoc = { _id: string; segments: IntroSegments; updated?: Date };
+
+function segmentRange(segment: RawSegment): { start: number; end: number } | null {
+  const start = Number(segment?.start_sec);
+  const end = Number(segment?.end_sec);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+
+export async function fetchIntroSegments(options: {
+  imdbId: string;
+  season?: number | null;
+  episode?: number | null;
+  isMovie?: boolean;
+  signal?: AbortSignal;
+}): Promise<IntroSegments | null> {
+  const { imdbId, season, episode, isMovie } = options;
+  if (!/^tt\d+$/.test(imdbId)) return null;
+
+  const key = isMovie ? `m:${imdbId}` : `t:${imdbId}:${season ?? 1}:${episode ?? 1}`;
+  const cached = introMemory().get(key);
+  if (cached && Date.now() - cached.at < TTL) return cached.value;
+  try {
+    const db = await getDb();
+    const stored = await db.collection<SegmentDoc>(COLLECTIONS.introdb).findOne({ _id: key } as never);
+    if (stored?.segments) {
+      introMemory().set(key, { at: Date.now(), value: stored.segments });
+      return stored.segments;
+    }
+  } catch {
+    // Sans base, l'API répond quand même.
+  }
+
+  const query = isMovie
+    ? `imdb_id=${imdbId}&is_movie=true`
+    : `imdb_id=${imdbId}&season=${season ?? 1}&episode=${episode ?? 1}`;
+  for (const endpoint of INTRODB_ENDPOINTS) {
+    try {
+      const response = await fetch(`${endpoint}?${query}`, {
+        headers: { Accept: "application/json", "User-Agent": "AnimeVision/1.0" },
+        cache: "no-store",
+        signal: options.signal ?? AbortSignal.timeout(6_000),
+      });
+      if (!response.ok) continue;
+      const raw = (await response.json()) as RawSegments;
+      const value: IntroSegments = {
+        intro: segmentRange(raw.intro ?? null),
+        outro: segmentRange(raw.outro ?? null),
+        recap: segmentRange(raw.recap ?? null),
+        noIntro: Boolean(raw.no_intro),
+        noOutro: Boolean(raw.no_outro),
+      };
+      // Un épisode sans repère est une réponse valable : la mémoriser évite de
+      // redemander la même chose à chaque lecture.
+      introMemory().set(key, { at: Date.now(), value });
+      try {
+        const db = await getDb();
+        await db.collection<SegmentDoc>(COLLECTIONS.introdb).updateOne(
+          { _id: key } as never,
+          { $set: { segments: value, updated: new Date() } },
+          { upsert: true },
+        );
+      } catch {
+        // Mémoire seulement.
+      }
+      return value;
+    } catch {
+      // Endpoint suivant.
+    }
+  }
+  return null;
+}

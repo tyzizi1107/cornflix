@@ -44,6 +44,8 @@ export const COLLECTIONS = {
   miawPlan: "miawPlan",
   /** Repères d'ouverture / générique appris pour un épisode. */
   markers: "reperes",
+  /** Repères IntroDB (copie locale, 12 h). */
+  introdb: "introdb",
 } as const;
 
 /**

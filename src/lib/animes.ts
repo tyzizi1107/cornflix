@@ -963,6 +963,9 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
     // Langues réellement présentes dans le catalogue, toutes saisons confondues.
     languages: availableLanguages(seasons),
     absoluteEpisode: absoluteEpisodeResolver(seasons),
+    // Identifiant IMDb : les repères d'ouverture/générique (IntroDB) se
+    // demandent par lui, TMDB le donne dans `external_ids`.
+    imdbId: text(detail.external_ids?.imdb_id) || null,
     // La correspondance TMDB ↔ sagas des sources vit dans `sources.ts`.
     ...numbering,
   };

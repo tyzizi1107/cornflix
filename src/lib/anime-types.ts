@@ -69,6 +69,8 @@ export type AnimeSummary = {
 };
 
 export type AnimeDetail = AnimeSummary & {
+  /** Identifiant IMDb (`tt…`) : repères d'ouverture et générique. */
+  imdbId?: string | null;
   seasons: AnimeSeason[];
   index: SeasonIndex[];
   episodeCount: number;

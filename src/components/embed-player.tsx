@@ -70,6 +70,8 @@ type Props = {
   animeId: string;
   /** Identifiant TMDB : c'est lui qui retrouve les sous-titres français. */
   tmdbId?: number | null;
+  /** Identifiant IMDb : repères d'ouverture et de générique (IntroDB). */
+  imdbId?: string | null;
   title: string;
   seasonSlug: string;
   seasonName: string;
@@ -108,6 +110,7 @@ function formatTime(seconds: number): string {
 export function EmbedPlayer({
   animeId,
   tmdbId,
+  imdbId,
   title,
   seasonSlug,
   seasonName,
@@ -456,6 +459,45 @@ export function EmbedPlayer({
    */
   const [markers, setMarkers] = useState<{ opening: number; ending: number }>({ opening: 90, ending: 90 });
 
+  /**
+   * Vrais repères, demandés à IntroDB (`/api/introdb?imdb=…`) : l'ouverture
+   * (quand le générique est fini) et le générique de fin, épisode par épisode.
+   * Vérifié : One Piece S1E1 → ouverture 28,8 s → 118,8 s, générique 1382 s.
+   */
+  useEffect(() => {
+    if (!imdbId) return;
+    let alive = true;
+    const query = new URLSearchParams({ imdb: imdbId });
+    if (!seasonSlug || seasonSlug === "film") query.set("movie", "1");
+    else {
+      query.set("season", String(seasonNumber));
+      query.set("episode", String(episodeNumber));
+    }
+    fetch(`/api/introdb?${query.toString()}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { intro?: { end: number } | null; outro?: { start: number } | null } | null) => {
+        if (!alive || !data) return;
+        const opening = Number(data.intro?.end);
+        const outro = Number(data.outro?.start);
+        if (Number.isFinite(outro) && outro > 0) introOutroRef.current = true;
+        setMarkers((current) => ({
+          opening: Number.isFinite(opening) && opening > 5 ? Math.round(opening) : current.opening,
+          // `ending` = la position où le générique de fin COMMENCE.
+          ending: Number.isFinite(outro) && outro > 0 ? Math.round(outro) : current.ending,
+        }));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [imdbId, seasonNumber, episodeNumber, seasonSlug]);
+
+  // Les repères arrivent APRÈS la vidéo : sans ce rappel, le bouton « Épisode
+  // suivant » attendait le `timeupdate` suivant, parfois la mauvaise minute.
+  useEffect(() => {
+    refreshMarkersRef.current();
+  }, [markers.opening, markers.ending]);
+
   /** Bouton « Épisode suivant » : visible sur la fin de l'épisode. */
   const [showNextEpisode, setShowNextEpisode] = useState(false);
   /**
@@ -463,6 +505,8 @@ export function EmbedPlayer({
    * boutons de le déclencher sans recâbler tous les écouteurs.
    */
   const refreshMarkersRef = useRef<() => void>(() => undefined);
+  /** `true` dès qu'IntroDB a donné la vraie position du générique de fin. */
+  const introOutroRef = useRef(false);
   const [externalSubs, setExternalSubs] = useState<{ language: string; label: string; url: string } | null>(null);
   const externalRequestedRef = useRef<string | null>(null);
 
@@ -1077,14 +1121,27 @@ export function EmbedPlayer({
       const video = videoRef.current;
       if (!video || !Number.isFinite(video.duration) || video.duration < 120) return;
       const time = video.currentTime;
+      // `ending` vaut 90 (repère par défaut) tant qu'IntroDB n'a rien donné :
+      // dans ce cas c'est une durée avant la fin, pas une position.
+      // Un repère IntroDB (position réelle du générique) est toujours très
+      // inférieur à la durée ; les 90 s par défaut, elles, valent « 90 s avant
+      // la fin ». Comparer les deux à la durée était ambigu (épisode court) :
+      // c'est le drapeau ci-dessous qui tranche.
+      const endingAt = introOutroRef.current
+        ? markers.ending
+        : video.duration - 90;
       setShowNextEpisode(
-        Boolean(nextHref) && (time >= video.duration - markers.ending || time >= video.duration - 10),
+        Boolean(nextHref) && (time >= endingAt || time >= video.duration - 10),
       );
     };
     refreshMarkersRef.current = refreshMarkers;
 
     video.addEventListener("loadedmetadata", onLoaded);
     video.addEventListener("timeupdate", onTime);
+    // Un saut dans la barre de progression ne déclenche pas `timeupdate` assez
+    // vite : sans `seeked`, les boutons n'apparaissaient qu'à la lecture suivante.
+    video.addEventListener("seeked", refreshMarkers);
+    video.addEventListener("durationchange", refreshMarkers);
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
     video.addEventListener("waiting", onWaiting);
@@ -1095,6 +1152,8 @@ export function EmbedPlayer({
     return () => {
       video.removeEventListener("loadedmetadata", onLoaded);
       video.removeEventListener("timeupdate", onTime);
+    video.removeEventListener("seeked", refreshMarkers);
+    video.removeEventListener("durationchange", refreshMarkers);
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);
       video.removeEventListener("waiting", onWaiting);
