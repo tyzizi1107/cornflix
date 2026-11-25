@@ -31,7 +31,7 @@ export type SettingsToggle = {
   value: boolean;
 };
 
-type SectionId = "langue" | "source" | "sous-titres" | "vitesse" | "lecture";
+type SectionId = "langue" | "qualite" | "sous-titres" | "vitesse" | "cadrage" | "lecture";
 
 type SettingsPanelProps = {
   /** Langue regardée (VF / VOSTFR). */
@@ -39,17 +39,19 @@ type SettingsPanelProps = {
   /** Libellé de la source en cours, affiché sous le titre. */
   sourceLabel: string;
   languages: SettingsChoice[];
-  sources: SettingsChoice[];
+  qualities: SettingsChoice[];
+  framings: SettingsChoice[];
   subtitles: SettingsChoice[];
   speeds: SettingsChoice[];
   toggles: SettingsToggle[];
-  /** Nombre de sources disponibles, pour n'afficher la section que s'il y en a. */
-  hasSources: boolean;
+  /** N'afficher la section des qualités que si le flux en propose plusieurs. */
+  hasQualities: boolean;
   hasSubtitles: boolean;
   hasToggles: boolean;
   /** `true` quand la piste audio est choisie dans le flux (plusieurs pistes). */
   onLanguage: (key: string) => void;
-  onSource: (key: string) => void;
+  onQuality: (key: string) => void;
+  onFraming: (key: string) => void;
   onSubtitle: (key: string) => void;
   onSpeed: (key: string) => void;
   onToggle: (key: string) => void;
@@ -58,16 +60,18 @@ type SettingsPanelProps = {
 
 const NAV: Array<{ id: SectionId; label: string; icon: string }> = [
   { id: "langue", label: "Langue", icon: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.9 6h-2.5a12 12 0 0 0-1.2-3.1A8 8 0 0 1 18.9 8ZM12 4c.7 1 1.3 2.3 1.7 4h-3.4C10.7 6.3 11.3 5 12 4ZM4.3 14a8 8 0 0 1 0-4h2.9a18 18 0 0 0 0 4Zm.8 2h2.5c.3 1.1.7 2.2 1.2 3.1A8 8 0 0 1 5.1 16Zm2.5-8H5.1a8 8 0 0 1 3.7-3.1A12 12 0 0 0 7.6 8ZM12 20c-.7-1-1.3-2.3-1.7-4h3.4c-.4 1.7-1 3-1.7 4Zm2.1-6H9.9a16 16 0 0 1 0-4h4.2a16 16 0 0 1 0 4Zm.5 5.1c.5-.9.9-2 1.2-3.1h2.5a8 8 0 0 1-3.7 3.1ZM16.8 14a18 18 0 0 0 0-4h2.9a8 8 0 0 1 0 4Z" },
-  { id: "source", label: "Source", icon: "M4 5h16v12H4Zm0 14h16v2H4Z" },
+  { id: "qualite", label: "Qualité", icon: "M4 5h16v12H4Zm0 14h16v2H4Z" },
   { id: "sous-titres", label: "Sous-titres", icon: "M3 5h18v14H3Zm3 9h4v2H6Zm6 0h6v2h-6ZM6 10h2v2H6Zm4 0h8v2h-8Z" },
+  { id: "cadrage", label: "Zoom", icon: "M4 9V4h5v2H6v3Zm11-5h5v5h-2V6h-3ZM4 15h2v3h3v2H4Zm14 0h2v5h-5v-2h3Z" },
   { id: "vitesse", label: "Vitesse", icon: "M12 4a8 8 0 1 0 8 8h-2a6 6 0 1 1-6-6Zm1 2v6l5 3 .9-1.5-4-2.3V6Z" },
   { id: "lecture", label: "Lecture", icon: "M8 5v14l11-7Z" },
 ];
 
 const HINTS: Record<SectionId, string> = {
   langue: "Le choix s'applique tout de suite et reste pour les épisodes suivants.",
-  source: "Une autre provenance pour la même vidéo.",
+  qualite: "Selon la connexion, ou la plus nette disponible.",
   "sous-titres": "Le choix est retenu d'un épisode à l'autre.",
+  cadrage: "Comment l'image remplit l'écran.",
   vitesse: "Ne change pas la qualité du flux.",
   lecture: "Réglages enregistrés sur votre compte.",
 };
@@ -112,22 +116,24 @@ export function PlayerSettings({
   language,
   sourceLabel,
   languages,
-  sources,
+  qualities,
+  framings,
   subtitles,
   speeds,
   toggles,
-  hasSources,
+  hasQualities,
   hasSubtitles,
   hasToggles,
   onLanguage,
-  onSource,
+  onQuality,
+  onFraming,
   onSubtitle,
   onSpeed,
   onToggle,
   onClose,
 }: SettingsPanelProps) {
   const sections = NAV.filter((entry) => {
-    if (entry.id === "source") return hasSources;
+    if (entry.id === "qualite") return hasQualities;
     if (entry.id === "sous-titres") return hasSubtitles;
     if (entry.id === "lecture") return hasToggles;
     return true;
@@ -136,14 +142,16 @@ export function PlayerSettings({
 
   const rows: Record<SectionId, SettingsChoice[]> = {
     langue: languages,
-    source: sources,
+    qualite: qualities,
+    cadrage: framings,
     "sous-titres": subtitles,
     vitesse: speeds,
     lecture: [],
   };
   const handlers: Record<SectionId, (key: string) => void> = {
     langue: onLanguage,
-    source: onSource,
+    qualite: onQuality,
+    cadrage: onFraming,
     "sous-titres": onSubtitle,
     vitesse: onSpeed,
     lecture: onToggle,

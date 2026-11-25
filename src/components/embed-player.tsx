@@ -342,6 +342,16 @@ export function EmbedPlayer({
   /** Pistes audio annoncées par le flux HLS en cours (vide = piste unique). */
   const [hlsAudio, setHlsAudio] = useState<Array<{ name: string; lang: string }>>([]);
   /**
+   * Qualités réellement encodées dans le flux, de la meilleure à la moins
+   * bonne. Elles ne viennent plus d'une « autre source » : un seul fichier Miaw
+   * porte 360p, 480p, 720p… et le lecteur choisit la variante.
+   */
+  const [levels, setLevels] = useState<Array<{ index: number; height: number; label: string }>>([]);
+  /** Qualité choisie : `-1` = automatique (le lecteur suit la bande passante). */
+  const [levelChoice, setLevelChoice] = useState<number>(-1);
+  /** Cadrage de l'image : le lecteur garde ses bandes noires, remplit ou couvre. */
+  const [fit, setFit] = useState<"contain" | "fill" | "cover">("contain");
+  /**
    * Réglage « sous-titres automatiques » du compte : `true` = toujours actifs,
    * `false` = jamais, `null` = suivre la langue lue (VOSTFR sous-titré, VF non).
    */
@@ -445,8 +455,7 @@ export function EmbedPlayer({
    * et un générique de fin de 90 s, les durées les plus courantes.
    */
   const [markers, setMarkers] = useState<{ opening: number; ending: number }>({ opening: 90, ending: 90 });
-  /** Bouton « Passer l'intro » : visible seulement pendant le générique. */
-  const [showSkipIntro, setShowSkipIntro] = useState(false);
+
   /** Bouton « Épisode suivant » : visible sur la fin de l'épisode. */
   const [showNextEpisode, setShowNextEpisode] = useState(false);
   /**
@@ -614,6 +623,17 @@ export function EmbedPlayer({
             // Une seule piste : inutile d'encombrer les réglages.
             setHlsAudio(tracks.length > 1 ? tracks : []);
           });
+          const publishLevels = () => {
+            const raw = (hls.levels ?? []).map((level, position) => ({
+              index: position,
+              height: level.height || 0,
+              label: level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)} kb/s`,
+            }));
+            // Une seule variante = aucune qualité à choisir.
+            setLevels(raw.length > 1 ? [...raw].sort((a, b) => b.height - a.height) : []);
+          };
+          hls.on(HlsLib.Events.MANIFEST_PARSED, publishLevels);
+          hls.on(HlsLib.Events.LEVEL_SWITCHED, publishLevels);
           hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
             // hls.js démarre sur la piste par défaut (souvent le japonais) :
             // on applique tout de suite la langue demandée, sans attendre
@@ -804,6 +824,16 @@ export function EmbedPlayer({
       })
       .catch(() => null);
   }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration]);
+
+  // Qualité choisie : hls.js bascule sur la variante demandée. `-1` laisse le
+  // lecteur suivre la bande passante (le plus sûr en 3G).
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls) return;
+    hls.currentLevel = levelChoice;
+    // Un choix explicite reste jusqu'au prochain épisode ; l'automatique est la
+    // valeur par défaut, jamais mémorisée.
+  }, [levelChoice, source?.proxyUrl, levels.length]);
 
   // Le provider peut publier plusieurs pistes : on garde la française, dont le
   // code (`fre`) et le libellé (`Français`) changent d'un épisode à l'autre.
@@ -1033,7 +1063,6 @@ export function EmbedPlayer({
       // Fin de l'épisode : le bouton « Épisode suivant » reste à l'écran, et la
       // bascule automatique n'a lieu que si elle est activée.
       setShowNextEpisode(Boolean(nextHref));
-      setShowSkipIntro(false);
       if (nextHref && autoNextRef.current) window.location.href = withLanguage(nextHref);
     };
     /**
@@ -1048,7 +1077,6 @@ export function EmbedPlayer({
       const video = videoRef.current;
       if (!video || !Number.isFinite(video.duration) || video.duration < 120) return;
       const time = video.currentTime;
-      setShowSkipIntro(time >= 5 && time < markers.opening - 2);
       setShowNextEpisode(
         Boolean(nextHref) && (time >= video.duration - markers.ending || time >= video.duration - 10),
       );
@@ -1553,7 +1581,10 @@ export function EmbedPlayer({
         preload="metadata"
         // `pb-[76px]` : le sous-titre remonte au-dessus de la barre de lecture,
         // sinon les répliques sont collées au bord et recouvertes.
-        className="absolute inset-0 h-full w-full bg-black object-contain pb-[76px]"
+        className="absolute inset-0 h-full w-full bg-black pb-[76px]"
+        // Zoom : `contain` montre l'image entière (bandes noires), `fill` l'étire,
+        // `cover` la fait remplir l'écran en rognant les bords.
+        style={{ objectFit: fit }}
         onClick={togglePlay}
         onDoubleClick={toggleFullscreen}
       />
@@ -1567,34 +1598,16 @@ export function EmbedPlayer({
         }}
       />
 
-      {/* Passer l'intro : à droite, au-dessus des commandes. Discret (fond
-          translucide, pas de violet), il ne masque pas l'image et disparaît dès
-          que l'ouverture est finie. */}
-      {showSkipIntro && !hide && (
-        <button
-          type="button"
-          onClick={() => {
-            const video = videoRef.current;
-            if (!video) return;
-            // Le générique s'arrête là où on saute : c'est le meilleur repère
-            // qu'on puisse enregistrer pour les épisodes suivants.
-            saveMarkers({ ...markers, opening: Math.max(30, Math.round(video.currentTime)) });
-            video.currentTime = Math.min(video.duration - 1, video.currentTime + 3);
-            setShowSkipIntro(false);
-          }}
-          className="absolute bottom-[104px] right-4 z-30 rounded-md border border-white/25 bg-black/65 px-3.5 py-2 text-[12px] font-semibold text-white backdrop-blur transition hover:border-white/45 hover:bg-black/80"
-        >
-          Passer l’intro
-        </button>
-      )}
-
       {/* Épisode suivant : apparaît sur la fin de l'épisode, AVANT le
           générique de fin, pour ne pas attendre la fin du flux. */}
       {showNextEpisode && nextHref && (
         <button
           type="button"
           onClick={() => { window.location.href = withLanguage(nextHref); }}
-          className="absolute bottom-[104px] right-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#0A0711] shadow-lg transition hover:bg-white/90"
+          // Remonté au-dessus de la barre de lecture ET de la durée totale :
+          // collé à `bottom-104px`, il chevauchait les deux. Violet de marque,
+          // texte blanc.
+          className="absolute bottom-[168px] right-4 z-30 flex items-center gap-2 rounded-md bg-[#41009A] px-4 py-2.5 text-[12.5px] font-bold text-white shadow-lg transition hover:bg-[#4E10B0]"
         >
           Épisode suivant
           <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M6 4.5 15 12l-9 7.5ZM16.5 4.5H19V19.5h-2.5Z" /></svg>
@@ -1871,12 +1884,19 @@ export function EmbedPlayer({
                     hint: entry.present ? undefined : "Aucun flux chargé pour cette langue",
                     active: displayLanguage === entry.value,
                   }))}
-                  sources={sourceChoices.map((entry) => ({
-                    key: entry.key,
-                    label: entry.name,
-                    hint: entry.stream.source !== entry.name ? entry.stream.source : undefined,
-                    active: source?.url === entry.stream.url,
-                  }))}
+                  qualities={[
+                    { key: "-1", label: "Automatique", hint: "Suit la connexion", active: levelChoice === -1 },
+                    ...levels.map((level) => ({
+                      key: String(level.index),
+                      label: level.label,
+                      active: levelChoice === level.index,
+                    })),
+                  ]}
+                  framings={[
+                    { key: "contain", label: "Désactivé", hint: "L'image entière", active: fit === "contain" },
+                    { key: "fill", label: "Remplir", hint: "Étirer jusqu'aux bords", active: fit === "fill" },
+                    { key: "cover", label: "Couvrir", hint: "Rogner les bords", active: fit === "cover" },
+                  ]}
                   subtitles={[{ key: "off", label: "Désactivés", active: !subtitlesOn }, ...subtitleOptions.map((option) => ({
                     key: `${option.language}-${option.label}`,
                     label: option.label,
@@ -1893,18 +1913,15 @@ export function EmbedPlayer({
                     { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
                     { key: "muted", label: "Démarrer sans son", value: startMutedOn },
                   ]}
-                  hasSources={sourceChoices.length > 1}
+                  hasQualities={levels.length > 1}
                   hasSubtitles={subtitleOptions.length > 0}
                   hasToggles={Boolean(user)}
                   onLanguage={(key) => {
                     const next = key as AnimeLanguage;
                     if (next !== displayLanguage) switchLanguage(next);
                   }}
-                  onSource={(key) => {
-                    const entry = sourceChoices.find((item) => item.key === key);
-                    const position = entry ? streams.indexOf(entry.stream) : -1;
-                    if (position >= 0) setIndex(position);
-                  }}
+                  onQuality={(key) => setLevelChoice(Number(key))}
+                  onFraming={(key) => setFit(key as "contain" | "fill" | "cover")}
                   onSubtitle={(key) => {
                     if (key === "off") {
                       subsLockedRef.current = true;

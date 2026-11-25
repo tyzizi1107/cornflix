@@ -230,7 +230,7 @@ const resolveByse: Resolver = async (url, signal) => {
  * VidHide (domaines tournants : vidhide*, miochinos, bingezove…) : le lien
  * HLS est caché dans un script « packer » `eval(function(p,a,c,k,e,d)…)`.
  */
-function unpackScripts(html: string): string[] {
+export function unpackScripts(html: string): string[] {
   const pattern = /eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)/g;
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const encode = (value: number, base: number): string => {
@@ -530,6 +530,8 @@ export async function resolveProviderStream(
       type: stream.format,
       headers: stream.headers ?? {},
       quality: null,
+      // uqload via Miaw donne déjà ses résolutions (360p / 720p / 1080p).
+      qualities: stream.qualities ?? [],
     };
   }
   if (isPlayableUrl(stream.url)) {
@@ -538,6 +540,7 @@ export async function resolveProviderStream(
       type: streamType(stream.url),
       headers: stream.headers ?? {},
       quality: null,
+      qualities: stream.qualities ?? [],
     };
   }
   const resolver = RESOLVERS.find((entry) => entry.match.test(stream.url));
@@ -553,6 +556,9 @@ export async function resolveProviderStream(
     if (!resolved || !/^https?:\/\//i.test(resolved.url)) return null;
     return {
       ...resolved,
+      // La résolution perdait les résolutions annoncées par le provider : le
+      // menu n'avait plus rien à proposer alors que le master en a trois.
+      qualities: resolved.qualities?.length ? resolved.qualities : stream.qualities ?? [],
       headers: { ...BASE_HEADERS, ...resolved.headers, ...(stream.resolveHeaders ?? {}), ...(stream.headers ?? {}) },
     };
   } catch {

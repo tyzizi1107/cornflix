@@ -425,7 +425,9 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
         language: stream.language,
         languageLabel: stream.language === "vf" ? "VF" : "VOSTFR",
         quality: resolved.quality,
-        qualities: resolved.qualities ?? [],
+        // Les qualités lues par le résolveur, sinon celles annoncées par le
+        // provider lui-même (uqload via Miaw les donne à la résolution).
+        qualities: resolved.qualities?.length ? resolved.qualities : stream.qualities ?? [],
         // Pistes du provider (Vidzy : VF et VOSTFR partagent le même fichier,
         // seules les pistes audio/sous-titres changent) → réglages du lecteur.
         tracks: resolved.tracks ?? stream.tracks,

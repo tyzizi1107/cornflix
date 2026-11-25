@@ -29,10 +29,49 @@
  * payload avant de garder le flux.
  */
 
-import { BASE_HEADERS, fetchText, normalizeTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+import { unpackScripts } from "./resolvers";
+import { BASE_HEADERS, BROWSER_UA, fetchText, normalizeTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 const SITE = "https://miaw.tv";
 const MOVIEZ = "https://api.moviez.ac";
+
+/**
+ * Le flux d'un épisode tel que le sert **uqload directement** (embed
+ * `uqload.vc/embed-<code>.html`).
+ *
+ * Mesuré : la page de Miaw `/api/uqload/hd/<code>.m3u8` renvoie une
+ * bande-annonce de 30 s qui porte la pub de uqload ; l'embed uqload, lui,
+ * délivre la page complète (29 Ko, script « packer ») puis un master de
+ * **1 500 s** en 360p / 720p / 1080p — la vraie durée de l'épisode. C'est donc
+ * ce chemin-là qu'on prend pour uqload, jamais le master de Miaw.
+ */
+async function resolveUqloadEmbed(pageUrl: string, signal?: AbortSignal): Promise<{ url: string; qualities: string[] } | null> {
+  // La page uqload doit être lue SANS Referer (elle refuse celui d'un autre site).
+  const response = await fetchText(pageUrl, {
+    headers: { ...BASE_HEADERS, Accept: "text/html", "User-Agent": BROWSER_UA },
+    signal,
+    timeoutMs: 10_000,
+  });
+  if (!response?.ok) return null;
+  const unpacked = unpackScripts(response.text);
+  for (const body of [...unpacked, response.text]) {
+    const master = /https?:[^"'\s]+\.m3u8[^"'\s]*/.exec(body)?.[0]?.replace(/\\\//g, "/");
+    if (!master) continue;
+    // Le master ne déclare pas ses résolutions dans la page : il faut le LIRE.
+    // Sans Referer (uqload le refuse), c'est lui qui annonce 360p/720p/1080p.
+    const playlist = await fetchText(master, {
+      headers: { "User-Agent": BROWSER_UA, Accept: "*/*" },
+      signal,
+      timeoutMs: 8_000,
+    });
+    const heights = [...(playlist?.text ?? "").matchAll(/RESOLUTION=\d+x(\d+)/g)]
+      .map((match) => Number.parseInt(match[1] ?? "0", 10))
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const qualities = [...new Set(heights)].sort((a, b) => b - a).map((value) => `${value}p`);
+    return { url: master, qualities };
+  }
+  return null;
+}
 
 type MiawSearchItem = {
   kind?: string;
@@ -224,13 +263,22 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       if (!language || !src) continue;
 
       let url: string | null = null;
-      // `blink` sert les séries sous `/api/uqload/…` et les films sous
-      // `/api/miwav/…` : dans les deux cas un master HLS servi par Miaw.
-      if (player.type === "blink" && /^\/api\/(?:uqload|miwav)\/.+\.m3u8/.test(src)) {
-        // Master HLS servi par Miaw lui-même : rien à déchiffrer.
+      let qualities: string[] = [];
+      // `blink` = **deux choses très différentes** :
+      //   - `/api/uqload/hd/<code>.m3u8` renvoie la bande-annonce de 30 s qui
+      //     met la pub de uqload → jamais joué ;
+      //   - `/api/miwav/hd/<code>.m3u8` est un vrai master (épisode entier,
+      //     pistes audio fr + ja).
+      if (player.type === "blink" && /^\/api\/miwav\/.+\.m3u8/.test(src)) {
         url = `${SITE}${src}`;
       } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
         url = await resolveMoviez(src, signal);
+      } else if (/^https?:\/\/miaw\.tv\/api\/uqload\/v\//.test(src)) {
+        // Vrai lecteur uqload (embed `uqload.vc/embed-<code>.html` déguisé) :
+        // c'est lui qui sert l'épisode ENTIER, en 360p / 720p / 1080p.
+        const found = await resolveUqloadEmbed(src, signal);
+        url = found?.url ?? null;
+        if (found) qualities = found.qualities;
       }
       // Les autres types sont des embeds tiers (fxpy, fluxora, wave, cinesrc,
       // vidcore, vidzy) : non résolus ici.
@@ -247,6 +295,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         seasonNumber: target.season ?? season,
         episodeNumber: target.episode ?? episode,
         host: player.host,
+        qualities,
         // Le CDN uqload vérifie le Referer ; Miaw envoie le sien.
         headers: { Referer: `${SITE}/`, Origin: SITE },
       });
