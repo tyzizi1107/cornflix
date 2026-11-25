@@ -46,8 +46,22 @@ function isUsable(item: SubtitleItem, expectedSeconds: number | null): boolean {
   return true;
 }
 
-/** Classe les fichiers : le plus complet d'abord, un fichier sain avant un transcrit. */
-function rank(a: SubtitleItem, b: SubtitleItem): number {
+/**
+ * Classe les fichiers : celui qui colle à la DURÉE de l'épisode d'abord.
+ *
+ * Luc sur le service : pour One Piece S1E1 il rend deux fichiers français, le
+ * film « ONE PIECE MOVIE 01 » (842 répliques, 51 min) et l'épisode
+ * (`One.Piece.S01E01…`, 319 répliques, 24 min). Trier sur le nombre de
+ * répliques choisissait le FILM — d'où des sous-titres qui ne correspondaient à
+ * rien, exactement ce que tu as vu sur The Mentalist. La durée tranche : le
+ * fichier dont la fin tombe sur celle de la vidéo.
+ */
+function rank(a: SubtitleItem, b: SubtitleItem, expected: number | null): number {
+  if (expected && expected > 60) {
+    const gap = (item: SubtitleItem) => (item.duration_s > 0 ? Math.abs(item.duration_s - expected) : Number.POSITIVE_INFINITY);
+    const difference = gap(a) - gap(b);
+    if (Math.abs(difference) > 30) return difference;
+  }
   if (a.ai_transcribed !== b.ai_transcribed) return a.ai_transcribed ? 1 : -1;
   return b.cues - a.cues;
 }
@@ -100,7 +114,21 @@ function decode(buffer: ArrayBuffer, encoding?: string): string {
   } catch {
     // Encodage inconnu du runtime : on retombe sur l'UTF-8.
   }
-  return new TextDecoder("utf-8").decode(bytes);
+  const utf8 = new TextDecoder("utf-8").decode(bytes);
+  // Fichier cp1252/latin-1 annoncé « utf-8 » (vu sur One Piece) : décodé en
+  // UTF-8, « é » devient « Ã© » et le texte devient illisible. On le repère aux
+  // caractères de remplacement et on reprend en Windows-1252.
+  if (/[\u00C3\u00C2][\u0080-\u00BF]|[\uFFFD]/.test(utf8) && label && !label.includes("utf-8")) {
+    return utf8;
+  }
+  if (/[\u00C3\u00C2][\u0080-\u00BF]/.test(utf8)) {
+    try {
+      return new TextDecoder("windows-1252").decode(bytes);
+    } catch {
+      return utf8;
+    }
+  }
+  return utf8;
 }
 
 const cache = new Map<string, { at: number; vtt: string | null }>();
@@ -148,7 +176,8 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
     }
     // Le fichier le plus fourni : une piste de 800 répliques couvre l'épisode,
     // une de 40 n'en couvre que le début.
-    const best = items.sort(rank)[0]!;
+    const expected = lookup.durationSeconds ?? null;
+    const best = [...items].sort((a, b) => rank(a, b, expected))[0]!;
     const file = await fetch(best.download_url, {
       headers: { "User-Agent": UA },
       cache: "no-store",
