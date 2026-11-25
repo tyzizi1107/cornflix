@@ -14,6 +14,7 @@ import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-typ
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
+import { PlayerSettings } from "@/components/player-settings";
 import { useLibrary } from "@/lib/library";
 
 import { CheckIcon, ChevronDownIcon } from "@/components/icons";
@@ -86,6 +87,9 @@ type Props = {
   /** Film : ni saison, ni liste d'épisodes (un seul média). */
   isMovie?: boolean;
 };
+
+/** Les vitesses proposées, du plus lent au plus rapide. */
+const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 const HIDE_CONTROLS_MS = 3_000;
 
@@ -1661,238 +1665,79 @@ export function EmbedPlayer({
                 <img src="/player-icons/parametres.svg" alt="" draggable={false} className="h-6 w-6" />
               </button>
               {menu === "settings" && (
-                // Le clic dans le menu ne doit pas remonter au gestionnaire qui
-                // ferme les panneaux (il masquait le menu pendant qu'on réglait).
-                <div
-                  onClick={(event) => event.stopPropagation()}
-                  className="absolute bottom-full right-0 z-50 mb-2 w-64 rounded-xl border border-white/10 bg-[#1b1b1f] p-3 text-xs shadow-2xl"
-                >
-                  {/* Langue et source en tête : les deux réglages qu'on
-                      cherche en premier. La langue ne touche pas à l'URL. */}
-                  <div className="mb-3">
-                    <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Langue</p>
-                    <div className="grid grid-cols-2 gap-1">
-                      {languageChoices.map((entry) => {
-                        const active = displayLanguage === entry.value;
-                        return (
-                          <button
-                            key={entry.value}
-                            type="button"
-                            onClick={() => {
-                              if (!active) switchLanguage(entry.value);
-                            }}
-                            aria-pressed={active}
-                            title={entry.present ? undefined : `Aucune source ${LANGUAGE_LABELS[entry.value]} chargée — elle sera demandée`}
-                            className={cn(
-                              "rounded-md px-2 py-1.5 text-center font-bold transition",
-                              active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
-                              !entry.present && !active && "opacity-60",
-                            )}
-                          >
-                            {LANGUAGE_LABELS[entry.value]}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  {sourceChoices.length > 0 && (
-                    <div className="mb-3">
-                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Source</p>
-                      <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
-                        {sourceChoices.map((entry) => {
-                          // La source jouée est celle du flux courant (même objet
-                          // dans la liste) : la comparaison se fait sur l'URL,
-                          // car la liste est reconstruite à chaque rendu.
-                          const active = source?.url === entry.stream.url;
-                          return (
-                            <button
-                              key={entry.key}
-                              type="button"
-                              onClick={() => {
-                                const position = streams.indexOf(entry.stream);
-                                if (position >= 0) setIndex(position);
-                                setMenu(null);
-                              }}
-                              aria-pressed={active}
-                              className={cn(
-                                "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-bold transition",
-                                active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
-                              )}
-                            >
-                              <span className="truncate">{entry.name}</span>
-                              {active && (
-                                <svg viewBox="0 0 24 24" className="ml-2 h-3.5 w-3.5 shrink-0 fill-current">
-                                  <path d="M9.6 17.4 4.2 12l1.4-1.4 4 4 8-8L19 8z" />
-                                </svg>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  {/* Piste audio : c'est le premier réglage cherché, et il
-                      est relié à la préférence du compte (choix retenu). */}
-                  {audioOptions.length > 1 && new Set(audioOptions).size > 1 && (
-                    <div className="mb-3">
-                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Source audio</p>
-                      <div className="space-y-1">
-                        {audioOptions.map((label, position) => {
-                          // Tant que le manifeste n'a rien publié, on montre la
-                          // piste qui correspond à la langue demandée plutôt
-                          // que la première de la liste (le japonais).
-                          const active = (wantedAudioIndex
-                            ?? Math.max(0, audioLanguageCodes.findIndex((code) => code.slice(0, 2) === (requestedLanguage === "vf" ? "fr" : "ja")))) === position;
-                          return (
-                            <button
-                              key={`${label}-${position}`}
-                              type="button"
-                              onClick={() => {
-                                setAudioTrack(position);
-                                setAudioPinned(true);
-                                const code = audioLanguageCodes[position];
-                                if (code) setAudioLanguage(code);
-                                // Même réglage que dans les préférences du compte.
-                                void updatePreferences({
-                                  preferredLanguage: audioLanguageCodes[position] === "ja" ? "vostfr" : "vf",
-                                });
-                              }}
-                              aria-pressed={active}
-                              className={cn(
-                                "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-bold transition",
-                                active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
-                              )}
-                            >
-                              <span className="truncate">{label}</span>
-                              {active && (
-                                <svg viewBox="0 0 24 24" className="ml-2 h-3.5 w-3.5 shrink-0 fill-current">
-                                  <path d="M9.6 17.4 4.2 12l1.4-1.4 4 4 8-8L19 8z" />
-                                </svg>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  {subtitleOptions.length > 0 && (
-                    <div className="mt-3 border-t border-white/10 pt-2.5">
-                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Sous-titres</p>
-                      <div className="space-y-1">
-                        {[{ language: "off", label: "Désactivés" }, ...subtitleOptions].map((option) => {
-                          // Le provider publie deux pistes françaises (« Français
-                          // complet » et « Français ») : la langue seule ne suffit
-                          // pas à dire laquelle est cochée, on compare le libellé.
-                          const active = option.language === "off"
-                            ? !subtitlesOn
-                            : subtitlesOn && subtitleLang === option.language
-                              && subtitleLabel === option.label;
-                          return (
-                            <button
-                              key={`${option.language}-${option.label}`}
-                              type="button"
-                              onClick={() => {
-                                // « Désactivés » coupe l'affichage sans perdre la
-                                // langue retenue ; choisir une langue les rallume.
-                                if (option.language === "off") {
-                                  subsLockedRef.current = true;
-                                  setSubtitlesOn(false);
-                                  void updatePreferences({ subtitlesAuto: false });
-                                  return;
-                                }
-                                setSubtitleLang(option.language);
-                                setSubtitleLabel(option.label);
-                                subsLockedRef.current = true;
-                                setSubtitlesOn(true);
-                                // Même réglage que dans les préférences du compte.
-                                void updatePreferences({ subtitlesAuto: true, subtitleLanguage: option.language });
-                              }}
-                              aria-pressed={active}
-                              className={cn(
-                                "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-bold transition",
-                                active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
-                              )}
-                            >
-                              <span className="truncate">{option.label}</span>
-                              {active && (
-                                <svg viewBox="0 0 24 24" className="ml-2 h-3.5 w-3.5 shrink-0 fill-current">
-                                  <path d="M9.6 17.4 4.2 12l1.4-1.4 4 4 8-8L19 8z" />
-                                </svg>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  <div className="mt-3 border-t border-white/10 pt-2.5">
-                    <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Vitesse</p>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => changeSpeed(Math.max(0.5, Math.round((speed - 0.25) * 100) / 100))}
-                        aria-label="Ralentir"
-                        className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 text-white/80 transition hover:bg-white/20"
-                      >
-                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z" /></svg>
-                      </button>
-                      <div className="min-w-0 flex-1 rounded-md bg-white/10 px-2 py-1.5 text-center text-[12px] font-bold text-white">
-                        {String(speed).replace(".", ",")}×
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => changeSpeed(Math.min(2, Math.round((speed + 0.25) * 100) / 100))}
-                        aria-label="Accélérer"
-                        className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-white/10 text-white/80 transition hover:bg-white/20"
-                      >
-                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current"><path d="M8.6 7.4 10 6l6 6-6 6-1.4-1.4L13.2 12z" /></svg>
-                      </button>
-                    </div>
-                  </div>
-                  {user && (
-                    <div className="mt-3 border-t border-white/10 pt-2.5">
-                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Lecture</p>
-                      <div className="space-y-1">
-                        {([
-                          { key: "autoplay", label: "Démarrer la vidéo à l’ouverture", value: autoplayOn },
-                          { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
-                          { key: "muted", label: "Démarrer sans son", value: startMutedOn },
-                        ] as const).map((option) => (
-                          <button
-                            key={option.key}
-                            type="button"
-                            onClick={() => {
-                              const next = !option.value;
-                              if (option.key === "autoplay") {
-                                setAutoplayOn(next);
-                                void persistPreference({ playerAutoplay: next });
-                              } else if (option.key === "autonext") {
-                                setAutoNextOn(next);
-                                void persistPreference({ playerAutoNext: next });
-                              } else {
-                                setStartMutedOn(next);
-                                void persistPreference({ playerStartMuted: next });
-                              }
-                            }}
-                            role="switch"
-                            aria-checked={option.value}
-                            className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left transition hover:bg-white/[0.06]"
-                          >
-                            <span className="text-[11px] font-medium text-white/85">{option.label}</span>
-                            <span className={cn("relative h-4 w-7 shrink-0 rounded-full transition", option.value ? "bg-brand" : "bg-white/20")}>
-                              <span className={cn("absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all", option.value ? "left-3.5" : "left-0.5")} />
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                      {saveState !== "idle" && (
-                        <p className="mt-1 px-1.5 text-[10px] text-white/40">
-                          {saveState === "saving" ? "Enregistrement…" : "Enregistré"}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <PlayerSettings
+                  language={LANGUAGE_LABELS[displayLanguage]}
+                  sourceLabel={source?.source ?? "Chargement…"}
+                  languages={languageChoices.map((entry) => ({
+                    key: entry.value,
+                    label: LANGUAGE_LABELS[entry.value],
+                    hint: entry.present ? undefined : "Aucun flux chargé pour cette langue",
+                    active: displayLanguage === entry.value,
+                  }))}
+                  sources={sourceChoices.map((entry) => ({
+                    key: entry.key,
+                    label: entry.name,
+                    hint: entry.stream.source !== entry.name ? entry.stream.source : undefined,
+                    active: source?.url === entry.stream.url,
+                  }))}
+                  subtitles={[{ key: "off", label: "Désactivés", active: !subtitlesOn }, ...subtitleOptions.map((option) => ({
+                    key: `${option.language}-${option.label}`,
+                    label: option.label,
+                    active: subtitlesOn && subtitleLang === option.language && subtitleLabel === option.label,
+                  }))]}
+                  speeds={SPEED_STEPS.map((value) => ({
+                    key: String(value),
+                    label: `${String(value).replace(".", ",")}×`,
+                    hint: value === 1 ? "Vitesse normale" : undefined,
+                    active: Math.abs(speed - value) < 0.01,
+                  }))}
+                  toggles={[
+                    { key: "autoplay", label: "Démarrer la vidéo à l’ouverture", value: autoplayOn },
+                    { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
+                    { key: "muted", label: "Démarrer sans son", value: startMutedOn },
+                  ]}
+                  hasSources={sourceChoices.length > 1}
+                  hasSubtitles={subtitleOptions.length > 0}
+                  hasToggles={Boolean(user)}
+                  onLanguage={(key) => {
+                    const next = key as AnimeLanguage;
+                    if (next !== displayLanguage) switchLanguage(next);
+                  }}
+                  onSource={(key) => {
+                    const entry = sourceChoices.find((item) => item.key === key);
+                    const position = entry ? streams.indexOf(entry.stream) : -1;
+                    if (position >= 0) setIndex(position);
+                  }}
+                  onSubtitle={(key) => {
+                    if (key === "off") {
+                      subsLockedRef.current = true;
+                      setSubtitlesOn(false);
+                      void updatePreferences({ subtitlesAuto: false });
+                      return;
+                    }
+                    const option = subtitleOptions.find((item) => `${item.language}-${item.label}` === key);
+                    if (!option) return;
+                    setSubtitleLang(option.language);
+                    setSubtitleLabel(option.label);
+                    subsLockedRef.current = true;
+                    setSubtitlesOn(true);
+                    void updatePreferences({ subtitlesAuto: true, subtitleLanguage: option.language });
+                  }}
+                  onSpeed={(key) => changeSpeed(Number(key))}
+                  onToggle={(key) => {
+                    if (key === "autoplay") {
+                      setAutoplayOn((value) => !value);
+                      void persistPreference({ playerAutoplay: !autoplayOn });
+                    } else if (key === "autonext") {
+                      setAutoNextOn((value) => !value);
+                      void persistPreference({ playerAutoNext: !autoNextOn });
+                    } else {
+                      setStartMutedOn((value) => !value);
+                      void persistPreference({ playerStartMuted: !startMutedOn });
+                    }
+                  }}
+                  onClose={() => setMenu(null)}
+                />
               )}
 
             </div>
