@@ -18,6 +18,8 @@ const PROVIDER_LABELS: Record<string, string> = {
   franime: "Franime",
   "anime-sama": "Anime-Sama",
   purstream: "Purstream",
+  cinestream: "Cinestream",
+  coflix: "Coflix",
 };
 import { useLibrary } from "@/lib/library";
 
@@ -150,17 +152,20 @@ export function EmbedPlayer({
   const accountPrefersVf = preferredLanguage === "vf";
   // `auto` (ou aucune préférence) = VO sous-titrée d'abord, VF en repli.
   const wantedLanguage = language === "vf" || (language !== "vostfr" && accountPrefersVf) ? "vf" : "vostfr";
-  // Nommé ainsi pour la lecture : `requestedLanguage` (plus bas) s'appuie dessus.
   /**
-   * Langue demandée : celle de l'URL, sinon la préférence du compte. La
-   * préférence n'est qu'un voeu : si aucune source ne la sert, le lecteur
-   * bascule et le dit, et l'URL est réécrite pour suivre la lecture réelle.
+   * Langue choisie DANS LE LECTEUR (`null` tant que l'utilisateur n'a pas
+   * tranché). Elle remplace le paramètre `lang` de l'URL : la bascule
+   * fonctionne sans rien écrire dans l'adresse, et elle est retenue d'un
+   * épisode à l'autre par les préférences du compte.
    */
-  const requestedLanguage: AnimeLanguage = language === "vf" || language === "vostfr"
-    ? language
-    : accountPrefersVf
-      ? "vf"
-      : "vostfr";
+  const [languageOverride, setLanguageOverride] = useState<AnimeLanguage | null>(null);
+  // L'URL n'est qu'un point de départ ; le choix du lecteur prime ensuite.
+  const requestedLanguage: AnimeLanguage = languageOverride
+    ?? (language === "vf" || language === "vostfr"
+      ? language
+      : accountPrefersVf
+        ? "vf"
+        : "vostfr");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -168,7 +173,7 @@ export function EmbedPlayer({
     setStreams([]);
     setIndex(0);
     setNotice(null);
-    setActiveLanguage(language);
+    setActiveLanguage(requestedLanguage);
     const params = new URLSearchParams({ id: animeId, season: String(seasonNumber), episode: String(episodeNumber) });
     // Après une première recherche vide, on redemande directement aux sources.
     if (attempt > 0) params.set("force", "1");
@@ -192,6 +197,10 @@ export function EmbedPlayer({
         });
         setStreams(ordered);
         setStatus(ordered.length > 0 ? "ready" : "empty");
+        // Changement de langue : la liste arrive classée, on démarre sur un
+        // flux de la langue demandée (sinon la bascule resterait sans effet).
+        const wanted = ordered.findIndex((item) => item.language === requestedLanguage);
+        setIndex(wanted >= 0 ? wanted : 0);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
@@ -1199,17 +1208,32 @@ export function EmbedPlayer({
     audioLanguageCodes.includes(code)
     || streams.some((item) => (item.tracks?.audioLanguages ?? []).includes(code));
 
+  /**
+   * Change de langue SANS toucher à l'URL : le choix est gardé dans l'état du
+   * lecteur, enregistré dans les préférences du compte, et la liste des flux
+   * est redemandée dans la langue voulue.
+   */
+  const switchLanguage = (next: AnimeLanguage) => {
+    setLanguageOverride(next);
+    setActiveLanguage(next);
+    setPlayedLanguage(next);
+    setNotice(null);
+    setMenu(null);
+    // Nouvelle recherche : `requestedLanguage` fait partie des dépendances de
+    // l'effet de chargement, il suffit de relancer pour cette langue.
+    void updatePreferences({ preferredLanguage: next });
+  };
+
   const toggleLanguage = () => {
     const other: AnimeLanguage = displayLanguage === "vf" ? "vostfr" : "vf";
     // Aucune source dans cette langue : on ne bascule pas, on explique
     // pourquoi (une langue absente des sources ne doit jamais être simulée).
     const hasOther = streams.some((item) => item.language === (other === "vf" ? "vf" : "vostfr"));
     if (!hasOther && !languageHrefs[other]) {
-      setNotice(
-        other === "vf"
-          ? "Bascule en VOSTFR : aucun lien disponible en VF"
-          : "Bascule en VF : aucun lien disponible en VOSTFR",
-      );
+      // Rien n'est encore chargé pour cette langue : on la demande quand même
+      // (les sources sont interrogées à la volée), et le lecteur dira si elle
+      // n'existe pas.
+      switchLanguage(other);
       return;
     }
     // La langue reste un réglage du lecteur : rien à écrire dans l'URL.
@@ -1223,8 +1247,10 @@ export function EmbedPlayer({
       setAudioLanguage(wanted);
       setAudioTrack(audioLanguageCodes.indexOf(wanted));
       setActiveLanguage(other);
+      setLanguageOverride(other);
       setMenu(null);
       setNotice(other === "vf" ? "Piste française activée." : "Piste originale (sous-titres) activée.");
+      void updatePreferences({ preferredLanguage: other });
       return;
     }
 
@@ -1232,11 +1258,13 @@ export function EmbedPlayer({
     if (target >= 0) {
       setIndex(target);
       setActiveLanguage(other);
+      setLanguageOverride(other);
       setMenu(null);
+      void updatePreferences({ preferredLanguage: other });
       return;
     }
-    const href = languageHrefs[other];
-    if (href) window.location.href = href;
+    // Aucun flux de cette langue pour l'instant : on la demande aux sources.
+    switchLanguage(other);
   };
 
   /** L'autre langue est-elle disponible (source déjà chargée ou lien de la fiche) ? */
@@ -1260,7 +1288,7 @@ export function EmbedPlayer({
       .filter((item) => item.language === (displayLanguage === "vf" ? "vf" : "vostfr"))
       .map((item) => {
         counters[item.language] = (counters[item.language] ?? 0) + 1;
-        // Le nom du provider (Vidzy, Franime…) accompagne le numéro : on sait
+        // Le nom du provider (Vidzy, Coflix…) accompagne le numéro : on sait
         // d'où vient le flux qu'on regarde.
         const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? null;
         const name = providerLabel
@@ -1269,6 +1297,31 @@ export function EmbedPlayer({
         return { stream: item, rank: counters[item.language]!, name };
       });
   }, [streams, displayLanguage]);
+
+  /**
+   * Choix de la source : une entrée par flux de la langue regardée, plus les
+   * langues qui ont des sources. Choisir une source coupe la bascule
+   * automatique vers l'épisode suivant du même provider.
+   */
+  const sourceChoices = useMemo(() => {
+    const all: Array<{ stream: StreamItem; name: string; key: string }> = [];
+    const counters = { vf: 0, vostfr: 0 } as Record<string, number>;
+    for (const item of streams) {
+      counters[item.language] = (counters[item.language] ?? 0) + 1;
+      const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? item.source ?? "Source";
+      all.push({
+        stream: item,
+        key: `${item.provider ?? "src"}-${counters[item.language]}`,
+        name: `${LANGUAGE_LABELS[item.language]} · ${providerLabel}${counters[item.language] > 1 ? ` ${counters[item.language]}` : ""}`,
+      });
+    }
+    return all;
+  }, [streams]);
+
+  const languageChoices = useMemo(() => {
+    const present = new Set(streams.map((item) => item.language));
+    return (["vf", "vostfr"] as AnimeLanguage[]).map((value) => ({ value, present: present.has(value) }));
+  }, [streams]);
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   /** Saison réellement jouée : celle de l'URL. Elle ne suit pas le sélecteur du volet. */
@@ -1615,8 +1668,77 @@ export function EmbedPlayer({
                 <img src="/player-icons/parametres.svg" alt="" draggable={false} className="h-6 w-6" />
               </button>
               {menu === "settings" && (
-                <div className="absolute bottom-full right-0 z-50 mb-2 w-64 rounded-xl border border-white/10 bg-[#1b1b1f] p-3 text-xs shadow-2xl">
-                  {/* Piste audio en tête : c'est le premier réglage cherché, et il
+                // Le clic dans le menu ne doit pas remonter au gestionnaire qui
+                // ferme les panneaux (il masquait le menu pendant qu'on réglait).
+                <div
+                  onClick={(event) => event.stopPropagation()}
+                  className="absolute bottom-full right-0 z-50 mb-2 w-64 rounded-xl border border-white/10 bg-[#1b1b1f] p-3 text-xs shadow-2xl"
+                >
+                  {/* Langue et source en tête : les deux réglages qu'on
+                      cherche en premier. La langue ne touche pas à l'URL. */}
+                  <div className="mb-3">
+                    <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Langue</p>
+                    <div className="grid grid-cols-2 gap-1">
+                      {languageChoices.map((entry) => {
+                        const active = displayLanguage === entry.value;
+                        return (
+                          <button
+                            key={entry.value}
+                            type="button"
+                            onClick={() => {
+                              if (!active) switchLanguage(entry.value);
+                            }}
+                            aria-pressed={active}
+                            title={entry.present ? undefined : `Aucune source ${LANGUAGE_LABELS[entry.value]} chargée — elle sera demandée`}
+                            className={cn(
+                              "rounded-md px-2 py-1.5 text-center font-bold transition",
+                              active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
+                              !entry.present && !active && "opacity-60",
+                            )}
+                          >
+                            {LANGUAGE_LABELS[entry.value]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {sourceChoices.length > 0 && (
+                    <div className="mb-3">
+                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Source</p>
+                      <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+                        {sourceChoices.map((entry) => {
+                          // La source jouée est celle du flux courant (même objet
+                          // dans la liste) : la comparaison se fait sur l'URL,
+                          // car la liste est reconstruite à chaque rendu.
+                          const active = source?.url === entry.stream.url;
+                          return (
+                            <button
+                              key={entry.key}
+                              type="button"
+                              onClick={() => {
+                                const position = streams.indexOf(entry.stream);
+                                if (position >= 0) setIndex(position);
+                                setMenu(null);
+                              }}
+                              aria-pressed={active}
+                              className={cn(
+                                "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left font-bold transition",
+                                active ? "bg-[#41009a] text-white" : "bg-white/10 text-white/80 hover:bg-white/20",
+                              )}
+                            >
+                              <span className="truncate">{entry.name}</span>
+                              {active && (
+                                <svg viewBox="0 0 24 24" className="ml-2 h-3.5 w-3.5 shrink-0 fill-current">
+                                  <path d="M9.6 17.4 4.2 12l1.4-1.4 4 4 8-8L19 8z" />
+                                </svg>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {/* Piste audio : c'est le premier réglage cherché, et il
                       est relié à la préférence du compte (choix retenu). */}
                   {audioOptions.length > 1 && new Set(audioOptions).size > 1 && (
                     <div className="mb-3">
@@ -1659,25 +1781,6 @@ export function EmbedPlayer({
                         })}
                       </div>
                     </div>
-                  )}
-                  {/* « Langue » ne sert que s'il n'y a rien à choisir : avec
-                      plusieurs pistes, c'est « Source audio » qui commande. */}
-                  {!(audioOptions.length > 1 && new Set(audioOptions).size > 1) && (
-                  <div className="mb-3">
-                    <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">Langue</p>
-                    <button
-                      type="button"
-                      onClick={toggleLanguage}
-                      disabled={!canSwitchLanguage}
-                      title={canSwitchLanguage ? undefined : `Aucune source en ${LANGUAGE_LABELS[otherLanguage]}`}
-                      className="flex w-full items-center justify-between rounded-md bg-white/10 px-2.5 py-1.5 font-bold text-white transition hover:bg-white/20 disabled:opacity-40"
-                    >
-                      <span>{LANGUAGE_LABELS[displayLanguage]}</span>
-                      <span className="text-[10px] font-semibold text-white/50">
-                        {canSwitchLanguage ? `passer en ${LANGUAGE_LABELS[otherLanguage]}` : "indisponible"}
-                      </span>
-                    </button>
-                  </div>
                   )}
                   {subtitleOptions.length > 0 && (
                     <div className="mt-3 border-t border-white/10 pt-2.5">
