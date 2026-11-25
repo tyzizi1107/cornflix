@@ -68,6 +68,8 @@ type SeasonItem = { slug: string; name: string; number: number; episodes: Episod
 
 type Props = {
   animeId: string;
+  /** Identifiant TMDB : c'est lui qui retrouve les sous-titres français. */
+  tmdbId?: number | null;
   title: string;
   seasonSlug: string;
   seasonName: string;
@@ -105,6 +107,7 @@ function formatTime(seconds: number): string {
 
 export function EmbedPlayer({
   animeId,
+  tmdbId,
   title,
   seasonSlug,
   seasonName,
@@ -424,6 +427,36 @@ export function EmbedPlayer({
 
   const isHls = source ? source.type === "hls" || /\.m3u8(?:[?#]|$)/i.test(source.url) : false;
 
+  /**
+   * Sous-titres français d'une autre source.
+   *
+   * Miaw n'annonce aucune piste de sous-titres : ses flux sont nus, et le seul
+   * VTT qu'il sert ne contient que le titre et les cartons de fin. Sans ce
+   * repli, la VOSTFR se regardait sans rien à lire. On va donc chercher le
+   * fichier français chez TheSubtitleDB, par tmdbId (voir
+   * `/api/sous-titres/fr`), et on l'ajoute comme une piste ordinaire.
+   */
+  /**
+   * Repères du générique, en secondes.
+   *
+   * Le lecteur ne peut pas les deviner : ils dépendent de l'épisode. On les
+   * mémorise par épisode au moment où l'utilisateur saute l'intro, et on s'en
+   * sert la fois suivante. Par défaut (rien de connu), une ouverture de 90 s
+   * et un générique de fin de 90 s, les durées les plus courantes.
+   */
+  const [markers, setMarkers] = useState<{ opening: number; ending: number }>({ opening: 90, ending: 90 });
+  /** Bouton « Passer l'intro » : visible seulement pendant le générique. */
+  const [showSkipIntro, setShowSkipIntro] = useState(false);
+  /** Bouton « Épisode suivant » : visible sur la fin de l'épisode. */
+  const [showNextEpisode, setShowNextEpisode] = useState(false);
+  /**
+   * `refreshMarkers` vit dans l'effet des événements vidéo : la ref permet aux
+   * boutons de le déclencher sans recâbler tous les écouteurs.
+   */
+  const refreshMarkersRef = useRef<() => void>(() => undefined);
+  const [externalSubs, setExternalSubs] = useState<{ language: string; label: string; url: string } | null>(null);
+  const externalRequestedRef = useRef<string | null>(null);
+
   // Pistes proposées : celles du provider (Vidzy : VF et VOSTFR partagent le
   // même fichier, la version n'est qu'un choix de piste) plus celles du flux.
   const subtitleOptions = useMemo(() => {
@@ -443,8 +476,19 @@ export function EmbedPlayer({
     // Le lecteur n'affiche que le français : les pistes catalane, japonaise,
     // arabe… publiées par le provider n'ont pas leur place dans les réglages.
     const french = unique.filter((track) => /^fr/i.test(track.language));
-    return french.length ? french : unique.slice(0, 1);
-  }, [source]);
+    const chosen = french.length ? french : unique.slice(0, 1);
+    // Aucune piste exploitable dans le flux : on met la piste externe à sa
+    // place, pour que le reste du lecteur (calque, réglages, choix retenu) la
+    // traite comme n'importe quelle autre.
+    if (chosen.length === 0 && externalSubs) return [externalSubs];
+    // Le flux publie une piste « décorative » (titre + cartons de fin) : la
+    // piste française complète passe devant.
+    if (externalSubs) {
+      const alreadyThere = chosen.some((track) => track.url === externalSubs.url);
+      return alreadyThere ? chosen : [externalSubs, ...chosen];
+    }
+    return chosen;
+  }, [source, externalSubs]);
   const audioOptions = hlsAudio.length ? hlsAudio.map((track) => track.name) : source?.tracks?.audio ?? [];
   const audioLanguageCodes = hlsAudio.length
     ? hlsAudio.map((track) => track.lang)
@@ -710,6 +754,49 @@ export function EmbedPlayer({
     };
   }, [wantedAudioIndex, source?.proxyUrl, hlsAudio.length]);
 
+  /**
+   * Demande le fichier français quand le flux n'en publie aucun.
+   *
+   * Une seule requête par épisode : `externalRequestedRef` garde la clé en
+   * cours, sinon chaque rendu relançait le téléchargement. Un épisode sans
+   * sous-titres disponibles ne bloque rien : le lecteur continue sans.
+   */
+  useEffect(() => {
+    // Miaw ne publie jamais de piste de sous-titres, et le seul VTT qu'il sert
+    // est décoratif : on demande donc le fichier français pour tout flux sans
+    // piste déclarée.
+    if (!tmdbId) return;
+    // Clé sans la durée : elle arrive avec les métadonnées et relançait la
+    // requête en boucle, chaque réponse repartant pour rien.
+    const key = `${tmdbId}-${isMovie ? "movie" : `${seasonNumber}-${episodeNumber}`}`;
+    if (externalRequestedRef.current === key) return;
+    externalRequestedRef.current = key;
+    const params = new URLSearchParams({
+      tmdb: String(tmdbId),
+      type: isMovie ? "movie" : "tv",
+      s: String(seasonNumber),
+      e: String(episodeNumber),
+    });
+    if (duration > 60) params.set("d", String(Math.round(duration)));
+    let cancelled = false;
+    void fetch(`/api/sous-titres/fr?${params.toString()}`)
+      .then(async (response) => {
+        if (cancelled) return null;
+        // 204 = ce service n'a pas ce fichier : on le sait et on n'insiste pas.
+        const body = response.status === 200 ? await response.text() : "";
+        if (response.status !== 200) return null;
+        return body.includes("-->") ? body : null;
+      })
+      .then((body) => {
+        if (cancelled || !body) return;
+        setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [tmdbId, isMovie, seasonNumber, episodeNumber]);
+
   // Le provider peut publier plusieurs pistes : on garde la française, dont le
   // code (`fre`) et le libellé (`Français`) changent d'un épisode à l'autre.
   useEffect(() => {
@@ -895,6 +982,7 @@ export function EmbedPlayer({
       setCurrentTime(video.currentTime);
       liveTime.current = video.currentTime;
       liveDuration.current = video.duration || 0;
+      refreshMarkers();
       // Position mémorisée toutes les 15 s, jamais à chaque image, et seulement
       // une fois quelques secondes réellement lues.
       if (video.currentTime >= 5 && Math.abs(video.currentTime - lastSaved.current) >= 15) {
@@ -924,8 +1012,30 @@ export function EmbedPlayer({
       handleStreamError();
     };
     const onEnded = () => {
+      // Fin de l'épisode : le bouton « Épisode suivant » reste à l'écran, et la
+      // bascule automatique n'a lieu que si elle est activée.
+      setShowNextEpisode(Boolean(nextHref));
+      setShowSkipIntro(false);
       if (nextHref && autoNextRef.current) window.location.href = withLanguage(nextHref);
     };
+    /**
+     * Position dans l'épisode → quels boutons afficher.
+     *
+     * L'ouverture va de 5 s (on ne propose pas de sauter le tout début, souvent
+     * un rappel) jusqu'au repère d'intro. La fin commence au repère de
+     * générique, et couvre aussi les dix dernières secondes : certains épisodes
+     * enchaînent sur un aperçu sans générique.
+     */
+    const refreshMarkers = () => {
+      const video = videoRef.current;
+      if (!video || !Number.isFinite(video.duration) || video.duration < 120) return;
+      const time = video.currentTime;
+      setShowSkipIntro(time >= 5 && time < markers.opening - 2);
+      setShowNextEpisode(
+        Boolean(nextHref) && (time >= video.duration - markers.ending || time >= video.duration - 10),
+      );
+    };
+    refreshMarkersRef.current = refreshMarkers;
 
     video.addEventListener("loadedmetadata", onLoaded);
     video.addEventListener("timeupdate", onTime);
@@ -947,7 +1057,42 @@ export function EmbedPlayer({
       video.removeEventListener("error", onErrorEvent);
       video.removeEventListener("ended", onEnded);
     };
-  }, [animeId, resumeAt, savePosition, handleStreamError, nextHref, withLanguage]);
+  }, [animeId, resumeAt, savePosition, handleStreamError, nextHref, withLanguage, markers, refreshMarkersRef]);
+
+  /* ------------------------- intro et fin d'épisode ------------------------ */
+  /**
+   * Repères mémorisés pour cet épisode.
+   *
+   * `localStorage` et non le compte : ce sont des données de confort, un
+   * utilisateur non connecté doit en profiter aussi, et rien ne casse si le
+   * stockage est vide.
+   */
+  const markerKey = `av.markers.${animeId}.${seasonSlug}.${episodeNumber}`;
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(markerKey);
+      if (!raw) {
+        setMarkers({ opening: 90, ending: 90 });
+        return;
+      }
+      const parsed = JSON.parse(raw) as { opening?: number; ending?: number };
+      setMarkers({
+        opening: Number(parsed.opening) > 0 ? Number(parsed.opening) : 90,
+        ending: Number(parsed.ending) > 0 ? Number(parsed.ending) : 90,
+      });
+    } catch {
+      setMarkers({ opening: 90, ending: 90 });
+    }
+  }, [markerKey]);
+
+  const saveMarkers = useCallback((next: { opening: number; ending: number }) => {
+    setMarkers(next);
+    try {
+      window.localStorage.setItem(markerKey, JSON.stringify(next));
+    } catch {
+      // Stockage plein ou bloqué : le repère vaut pour la séance en cours.
+    }
+  }, [markerKey]);
 
   /* ----------------------------- commandes ----------------------------- */
   const togglePlay = useCallback(() => {
@@ -1403,6 +1548,40 @@ export function EmbedPlayer({
             "linear-gradient(to bottom, rgba(10,10,12,.92) 0%, rgba(10,10,12,.55) 12%, rgba(10,10,12,0) 26%, rgba(10,10,12,0) 55%, rgba(10,10,12,.82) 78%, rgba(10,10,12,.99) 100%)",
         }}
       />
+
+      {/* Passer l'intro : à droite, au-dessus des commandes. Discret (fond
+          translucide, pas de violet), il ne masque pas l'image et disparaît dès
+          que l'ouverture est finie. */}
+      {showSkipIntro && !hide && (
+        <button
+          type="button"
+          onClick={() => {
+            const video = videoRef.current;
+            if (!video) return;
+            // Le générique s'arrête là où on saute : c'est le meilleur repère
+            // qu'on puisse enregistrer pour les épisodes suivants.
+            saveMarkers({ ...markers, opening: Math.max(30, Math.round(video.currentTime)) });
+            video.currentTime = Math.min(video.duration - 1, video.currentTime + 3);
+            setShowSkipIntro(false);
+          }}
+          className="absolute bottom-[104px] right-4 z-30 rounded-md border border-white/25 bg-black/65 px-3.5 py-2 text-[12px] font-semibold text-white backdrop-blur transition hover:border-white/45 hover:bg-black/80"
+        >
+          Passer l’intro
+        </button>
+      )}
+
+      {/* Épisode suivant : apparaît sur la fin de l'épisode, AVANT le
+          générique de fin, pour ne pas attendre la fin du flux. */}
+      {showNextEpisode && nextHref && (
+        <button
+          type="button"
+          onClick={() => { window.location.href = withLanguage(nextHref); }}
+          className="absolute bottom-[104px] right-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#0A0711] shadow-lg transition hover:bg-white/90"
+        >
+          Épisode suivant
+          <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M6 4.5 15 12l-9 7.5ZM16.5 4.5H19V19.5h-2.5Z" /></svg>
+        </button>
+      )}
 
       {/* Sous-titres : calque maison, texte blanc contouré noir, lisible sur
           n'importe quelle image, au-dessus de la barre de lecture. */}

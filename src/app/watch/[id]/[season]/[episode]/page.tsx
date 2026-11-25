@@ -69,6 +69,8 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
     <EmbedPlayer
       key={`${anime.id}-${season.slug}-${episode.number}-${language}`}
       animeId={anime.id}
+      // tmdbId : les sous-titres français se retrouvent par cet identifiant.
+      tmdbId={parseCatalogId(anime.id)?.tmdbId ?? null}
       title={anime.titre}
       seasonSlug={season.slug}
       seasonName={isMovie ? "" : season.name}
