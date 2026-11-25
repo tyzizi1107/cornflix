@@ -216,14 +216,30 @@ export async function fetchIntroSegments(options: {
   if (!/^tt\d+$/.test(imdbId)) return null;
 
   const key = isMovie ? `m:${imdbId}` : `t:${imdbId}:${season ?? 1}:${episode ?? 1}`;
+  // Deux clés : l'épisode exact, et la fiche entière (`tt…`). La synchronisation
+  // du catalogue (`scripts/introdb-sync.mjs`) remplit une ligne par série
+  // (`t:tt…:1:1` + `series`) : la lire ici évite une requête par épisode.
+  const seriesKey = isMovie ? null : `t:${imdbId}`;
   const cached = introMemory().get(key);
   if (cached && Date.now() - cached.at < TTL) return cached.value;
   try {
     const db = await getDb();
-    const stored = await db.collection<SegmentDoc>(COLLECTIONS.introdb).findOne({ _id: key } as never);
+    const collection = db.collection<SegmentDoc>(COLLECTIONS.introdb);
+    const stored = await collection.findOne({ _id: key } as never);
     if (stored?.segments) {
       introMemory().set(key, { at: Date.now(), value: stored.segments });
       return stored.segments;
+    }
+    // Repères connus pour la SÉRIE (remplis par la synchronisation du
+    // catalogue) : on s'en sert pour l'épisode demandé quand IntroDB n'a rien
+    // d'exact — l'ouverture et le générique d'une même série ne bougent
+    // quasiment pas d'un épisode à l'autre.
+    if (seriesKey) {
+      const series = await collection.findOne({ _id: seriesKey } as never);
+      if (series?.segments) {
+        introMemory().set(key, { at: Date.now(), value: series.segments });
+        return series.segments;
+      }
     }
   } catch {
     // Sans base, l'API répond quand même.

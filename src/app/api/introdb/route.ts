@@ -8,6 +8,11 @@ export const runtime = "nodejs";
 /**
  * GET /api/introdb?imdb=tt0388629&season=1&episode=1   (série)
  * GET /api/introdb?imdb=tt0371746&movie=1              (film)
+ * GET /api/introdb?imdb=tt0388629&series=1             (repères de la série)
+ *
+ * Les repères de tout le catalogue sont préchargés par
+ * `scripts/introdb-sync.mjs` (une ligne par série dans `introdb`) : la requête
+ * est donc le plus souvent servie depuis Mongo, sans appeler IntroDB.
  *   → { intro:{start,end}, outro:{start,end}, recap, noIntro, noOutro }
  *
  * IntroDB donne les vrais repères du générique d'ouverture et de fin : c'est
