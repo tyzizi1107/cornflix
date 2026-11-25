@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
   title: "Catalogue",
-  description: "Parcourez les séries et films d'animation japonais référencés dans le catalogue AnimeVision.",
+  description: "Parcourez les films et séries du catalogue TMDB : recherche, genres, tri et pagination.",
 };
 
 export const dynamic = "force-dynamic";
@@ -63,10 +63,10 @@ export default async function CataloguePage({
         <div className="max-w-2xl">
           <p className="eyebrow">Catalogue</p>
           <h1 className="page-title mt-3 text-4xl text-ink sm:text-5xl">
-            Trouve ton prochain animé
+            Trouve ton prochain film ou ta prochaine série
           </h1>
           <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
-            Séries et films d&apos;animation japonaise, doublés ou sous-titrés en français.
+            Films et séries du catalogue TMDB, en VF ou en VOSTFR.
           </p>
         </div>
 
@@ -120,7 +120,7 @@ export default async function CataloguePage({
       ) : (
         <>
           <div className="mb-5 mt-10 flex flex-wrap items-end justify-between gap-3">
-            <h2 className="text-[17px] font-semibold tracking-tight text-ink sm:text-xl">Tous les animés</h2>
+            <h2 className="text-[17px] font-semibold tracking-tight text-ink sm:text-xl">Tout le catalogue</h2>
             <p className="rounded-full border border-line px-3.5 py-1.5 text-[11px] font-medium text-muted">
               <span className="font-semibold text-brand-2">{result.total.toLocaleString("fr-FR")}</span> résultat{result.total > 1 ? "s" : ""}
             </p>

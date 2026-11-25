@@ -96,18 +96,17 @@ function summaryOf(item: RawItem, mediaType: MediaType): AnimeSummary | null {
   const tmdbId = Number(item.id);
   if (!Number.isFinite(tmdbId) || tmdbId <= 0) return null;
   const title = text(item.name ?? item.title) || text(item.original_name ?? item.original_title) || "Sans titre";
-  // TMDB mélange télé-réalité et animation dans les mêmes genres : on ne garde
-  // que ce qui a la forme d'un animé (genre Animation côté série/film).
-  const isAnimation = (item.genre_ids ?? []).includes(ANIMATION_GENRE_ID)
-    || (item.genres ?? []).some((genre) => Number(genre.id) === ANIMATION_GENRE_ID || /animation/i.test(text(genre.name)));
-  if (!isAnimation) return null;
+  // Tout TMDB : plus de filtre « animation japonaise ». Un genre manquant
+  // (les listes `discover` n'envoient que `genre_ids`) ne fait pas écarter la
+  // fiche, sinon les résultats de recherche perdraient la moitié du catalogue.
   const original = text(item.original_name ?? item.original_title);
   const date = text(item.first_air_date ?? item.release_date);
   return {
     id: tmdbCatalogId(mediaType, tmdbId),
     titre: title,
     autresNoms: [...new Set([original].filter((alias) => alias && normalize(alias) !== normalize(title)))].slice(0, 10),
-    type: mediaType === "movie" ? "film" : "anime",
+    // `type` sert au badge des cartes : c'est le genre de média, pas le genre.
+    type: mediaType === "movie" ? "film" : "serie",
     synopsis: text(item.overview),
     affiche: imageUrl(item.poster_path, "w500"),
     banniere: imageUrl(item.backdrop_path, "w1280") ?? imageUrl(item.poster_path, "w780"),
@@ -117,6 +116,9 @@ function summaryOf(item: RawItem, mediaType: MediaType): AnimeSummary | null {
     date,
   };
 }
+
+/** Genres TMDB écartés du filtre : trop vagues ou redondants avec « Tout ». */
+const IGNORED_GENRES = new Set<number>([10763, 10764, 10767, 10766, 10768, 37]);
 
 /** Genre TMDB (nom FR ou EN) → identifiant, sinon null. */
 let genreCache: { at: number; list: Array<{ id: number; name: string }> } | null = null;
@@ -147,10 +149,13 @@ async function genreIdFromName(name: string): Promise<number | null> {
   return hit ? hit.id : null;
 }
 
-/** Genres animés avec un nombre de fiches (une requête discover par genre). */
-export async function tmdbGenreStats(limit = 16): Promise<Array<{ name: string; count: number }>> {
+/**
+ * Genres du catalogue avec leur nombre de fiches (une requête `discover` par
+ * genre, séries + films). Tout TMDB : plus de filtre « animation ».
+ */
+export async function tmdbGenreStats(limit = 24): Promise<Array<{ name: string; count: number }>> {
   const cached = await tmdbCached<Array<{ name: string; count: number }>>(
-    "/animevision/genres",
+    "/animevision/genres-tmdb",
     {},
     LIST_TTL,
   );
@@ -158,20 +163,20 @@ export async function tmdbGenreStats(limit = 16): Promise<Array<{ name: string; 
   const list = await tmdbGenres();
   const stats = await Promise.all(
     list
-      .filter((genre) => genre.id !== ANIMATION_GENRE_ID)
+      // Quelques genres TMDB ne servent à rien en tête de liste (mélangés aux
+      // autres, ils prennent la place des genres demandés).
+      .filter((genre) => !IGNORED_GENRES.has(genre.id))
       .slice(0, limit)
       .map(async (genre) => {
-        const data = await tmdbTry<RawList>(
-          "/discover/tv",
-          {
-            ...localeParams(),
-            with_genres: `${ANIMATION_GENRE_ID},${genre.id}`,
-            with_origin_country: JAPAN_COUNTRY,
-            page: 1,
-          },
-          LIST_TTL,
-        );
-        return { name: genre.name, count: Number(data?.total_results) || 0 };
+        // Séries et films confondus : le filtre du catalogue couvre tout TMDB.
+        const [tv, movie] = await Promise.all([
+          tmdbTry<RawList>("/discover/tv", { ...localeParams(), with_genres: String(genre.id), page: 1 }, LIST_TTL),
+          tmdbTry<RawList>("/discover/movie", { ...localeParams(), with_genres: String(genre.id), page: 1 }, LIST_TTL),
+        ]);
+        return {
+          name: genre.name,
+          count: (Number(tv?.total_results) || 0) + (Number(movie?.total_results) || 0),
+        };
       }),
   );
   const result = stats.filter((entry) => entry.count > 0).sort((a, b) => b.count - a.count);
@@ -191,11 +196,12 @@ function discoverParams(mediaType: MediaType, options: { sort?: string | null; g
     ...localeParams(),
     page: Math.min(Math.max(1, options.page ?? 1), MAX_PAGE),
     sort_by: sortBy,
-    // Le genre Animation de TMDB inclut la télé-réalité (fausses jaquettes
-    // animées) : on restreint au Japon, patrie des animés.
-    with_genres: options.genreId ? `${ANIMATION_GENRE_ID},${options.genreId}` : String(ANIMATION_GENRE_ID),
-    with_origin_country: JAPAN_COUNTRY,
-    ...(sort === "note" ? { "vote_count.gte": 10 } : {}),
+    // Tout TMDB : aucun genre ni pays imposé. Le genre choisi filtre, sinon
+    // on prend le catalogue entier.
+    ...(options.genreId ? { with_genres: String(options.genreId) } : {}),
+    // Un seuil de votes évite les fiches sans note qui remontent en tête du
+    // tri « mieux noté » (elles ont 0 et passeraient pour des navets).
+    ...(sort === "note" ? { "vote_count.gte": 50 } : {}),
   };
 }
 
@@ -220,22 +226,15 @@ function sortItems(items: AnimeSummary[], sort: string | null | undefined): Anim
 }
 
 async function searchTmdb(query: string, page: number): Promise<{ items: AnimeSummary[]; total: number; pages: number }> {
-  // Recherche multi : séries et films en une requête, puis on ne garde que
-  // l'animation japonaise.
+  // Recherche multi : séries et films en une requête, sans filtre de genre ni
+  // de pays — tout TMDB est proposé.
   const data = await tmdbTry<{ results?: Array<RawItem & { media_type?: string }>; total_pages?: number; total_results?: number }>(
     "/search/multi",
     { ...localeParams(), query, page: Math.min(Math.max(1, page), MAX_PAGE), include_adult: "false" },
     LIST_TTL,
   );
   const items = (data?.results ?? [])
-    .filter((item) => {
-      const type = item.media_type;
-      if (type !== "tv" && type !== "movie") return false;
-      const countries = item.origin_country ?? [];
-      const isJapanese = countries.includes(JAPAN_COUNTRY) || item.original_language === "ja";
-      const isAnimation = (item.genre_ids ?? []).includes(ANIMATION_GENRE_ID);
-      return isJapanese && isAnimation;
-    })
+    .filter((item) => item.media_type === "tv" || item.media_type === "movie")
     .map((item) => summaryOf(item, item.media_type === "movie" ? "movie" : "tv"))
     .filter((item): item is AnimeSummary => item !== null);
   return {
