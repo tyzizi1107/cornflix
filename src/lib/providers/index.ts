@@ -38,18 +38,16 @@ export type ProviderDefinition = {
   extract: (context: ProviderContext) => Promise<ProviderStream[]>;
 };
 
+/**
+ * Sources DÉSACTIVÉES : elles ne sont plus interrogées.
+ *
+ * - **Vidzy** : son plan gratuit coupe chaque épisode au 9ᵉ segment (~90 s)
+ *   et le CDN répond 403 ensuite. Retirée sur demande ; pour la rallumer,
+ *   remettre son entrée dans `PROVIDERS` ci-dessous.
+ */
+export const DISABLED_PROVIDERS = new Set<string>(["vidzy"]);
+
 export const PROVIDERS: ProviderDefinition[] = [
-  {
-    // Source principale : Vidzy travaille par tmdbId (aucune recherche de
-    // titre, donc aucun homonyme), films et séries, VF et VOSTFR.
-    id: "vidzy",
-    label: "Vidzy",
-    mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
-    category: "general",
-    timeoutMs: 18_000,
-    extract: extractVidzyStreams,
-  },
   {
     // Secours. Le CDN de Vidzy ne sert que ~90 s par épisode aux comptes
     // gratuits (`play_limit_box`, plan « P1 ») : passé le 9ᵉ segment, chaque
@@ -323,6 +321,7 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
   // le sélecteur de sources), simplement classées après.
   const providers = PROVIDERS.filter((provider) => (
     provider.mediaTypes.includes(mediaType)
+    && !DISABLED_PROVIDERS.has(provider.id)
     && (!allowed || allowed.has(provider.id))
   ));
 
