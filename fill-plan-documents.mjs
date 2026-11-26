@@ -47,6 +47,6 @@ while (remaining > 0) {
   skipped += body.skipped;
   remaining = body.remaining;
   console.log(`${done} traitées · ${written} écrites · ${skipped} sans réponse · ${remaining} restantes`);
-  if (body.total === 0 || (limit && done >= limit)) break;
+  if (body.total === 0 || remaining === 0 || (limit && done >= limit)) break;
 }
 console.log("terminé", { done, written, skipped, remaining });

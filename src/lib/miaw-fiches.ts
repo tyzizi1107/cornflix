@@ -20,7 +20,7 @@
 import type { CatalogueDocument } from "./catalogue-db";
 import { catalogueCollection } from "./catalogue-db";
 import type { CatalogueEntry } from "./miaw-plan";
-import { miawPlanAll } from "./miaw-plan";
+import { miawPlanAll, miawPlanCollection } from "./miaw-plan";
 import { tmdbOverview } from "./tmdb-overview";
 
 const UA =
@@ -124,13 +124,35 @@ function searchTerms(title: string): string[] {
  * Lu en une passe sur les deux collections : les identifiants du catalogue
  * (5 000 à 11 000 entrées, un champ projeté) tiennent en mémoire.
  */
-export async function fichesSansDocument(): Promise<CatalogueEntry[]> {
-  const plan = await miawPlanAll();
+export async function fichesSansDocument(options: { withPlan?: boolean } = {}): Promise<CatalogueEntry[]> {
   const known = new Set<string>();
   for await (const doc of (await catalogueCollection()).find({}, { projection: { id: 1 }, batchSize: 2000 })) {
     if (typeof doc.id === "string") known.add(doc.id);
   }
-  return plan.filter((entry) => !known.has(entry.id));
+  const fromPlan = async () => {
+    const out: CatalogueEntry[] = [];
+    for await (const doc of (await miawPlanCollection()).find(
+      { sort: "all" },
+      { projection: { id: 1, mediaType: 1, tmdbId: 1, slug: 1, title: 1, posterPath: 1, year: 1, voteAverage: 1 }, batchSize: 2000 },
+    )) {
+      if (typeof doc.id !== "string" || known.has(doc.id)) continue;
+      out.push({
+        id: doc.id,
+        mediaType: doc.mediaType ?? "tv",
+        tmdbId: doc.tmdbId ?? 0,
+        slug: doc.slug ?? "",
+        title: doc.title ?? "",
+        posterPath: doc.posterPath ?? null,
+        year: doc.year ?? null,
+        voteAverage: doc.voteAverage ?? null,
+      });
+    }
+    return out;
+  };
+  if (options.withPlan === false) return fromPlan();
+  // `miawPlanAll()` garde la liste en mémoire (30 min) : parfait pour l'appel
+  // unique d'une page, moins pour un script qui suppose un décompte à jour.
+  return (await miawPlanAll()).filter((entry) => !known.has(entry.id));
 }
 
 /**
@@ -205,7 +227,7 @@ export async function fillPlanDocuments(options: {
   offset?: number;
   onProgress?: (state: { done: number; total: number; written: number; skipped: number }) => void;
 } = {}): Promise<{ total: number; written: number; skipped: number; remaining: number }> {
-  const missing = await fichesSansDocument();
+  const missing = await fichesSansDocument({ withPlan: false });
   const offset = options.offset ?? 0;
   const slice = options.limit ? missing.slice(offset, offset + options.limit) : missing.slice(offset);
   const collection = await catalogueCollection();
@@ -227,6 +249,8 @@ export async function fillPlanDocuments(options: {
     }
     options.onProgress?.({ done: index + 1, total: slice.length, written, skipped });
   }
-  // `remaining` : ce qui n'a pas été traité dans cette passe.
-  return { total: slice.length, written, skipped, remaining: Math.max(0, missing.length - offset - slice.length) };
+  // `remaining` : ce qui n'a pas été traité dans cette passe, recalculé APRÈS
+  // les écritures (les fiches remplies ne manquent plus).
+  const left = (await fichesSansDocument({ withPlan: false })).length;
+  return { total: slice.length, written, skipped, remaining: Math.max(0, left) };
 }

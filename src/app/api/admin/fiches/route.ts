@@ -29,7 +29,7 @@ export async function POST(request: Request) {
     total: result.total,
     written: result.written,
     skipped: result.skipped,
-    // Une page pleine = il en reste au-delà de ce lot.
-    remaining: result.total === limit ? -1 : 0,
+    // Reste à remplir après ce lot, calculé par `fillPlanDocuments`.
+    remaining: result.remaining,
   });
 }

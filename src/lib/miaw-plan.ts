@@ -431,6 +431,12 @@ async function rememberSearchHits(items: CatalogueEntry[]): Promise<void> {
   }
 }
 
+/** La collection du plan, pour les scripts qui doivent la lire à jour. */
+export async function miawPlanCollection() {
+  const db = await getDb();
+  return db.collection<MiawDoc>(COLLECTIONS.miawPlan);
+}
+
 /** Une fiche par identifiant, sans savoir à quel tri elle appartient. */
 export async function miawEntry(id: string): Promise<CatalogueEntry | null> {
   const plan = await miawPlan("az");
