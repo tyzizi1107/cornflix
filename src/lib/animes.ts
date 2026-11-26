@@ -1281,6 +1281,7 @@ export async function searchSummaries(query: string, limit = 100): Promise<Anime
 export async function catalogueBrowserData(): Promise<{
   items: AnimeSummary[];
   genres: Array<{ name: string; count: number }>;
+  languages: string[];
 }> {
   const { miawPlanAll, entryToSummary } = await import("./miaw-plan");
   const plan = await miawPlanAll();
@@ -1300,19 +1301,45 @@ export async function catalogueBrowserData(): Promise<{
   } catch {
     /* sans base : les fiches n'ont simplement pas de genre */
   }
+  // Langues : la fiche les porte quand elle a été enrichie (`languages`), sinon
+  // on ne devine rien — la fiche n'apparaît alors sous aucun filtre de langue.
+  const languagesById = new Map<string, string[]>();
+  try {
+    const docs = await (await catalogueCollection())
+      .find({ languages: { $exists: true, $ne: [] } }, { projection: { id: 1, languages: 1 } })
+      .toArray();
+    for (const doc of docs) {
+      const id = typeof doc.id === "string" ? doc.id : "";
+      const list = Array.isArray(doc.languages)
+        ? doc.languages.filter((value: unknown): value is string => typeof value === "string")
+        : [];
+      if (id && list.length > 0) languagesById.set(id, list);
+    }
+  } catch {
+    /* sans base : aucun filtre de langue */
+  }
+
   const counts = new Map<string, number>();
+  const languageCounts = new Map<string, number>();
   for (const item of items) {
     const list = byId.get(item.id);
-    if (!list) continue;
-    item.genres = list;
-    for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (list) {
+      item.genres = list;
+      for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    const langs = languagesById.get(item.id);
+    if (langs) {
+      item.languages = langs;
+      for (const name of langs) languageCounts.set(name, (languageCounts.get(name) ?? 0) + 1);
+    }
   }
   const genres = [...counts.entries()]
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 24);
 
-  return { items, genres };
+  const languages = [...languageCounts.keys()].sort((a, b) => a.localeCompare(b, "fr"));
+  return { items, genres, languages };
 }
 
 /** Première page du catalogue animé (sélecteur de l'administration, collage). */

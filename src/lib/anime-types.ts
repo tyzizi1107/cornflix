@@ -66,6 +66,8 @@ export type AnimeSummary = {
   genres: string[];
   score: number;
   date: string;
+  /** Langues réellement proposées (VF, VOSTFR) : filtre du catalogue. */
+  languages?: string[];
 };
 
 export type AnimeDetail = AnimeSummary & {

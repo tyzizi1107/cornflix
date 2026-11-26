@@ -21,6 +21,8 @@ export type AdminOverride = {
   banniere?: string;
   logo?: string;
   genres?: string[];
+  /** Langues réellement proposées (VF, VOSTFR) : filtre du catalogue. */
+  languages?: string[];
   autresNoms?: string[];
   date?: string;
   /**
@@ -53,6 +55,8 @@ export type CatalogueDocument = {
   titles?: Record<string, string> | null;
   synopsis?: string | null;
   genres?: string[] | null;
+  /** Langues réellement proposées (VF, VOSTFR) : filtre du catalogue. */
+  languages?: string[] | null;
   themes?: string[] | null;
   year?: number | null;
   startDate?: string | null;
