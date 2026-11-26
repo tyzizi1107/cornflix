@@ -236,10 +236,23 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
         role="dialog"
         aria-modal="true"
         aria-label="Recherche"
-        className="relative flex max-h-[84vh] w-full max-w-[700px] flex-col overflow-hidden rounded-[var(--radius-card)] border border-line bg-bg shadow-[0_40px_120px_-30px_rgba(0,0,0,0.9)]"
+        className="relative flex max-h-[84vh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line bg-[#0f0b16] shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
       >
+        {/* En-tête du cadre, comme la fenêtre légale du site */}
+        <header className="flex items-center justify-between gap-4 px-5 py-4 sm:px-7">
+          <h2 className="text-xl font-black tracking-tight text-white sm:text-2xl">Recherche</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer la recherche"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10 hover:text-white"
+          >
+            <CloseIcon className="h-5 w-5" />
+          </button>
+        </header>
+
         {/* Barre de saisie : loupe à gauche, touche Échap à droite */}
-        <div className="flex items-center gap-3 border-b border-line bg-panel px-4 py-3">
+        <div className="flex items-center gap-3 border-y border-line bg-panel/60 px-4 py-3 sm:px-5">
           <SearchIcon className="h-5 w-5 shrink-0 text-muted" />
           <form
             role="search"
