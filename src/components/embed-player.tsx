@@ -319,7 +319,22 @@ export function EmbedPlayer({
     if (video) video.playbackRate = value;
   };
   const [controlsVisible, setControlsVisible] = useState(true);
+  // Panneau ouvert : l'état vit dans une ref, pas dans un `useState`. Les
+  // gestionnaires du <video> sont posés une seule fois (éléments DOM stables) ;
+  // avec un `useState`, ils lisaient une valeur périmée « fermé » et le clic à
+  // côté du panneau mettait la lecture en pause. La ref est lue au moment du
+  // clic, donc toujours à jour. Aucun rendu n'en dépend directement : c'est le
+  // contenu du panneau (état du lecteur) qui change quand on l'ouvre.
+  const menuOpenRef = useRef(false);
+  // `menu` reste un état React : c'est lui qui monte et démonte le panneau.
+  // La ref ci-dessus est la seule source de vérité pour les gestionnaires du
+  // <video>, et les deux sont toujours modifiés ensemble.
   const [menu, setMenu] = useState<"settings" | null>(null);
+  // Le <video> est créé une seule fois : ses gestionnaires gardent les valeurs
+  // du premier rendu. Cet état doit donc être lu dans une ref, sinon un clic à
+  // côté du panneau ouvert met la lecture en pause (valeur périmée « fermé »).
+  const episodePanelRef = useRef(false);
+  const volumeOpenRef = useRef(false);
   /** Langue de sous-titres choisie (`off` = aucun). */
   /** Langue des sous-titres retenue (`fre` par défaut). */
   // Langue des sous-titres : réglage du compte (« Celle du flux » par défaut),
@@ -1389,6 +1404,29 @@ export function EmbedPlayer({
     else video.pause();
   }, []);
 
+  /**
+   * Lecture/pause depuis un clic DANS l'image (grand bouton central, clic sur
+   * la vidéo) : si un panneau est ouvert, le clic sert d'abord à le refermer.
+   * Le grand bouton central couvre tout le centre de l'écran ; sans ça,
+   * cliquer à côté du panneau des paramètres mettait la lecture en pause.
+   */
+  const closePanels = useCallback(() => {
+    if (!(menuOpenRef.current || episodePanelRef.current || volumeOpenRef.current)) return false;
+    menuOpenRef.current = false;
+    episodePanelRef.current = false;
+    volumeOpenRef.current = false;
+    menuOpenRef.current = false;
+    setMenu(null);
+    setEpisodePanel(false);
+    setVolumeOpen(false);
+    return true;
+  }, []);
+
+  const togglePlayFromStage = useCallback(() => {
+    if (closePanels()) return;
+    togglePlay();
+  }, [closePanels, togglePlay]);
+
   /** Va à une position précise (bouton « Passer l'intro »). */
   const seekTo = useCallback((position: number) => {
     const video = videoRef.current;
@@ -1611,11 +1649,13 @@ export function EmbedPlayer({
           // qui n'a pas de liste d'épisodes).
           if (isMovie) break;
           event.preventDefault();
-          setMenu(null);
+          menuOpenRef.current = false;
+    setMenu(null);
           setEpisodePanel((open) => !open);
           break;
         case "Escape":
-          setMenu(null);
+          menuOpenRef.current = false;
+    setMenu(null);
           setEpisodePanel(false);
           break;
         default:
@@ -1655,6 +1695,7 @@ export function EmbedPlayer({
     setActiveLanguage(next);
     setPlayedLanguage(next);
     setNotice(null);
+    menuOpenRef.current = false;
     setMenu(null);
     // Nouvelle recherche : `requestedLanguage` fait partie des dépendances de
     // l'effet de chargement, il suffit de relancer pour cette langue.
@@ -1685,7 +1726,8 @@ export function EmbedPlayer({
       setAudioTrack(audioLanguageCodes.indexOf(wanted));
       setActiveLanguage(other);
       setLanguageOverride(other);
-      setMenu(null);
+      menuOpenRef.current = false;
+    setMenu(null);
       setNotice(other === "vf" ? "Piste française activée." : "Piste originale (sous-titres) activée.");
       void updatePreferences({ preferredLanguage: other });
       return;
@@ -1696,7 +1738,8 @@ export function EmbedPlayer({
       setIndex(target);
       setActiveLanguage(other);
       setLanguageOverride(other);
-      setMenu(null);
+      menuOpenRef.current = false;
+    setMenu(null);
       void updatePreferences({ preferredLanguage: other });
       return;
     }
@@ -1877,7 +1920,7 @@ export function EmbedPlayer({
         // Zoom : `contain` montre l'image entière (bandes noires), `fill` l'étire,
         // `cover` la fait remplir l'écran en rognant les bords.
         style={{ objectFit: fit }}
-        onClick={togglePlay}
+        onClick={togglePlayFromStage}
         onDoubleClick={toggleFullscreen}
       />
 
@@ -2032,7 +2075,7 @@ export function EmbedPlayer({
 
           <button
             type="button"
-            onClick={togglePlay}
+            onClick={togglePlayFromStage}
             aria-label={playing ? "Pause" : "Lecture"}
             title={playing ? "Pause" : "Lecture"}
             className="grid h-16 w-16 place-items-center rounded-full bg-black/50 text-white shadow-[0_0_4px_rgba(0,0,0,0.4)] transition hover:bg-black/60 active:scale-95 sm:h-20 sm:w-20"
@@ -2172,7 +2215,15 @@ export function EmbedPlayer({
             {!isMovie && (
               <button
                 type="button"
-                onClick={() => setEpisodePanel((open) => !open)}
+                onClick={() => {
+                  const next = !episodePanelRef.current;
+                  episodePanelRef.current = next;
+                  if (next) {
+                    menuOpenRef.current = false;
+                    setMenu(null);
+                  }
+                  setEpisodePanel(next);
+                }}
                 aria-label="Liste des épisodes"
                 title="Liste des épisodes"
                 className={cn("grid h-6 w-6 place-items-center text-white transition hover:text-white/70", episodePanel && "text-brand-2")}
@@ -2187,7 +2238,18 @@ export function EmbedPlayer({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setMenu((value) => (value ? null : "settings"))}
+                onClick={() => {
+                  const next = !menuOpenRef.current;
+                  menuOpenRef.current = next;
+                  if (next) {
+                    // Un seul panneau à la fois.
+                    episodePanelRef.current = false;
+                    volumeOpenRef.current = false;
+                    setEpisodePanel(false);
+                    setVolumeOpen(false);
+                  }
+                  setMenu(next ? "settings" : null);
+                }}
                 aria-label="Paramètres"
                 title="Paramètres"
                 className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70"
@@ -2208,7 +2270,8 @@ export function EmbedPlayer({
                   onSource={(key) => {
                     const target = Number(key);
                     if (Number.isFinite(target) && target >= 0) setIndex(target);
-                    setMenu(null);
+                    menuOpenRef.current = false;
+    setMenu(null);
                   }}
                   qualities={[
                     { key: "-1", label: "Automatique", hint: "Suit la connexion", active: levelChoice === -1 },
@@ -2279,7 +2342,7 @@ export function EmbedPlayer({
                       void persistPreference({ playerStartMuted: !startMutedOn });
                     }
                   }}
-                  onClose={() => setMenu(null)}
+                  onClose={() => { menuOpenRef.current = false; setMenu(null); }}
                 />
               )}
 
@@ -2315,7 +2378,7 @@ export function EmbedPlayer({
           <button
             type="button"
             aria-label="Fermer la liste des épisodes"
-            onClick={() => setEpisodePanel(false)}
+            onClick={() => { episodePanelRef.current = false; setEpisodePanel(false); }}
             className="absolute inset-0 z-[55] cursor-default bg-black/[0.62]"
           />
           {/* Colonne de la maquette Figma (167:328) : aucun fond propre, le
@@ -2330,7 +2393,7 @@ export function EmbedPlayer({
             <div className="relative mt-[28px] shrink-0">
               <button
                 type="button"
-                onClick={() => setEpisodePanel(false)}
+                onClick={() => { episodePanelRef.current = false; setEpisodePanel(false); }}
                 aria-label="Fermer la liste des épisodes"
                 className="absolute right-[10px] top-[5px] grid h-8 w-8 place-items-center text-white transition hover:text-white/70"
               >
