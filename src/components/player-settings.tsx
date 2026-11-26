@@ -173,6 +173,9 @@ export function PlayerSettings(props: SettingsPanelProps) {
     if (entry.id === "langue") return props.languages.length > 1;
     if (entry.id === "vitesse") return props.speeds.length > 0;
     if (entry.id === "cadrage") return props.framings.length > 0;
+    // « Adaptation à l'écran » est un réglage CÔTÉ, pas un choix de lecture :
+    // la référence le met sur la barre, pas dans ce panneau.
+    if (entry.id === "cadrage") return false;
     return true;
   });
   const [open, setOpen] = useState<SectionId | null>(null);
