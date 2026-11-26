@@ -128,7 +128,8 @@ export function isAnimeLanguage(value: unknown): value is AnimeLanguage {
 export function typeLabel(type: string): string {
   const normalized = type.trim().toLowerCase();
   if (normalized === "anime") return "Série animée";
-  if (normalized === "film") return "Film";
+  if (normalized === "film" || normalized === "movie") return "Film";
+  if (normalized === "serie" || normalized === "série" || normalized === "series" || normalized === "tv") return "Série";
   if (normalized === "kaï") return "Kaï";
   return type || "Anime";
 }
@@ -149,6 +150,17 @@ export function watchHref(
 }
 
 /** `/anime/<tmdbId>` est une série, `/movie/<tmdbId>` un film : vrai pour un film. */
+/**
+ * Vrai pour un film, quelle que soit l'orthographe du type.
+ *
+ * Le type est écrit par plusieurs sources (« film », « Film », « movie ») : les
+ * composants testaient `type === "film"`, donc une fiche écrite « Film » (ce que
+ * produisait le plan Miaw) affichait l'étiquette « Série ».
+ */
+export function isFilm(type: string | null | undefined): boolean {
+  return /^(film|movie|films|movies)$/i.test(String(type ?? "").trim());
+}
+
 export function isMovieId(id: string): boolean {
   return /^movie-/i.test(id.trim());
 }

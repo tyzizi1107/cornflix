@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
   title: "Catalogue",
-  description: "Parcourez les films et séries du catalogue TMDB : recherche, genres, tri et pagination.",
+  description: "Parcourez les films et séries disponibles sur Miaw : recherche, genres, tri et pagination.",
 };
 
 export const dynamic = "force-dynamic";
@@ -66,7 +66,7 @@ export default async function CataloguePage({
             Trouve ton prochain film ou ta prochaine série
           </h1>
           <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
-            Films et séries du catalogue TMDB, en VF ou en VOSTFR.
+            Films et séries disponibles sur Miaw, en VF ou en VOSTFR.
           </p>
         </div>
 

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { StarIcon } from "@/components/icons";
 import { PosterImage } from "@/components/poster-image";
-import { type AnimeSummary, detailHref } from "@/lib/anime-types";
+import { type AnimeSummary, detailHref, isFilm } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
 import { cn, padEpisode } from "@/lib/utils";
 
@@ -96,7 +96,7 @@ export function AnimeCard({
           {showYear && year ? <span className="ml-1 font-normal text-muted">({year})</span> : null}
         </h3>
         <p className="mt-1 truncate text-[13px] font-medium text-[#b3a8c2]">
-          {anime.type === "film" ? "Film" : "Série"}{year ? ` • ${year}` : ""}
+          {isFilm(anime.type) ? "Film" : "Série"}{year ? ` • ${year}` : ""}
         </p>
       </div>
     </Link>

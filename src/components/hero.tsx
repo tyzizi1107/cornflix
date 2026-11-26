@@ -6,7 +6,7 @@ import { SynopsisScroller } from "@/components/synopsis-scroller";
 import { ChevronRightIcon } from "@/components/icons";
 import { FigInfoIcon, FigNextIcon, FigPlayIcon, FigPrevIcon } from "@/components/figma-icons";
 import { WatchlistButton } from "@/components/watchlist-button";
-import { watchHref, typeLabel, type AnimeSummary, type SeasonIndex, detailHref } from "@/lib/anime-types";
+import { watchHref, typeLabel, type AnimeSummary, type SeasonIndex, detailHref, isFilm } from "@/lib/anime-types";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLibrary } from "@/lib/library";
 import { cn } from "@/lib/utils";
@@ -106,7 +106,7 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
             {/^\d{4}/.test(current.anime.date ?? "") && (
               <span className="text-[#e2dcea]">{current.anime.date.slice(0, 4)}</span>
             )}
-            <span className="rounded bg-[#271d36] px-[7px] py-[5px] text-xs text-white">{current.anime.type === "film" ? "Film" : "Série"}</span>
+            <span className="rounded bg-[#271d36] px-[7px] py-[5px] text-xs text-white">{isFilm(current.anime.type) ? "Film" : "Série"}</span>
             {current.anime.genres.length > 0 && (
               <>
                 <span aria-hidden="true">•</span>

@@ -98,6 +98,27 @@ await harvestOne("animes", 400, false);  // pas de tolérance : on va au bout
 console.log("=== Récupération séries (/series) ===");
 await harvestOne("series", 400, false);  // pas de tolérance : on va au bout
 
+// Les films trouvés par `harvest-anime-movies.mjs` (rail « Films » des séries)
+// ne sont pas dans /movies : on les conserve au lieu de les effacer à chaque
+// relance. Repère : ils portent un champ `via` (la série qui les a révélés).
+const harvested = await plan.find({ sort: "all", via: { $exists: true } }).toArray();
+for (const doc of harvested) {
+  if (!byId[doc.id]) {
+    byId[doc.id] = {
+      id: doc.id,
+      mediaType: doc.mediaType,
+      tmdbId: doc.tmdbId,
+      slug: doc.slug,
+      title: doc.title,
+      posterPath: doc.posterPath,
+      year: doc.year,
+      voteAverage: doc.voteAverage,
+      via: doc.via,
+    };
+  }
+}
+console.log("films gardés du rail « Films » :", harvested.length);
+
 const entries = Object.keys(byId).map((id) => byId[id]);
 await plan.deleteMany({ sort: "all" });
 const docs = entries.map((entry, rank) => ({ ...entry, _id: `all:${entry.id}`, sort: "all", rank, seen: Date.now() }));

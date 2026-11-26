@@ -309,7 +309,10 @@ export function entryToSummary(entry: CatalogueEntry): AnimeSummary {
     id: entry.id,
     titre: entry.title,
     autresNoms: [],
-    type: entry.mediaType === "movie" ? "Film" : "Série",
+    // ⚠️ « film » en minuscules : `AnimeCard` et `Hero` testent `type === "film"`.
+    // Avec « Film » (majuscule), toutes les affiches portaient l'étiquette
+    // « Série » — constaté sur 1001 Pattes, 12 Monkeys, 13 Hours…
+    type: entry.mediaType === "movie" ? "film" : "serie",
     synopsis: "",
     affiche: posterUrl(entry.posterPath),
     banniere: null,
