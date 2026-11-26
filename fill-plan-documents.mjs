@@ -1,0 +1,52 @@
+/**
+ * Remplit les fiches détaillées des entrées du plan Miaw qui n'en ont pas.
+ *
+ *   node fill-plan-documents.mjs [limite] [décalage]
+ *
+ * Sans limite, tout le plan est traité (2 504 fiches au départ). Chaque fiche
+ * coûte une recherche Miaw et une requête TMDB.
+ *
+ * Passer par le serveur du site (`/api/admin/fiches`) plutôt que par un import
+ * direct : `src/lib/miaw-fiches.ts` est en TypeScript avec des alias `@/`, que
+ * Node ne résout pas. Le serveur, lui, les résout déjà.
+ */
+import { readFileSync } from "node:fs";
+
+const env = readFileSync(new URL("./.env.local", import.meta.url), "utf8");
+const read = (key) => {
+  const match = new RegExp(`^${key}=(.*)$`, "m").exec(env);
+  return match ? match[1].trim() : process.env[key];
+};
+
+const base = process.env.SITE_URL || "http://127.0.0.1:3000";
+const limit = Number(process.argv[2] || 0) || undefined;
+const offset = Number(process.argv[3] || 0);
+const token = read("VEILLE_TOKEN");
+if (!token) {
+  console.error("VEILLE_TOKEN manquant dans .env.local");
+  process.exit(1);
+}
+
+let done = 0;
+let written = 0;
+let skipped = 0;
+let remaining = Infinity;
+while (remaining > 0) {
+  const response = await fetch(`${base}/api/administration/fiches`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-veille-token": token },
+    body: JSON.stringify({ limit: limit && limit <= 40 ? limit : 40, offset: offset + done }),
+  });
+  if (!response.ok) {
+    console.error("réponse", response.status, await response.text().catch(() => ""));
+    process.exit(1);
+  }
+  const body = await response.json();
+  done += body.total;
+  written += body.written;
+  skipped += body.skipped;
+  remaining = body.remaining;
+  console.log(`${done} traitées · ${written} écrites · ${skipped} sans réponse · ${remaining} restantes`);
+  if (body.total === 0 || (limit && done >= limit)) break;
+}
+console.log("terminé", { done, written, skipped, remaining });

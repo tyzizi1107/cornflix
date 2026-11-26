@@ -44,6 +44,11 @@ export type AdminOverride = {
 
 export type CatalogueDocument = {
   adminOverride?: AdminOverride | null;
+  /**
+   * Fiche créée depuis le plan Miaw (`src/lib/miaw-fiches.ts`) : ni saisons ni
+   * épisodes importés. Les fiches importées n'ont pas ce champ.
+   */
+  fromPlan?: boolean;
   /** Numéro public alphabétique (`/anime/12`), attribué une seule fois. */
   numero?: number;
   id: string;

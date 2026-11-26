@@ -1351,18 +1351,35 @@ export async function catalogueBrowserData(query = ""): Promise<{
   const items = plan.map(entryToSummary);
 
   // Genres : une seule requête Mongo, indexés par identifiant public.
+  // Genres, affiche et note : les documents `catalogue` en ont, y compris ceux
+  // créés depuis le plan (`fromPlan`). On les lit en une seule passe (un champ
+  // projeté chacun), sinon les fiches venues du plan s'affichaient sans genre.
   const byId = new Map<string, string[]>();
+  const meta = new Map<string, { affiche: string | null; score: number }>();
   try {
     const docs = await (await catalogueCollection())
-      .find({ genres: { $exists: true, $ne: [] } }, { projection: { id: 1, genres: 1 } })
+      .find(
+        {
+          $or: [
+            { genres: { $exists: true, $ne: [] } },
+            { affiche: { $exists: true, $nin: [null, ""] } },
+            { rating: { $exists: true, $ne: null } },
+          ],
+        },
+        { projection: { id: 1, genres: 1, affiche: 1, rating: 1 } },
+      )
       .toArray();
     for (const doc of docs) {
       const id = typeof doc.id === "string" ? doc.id : "";
+      if (!id) continue;
       const list = Array.isArray(doc.genres) ? doc.genres.filter((g: unknown): g is string => typeof g === "string") : [];
-      if (id && list.length > 0) byId.set(id, list);
+      if (list.length > 0) byId.set(id, list);
+      const affiche = typeof doc.affiche === "string" && doc.affiche ? doc.affiche : null;
+      const score = Number(doc.rating) > 0 ? Number(doc.rating) : 0;
+      if (affiche || score > 0) meta.set(id, { affiche, score });
     }
   } catch {
-    /* sans base : les fiches n'ont simplement pas de genre */
+    /* sans base : les fiches n'ont simplement ni genre ni note */
   }
   // Langues : la fiche les porte quand elle a été enrichie (`languages`), sinon
   // on ne devine rien — la fiche n'apparaît alors sous aucun filtre de langue.
@@ -1411,6 +1428,11 @@ export async function catalogueBrowserData(query = ""): Promise<{
     if (list) {
       item.genres = list;
       for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    const extra = meta.get(item.id);
+    if (extra) {
+      if (!item.affiche && extra.affiche) item.affiche = extra.affiche;
+      if (!(Number(item.score) > 0) && extra.score > 0) item.score = extra.score;
     }
     const langs = languagesById.get(item.id);
     if (langs) {
