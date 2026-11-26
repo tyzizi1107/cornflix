@@ -1,24 +1,22 @@
 "use client";
 
 /**
- * Fenêtre de recherche, d'après la maquette Figma « Recherche pop up » (257:183).
+ * Fenêtre de recherche — une vraie fenêtre superposée, dans l'identité du site.
  *
- * C'est une vraie **fenêtre superposée** : elle s'ouvre par-dessus la page où
- * l'on est, l'adresse ne change pas et l'en-tête du site ne disparaît pas.
- * Le cadre de la maquette (1121 × 1504) est repris à l'identique et centré,
- * avec un fond assombri autour pour cliquer et fermer.
+ * La structure et les mesures viennent de la maquette Figma « Recherche pop up »
+ * (257:183) : cadre large et centré, croix ronde en haut à droite, barre de
+ * recherche avec la loupe à droite, « Tout voir → » au-dessus de la liste, puis
+ * des lignes (affiche 164 × 200, badge nouveauté, titre, type • année, genres,
+ * synopsis, état de lecture) séparées par un filet.
  *
- * Mesures du design :
- * - cadre : fond `#15121E`, largeur 1121, hauteur max 1504, défilement dedans ;
- * - croix : cercle 40 px `#221D30`, à 30 px du haut et 36 px de la droite ;
- * - barre : à 48 px des bords, largeur 1055, hauteur 48, fond `#221D30`,
- *   bord `#36303F`, rayon 8, loupe à droite (24 px), texte indicatif
- *   Inter 300 14 `#BBB5CA` à 24 px du bord gauche ;
- * - « Tout voir → » : Inter 500 13 `#CBB9E6`, aligné à droite ;
- * - lignes : affiche 164 × 200 (rayon 8) à 13 px du bord, badge violet `#41009A`
- *   en haut à droite, titre Inter 600 24, « Série • 2026 » Inter 500 13
- *   `#B3A8C2`, synopsis Poppins 300 16 `#BBB5CA` sur 3 lignes, état blanc
- *   « Saison 1 · Ép. 01 » en bas de l'affiche, séparateur 1 px `#544D60`.
+ * Les couleurs, elles, sont celles du site — mêmes jetons que le reste des
+ * pages (`bg-bg`, `bg-panel`, `border-line`, `text-ink`, `text-muted`,
+ * `bg-brand`), pour que la fenêtre ne jure pas avec l'en-tête et le catalogue :
+ * - cadre `bg-bg` avec la lueur violette du catalogue en haut ;
+ * - barre `bg-panel`, filet `border-line`, focus `border-brand/50` ;
+ * - croix `bg-panel` → `bg-white/10` au survol ;
+ * - badge « Nouveauté » `bg-brand`, « Tout voir → » en `text-brand-2` ;
+ * - titres en `text-ink`, type • année en `text-muted`, synopsis `text-muted`.
  */
 
 import Link from "next/link";
@@ -37,6 +35,7 @@ type Hit = {
   type: "film" | "serie";
   year: number | null;
   score: number | null;
+  genres: string[];
   synopsis: string;
 };
 
@@ -134,26 +133,32 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
         role="dialog"
         aria-modal="true"
         aria-label="Recherche"
-        className="relative my-auto w-full max-w-[1121px] rounded-xl bg-[#15121E] shadow-[0_40px_120px_-30px_rgba(0,0,0,0.9)]"
+        className="relative my-auto w-full max-w-[1121px] overflow-hidden rounded-[var(--radius-card)] border border-line bg-bg shadow-[0_40px_120px_-30px_rgba(0,0,0,0.9)]"
       >
+        {/* La lueur violette des pages du site, en haut de la fenêtre */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[260px] bg-[radial-gradient(ellipse_at_20%_-20%,rgba(65,0,154,0.55),transparent_60%)]"
+        />
+
         <button
           type="button"
           onClick={onClose}
           aria-label="Fermer la recherche"
-          className="absolute right-[36px] top-[30px] grid h-10 w-10 place-items-center rounded-full bg-[#221D30] text-white transition hover:bg-[#2c2540]"
+          className="absolute right-6 top-6 grid h-10 w-10 place-items-center rounded-full border border-line bg-panel text-muted transition hover:bg-white/10 hover:text-white sm:right-9 sm:top-[30px]"
         >
-          <CloseIcon className="h-3 w-3" />
+          <CloseIcon className="h-3.5 w-3.5" />
         </button>
 
-        <form
-          role="search"
-          onSubmit={(event) => {
-            event.preventDefault();
-            goToCatalog();
-          }}
-          className="mx-[48px] mt-[88px] h-12 rounded-lg border border-[#36303F] bg-[#221D30]"
-        >
-          <div className="relative h-full w-full">
+        <div className="relative px-5 pt-20 sm:px-12">
+          <form
+            role="search"
+            onSubmit={(event) => {
+              event.preventDefault();
+              goToCatalog();
+            }}
+            className="relative h-12 rounded-xl border border-line bg-panel transition focus-within:border-brand/50"
+          >
             <input
               ref={inputRef}
               type="search"
@@ -161,53 +166,44 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Recherche un film, une série, un anime..."
               aria-label="Rechercher un film, une série, un anime"
-              className="h-full w-full appearance-none rounded-lg bg-transparent pl-6 pr-14 text-sm font-light text-white placeholder:text-[#BBB5CA] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+              className="h-full w-full appearance-none rounded-xl bg-transparent pl-5 pr-14 text-sm text-ink placeholder:text-muted/70 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
             />
             <button
               type="submit"
               aria-label="Lancer la recherche"
-              className="absolute right-3 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center text-white transition hover:text-[#CBB9E6]"
+              className="absolute right-2.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-muted transition hover:bg-brand hover:text-white"
             >
-              <SearchIcon className="h-5 w-5" />
+              <SearchIcon className="h-[18px] w-[18px]" />
             </button>
-          </div>
-        </form>
+          </form>
 
-        {value.length >= 2 && (
-          <div className="mx-[48px] mt-[18px] flex items-center justify-between gap-4">
-            <p className="text-[13px] font-medium text-[#B3A8C2]">
-              {loading
-                ? "Recherche…"
-                : `${total} résultat${total > 1 ? "s" : ""} pour « ${value} »`}
-            </p>
-            <Link
-              href={`/catalogue?q=${encodeURIComponent(value)}`}
-              onClick={onClose}
-              className="shrink-0 text-[13px] font-medium text-[#CBB9E6] transition hover:text-white"
-            >
-              Tout voir&nbsp;&nbsp;→
-            </Link>
-          </div>
-        )}
+          {value.length >= 2 && (
+            <div className="mt-4 flex items-center justify-between gap-4">
+              <p className="text-[13px] font-medium text-muted">
+                {loading ? "Recherche…" : `${total} résultat${total > 1 ? "s" : ""} pour « ${value} »`}
+              </p>
+              <Link
+                href={`/catalogue?q=${encodeURIComponent(value)}`}
+                onClick={onClose}
+                className="shrink-0 text-[13px] font-semibold text-brand-2 transition hover:text-white"
+              >
+                Tout voir&nbsp;&nbsp;→
+              </Link>
+            </div>
+          )}
+        </div>
 
-        <div className="mt-[16px] px-[35px] pb-[40px]">
+        <div className="relative mt-3 px-5 pb-10 sm:px-9">
           {value.length < 2 ? (
-            <p className="py-16 text-center text-sm text-[#BBB5CA]">
+            <p className="py-16 text-center text-sm text-muted">
               Tape au moins deux lettres pour chercher dans le catalogue.
             </p>
           ) : hits.length === 0 && !loading ? (
-            <p className="py-16 text-center text-sm text-[#BBB5CA]">
-              Rien ne correspond à « {value} ».
-            </p>
+            <p className="py-16 text-center text-sm text-muted">Rien ne correspond à « {value} ».</p>
           ) : (
-            <ul className="divide-y divide-[#544D60]">
+            <ul className="divide-y divide-line">
               {hits.map((hit) => (
-                <SearchRow
-                  key={hit.id}
-                  hit={hit}
-                  entry={progress[hit.id]}
-                  onNavigate={onClose}
-                />
+                <SearchRow key={hit.id} hit={hit} entry={progress[hit.id]} onNavigate={onClose} />
               ))}
             </ul>
           )}
@@ -233,32 +229,37 @@ function SearchRow({
       <Link
         href={`/anime/${hit.id}`}
         onClick={onNavigate}
-        className="group flex items-center gap-[30px] py-[31px] transition"
+        className="group flex items-center gap-5 py-6 transition sm:gap-[30px] sm:py-[31px]"
       >
-        <div className="relative h-[200px] w-[164px] shrink-0 overflow-hidden rounded-lg bg-[#221D30]">
+        <div className="relative aspect-[164/200] w-[104px] shrink-0 overflow-hidden rounded-lg bg-panel sm:w-[164px]">
           <PosterImage src={hit.poster} alt={hit.title} className="object-cover" />
           {isNew && (
-            <span className="absolute right-[11px] top-[15px] rounded-[3px] bg-[#41009A] px-[10px] py-[3px] text-[9px] font-bold uppercase text-white">
+            <span className="absolute right-2.5 top-3.5 rounded-[3px] bg-brand px-2.5 py-[3px] text-[9px] font-bold uppercase text-white">
               Nouveauté
             </span>
           )}
           {entry && (
-            <span className="absolute inset-x-0 bottom-0 h-[18px] bg-white text-center text-[8px] leading-[18px] text-[#41009A]">
+            <span className="absolute inset-x-0 bottom-0 h-[18px] bg-white text-center text-[8px] leading-[18px] text-brand">
               {entry.seasonName ?? `Saison ${entry.season ?? 1}`} · Ép. {padEpisode(entry.episode)}
             </span>
           )}
         </div>
 
         <div className="min-w-0 flex-1">
-          <h3 className="text-[24px] font-semibold leading-[29px] text-white transition group-hover:text-[#CBB9E6]">
+          <h3 className="truncate text-[19px] font-semibold leading-tight text-ink transition group-hover:text-brand-2 sm:text-[24px] sm:leading-[29px]">
             {hit.title}
           </h3>
-          <p className="mt-[3px] text-[13px] font-medium leading-[15.7px] text-[#B3A8C2]">
+          <p className="mt-1 text-[13px] font-medium text-muted">
             {hit.type === "film" ? "Film" : "Série"}
             {year ? ` • ${year}` : ""}
           </p>
+          {hit.genres.length > 0 && (
+            <p className="mt-0.5 truncate text-[13px] font-medium text-muted/60">
+              {hit.genres.slice(0, 3).join(", ")}
+            </p>
+          )}
           {hit.synopsis && (
-            <p className="mt-[5px] line-clamp-3 max-w-[808px] text-[16px] font-light leading-[18px] text-[#BBB5CA]">
+            <p className="mt-1.5 line-clamp-3 max-w-[808px] text-[15px] font-light leading-[18px] text-muted sm:text-[16px]">
               {hit.synopsis}
             </p>
           )}
