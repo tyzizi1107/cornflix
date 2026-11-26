@@ -40,7 +40,9 @@ export type CatalogueSort = "recent" | "az" | "rating";
 
 type MiawDoc = CatalogueEntry & {
   _id: string;
-  sort: CatalogueSort;
+  // `all` est la fiche fusionnée des trois tris, écrite par
+  // `scripts/miaw-films-plan.mjs`.
+  sort: CatalogueSort | "all";
   rank: number;
   seen: number;
 };
@@ -165,6 +167,37 @@ async function buildEverything(options: { budgetMs?: number; signal?: AbortSigna
   return [...merged.values()];
 }
 
+/**
+ * Le catalogue complet : la collection `miawPlan` tri « all » quand elle
+ * existe (8 325 fiches mesurées), sinon le plan `recent`.
+ */
+export async function miawPlanAll(): Promise<CatalogueEntry[]> {
+  const mem = memory();
+  const hit = mem.lists.all;
+  if (hit && Date.now() - hit.at < LIST_TTL) return hit.items;
+  try {
+    const db = await getDb();
+    const docs = await db.collection<MiawDoc>(COLLECTIONS.miawPlan).find({ sort: "all" }).sort({ rank: 1 }).toArray();
+    if (docs.length >= 100) {
+      const items = docs.map((doc) => ({
+        id: doc.id,
+        mediaType: doc.mediaType,
+        tmdbId: doc.tmdbId,
+        slug: doc.slug,
+        title: doc.title,
+        posterPath: doc.posterPath,
+        year: doc.year,
+        voteAverage: doc.voteAverage,
+      }));
+      mem.lists.all = { at: Date.now(), items };
+      return items;
+    }
+  } catch {
+    // Sans base : plan par tri.
+  }
+  return miawPlan("recent");
+}
+
 /** Lit la copie Mongo du plan (écrite par la veille). */
 async function readPlanFromDb(sort: CatalogueSort): Promise<CatalogueEntry[] | null> {
   try {
@@ -172,7 +205,13 @@ async function readPlanFromDb(sort: CatalogueSort): Promise<CatalogueEntry[] | n
     const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
     const total = await collection.estimatedDocumentCount();
     if (total === 0) return null;
-    const docs = await collection.find({ sort }).sort({ rank: 1 }).toArray();
+    let docs = await collection.find({ sort }).sort({ rank: 1 }).toArray();
+    // Repli sur le catalogue COMPLET (`all`) : les tris `az` / `recent` ne
+    // couvrent qu'une partie des films (Miaw plafonne leur pagination), alors
+    // que `all` réunit les trois tris — 8 325 fiches mesurées.
+    if (docs.length < 100) {
+      docs = await collection.find({ sort: "all" }).sort({ rank: 1 }).toArray();
+    }
     if (docs.length < 100) return null;
     return docs.map((doc) => ({
       id: doc.id,
@@ -309,7 +348,9 @@ export async function miawCataloguePage(options: {
   genres: Array<{ name: string; count: number }>;
   totalCatalog: number;
 }> {
-  const plan = await miawPlan("recent");
+  // `miawPlan("recent")` ne voit que le tri `recent`, qui laisse de côté la
+  // majorité des films : le catalogue COMPLET (« all ») est prioritaire.
+  const plan = await miawPlanAll();
   const pageSize = Math.max(1, Math.min(60, options.pageSize ?? 24));
   const wanted = normalize(options.q ?? "");
   let items = plan;

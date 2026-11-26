@@ -73,6 +73,32 @@ async function resolveUqloadEmbed(pageUrl: string, signal?: AbortSignal): Promis
   return null;
 }
 
+/**
+ * Second flux de Miaw pour le même épisode : `/api/ansembed/hd/<code>.m3u8`.
+ *
+ * Mesuré sur One Piece S23E1156 : la route répond **302** vers un master HLS
+ * (`prx-…vmpx.online/hls2/…/master.m3u8`) qui déclare 1080p / 720p / 480p. Il
+ * ne faut PAS suivre la redirection soi-même : on garde l'URL Miaw, le proxy du
+ * lecteur s'occupe de la suite avec le bon Referer. C'est ce flux qui prend le
+ * relais quand uqload est en panne.
+ */
+async function resolveAnsembed(pageUrl: string, signal?: AbortSignal): Promise<{ url: string; qualities: string[] } | null> {
+  const response = await fetchText(pageUrl, {
+    headers: { ...BASE_HEADERS, Accept: "*/*", "User-Agent": BROWSER_UA, Referer: `${SITE}/` },
+    signal,
+    timeoutMs: 8_000,
+  });
+  // `fetchText` suit la redirection : on lit les qualités dans le master obtenu.
+  if (!response?.ok) return null;
+  const text = response.text;
+  if (!text.includes("#EXTM3U")) return null;
+  const heights = [...text.matchAll(/RESOLUTION=\d+x(\d+)/g)]
+    .map((match) => Number.parseInt(match[1] ?? "0", 10))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  const qualities = [...new Set(heights)].sort((a, b) => b - a).map((value) => `${value}p`);
+  return { url: pageUrl, qualities };
+}
+
 type MiawSearchItem = {
   kind?: string;
   id?: number;
@@ -184,7 +210,7 @@ function parseTarget(html: string): { tmdbId: number | null; season: number | nu
  * `api.moviez.ac` : le lecteur ne joue rien tant que le jeton de la page n'a
  * pas été échangé. `POST /api/v2/stream { t }` rend le vrai master HLS.
  */
-async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<string | null> {
+async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<{ url: string; qualities: string[] } | null> {
   const html = await getHtml(pageUrl, signal);
   if (!html) return null;
   const token = /"t":\s*"([^"]+)"/.exec(html)?.[1];
@@ -204,8 +230,21 @@ async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<stri
   });
   if (!response?.ok) return null;
   try {
-    const payload = JSON.parse(response.text) as { hls?: string };
-    return payload.hls && /^https?:\/\//.test(payload.hls) ? payload.hls : null;
+    const payload = JSON.parse(response.text) as { hls?: string; duration?: number };
+    if (!payload.hls || !/^https?:\/\//.test(payload.hls)) return null;
+    // Qualités : le master de Moviez ne les annonce pas dans la page, il faut
+    // le lire. `duration` (1 416 s pour One Piece S23E1) confirme au passage
+    // qu'on a bien l'épisode et pas la bande-annonce.
+    const playlist = await fetchText(payload.hls, {
+      headers: { "User-Agent": BROWSER_UA, Accept: "*/*" },
+      signal,
+      timeoutMs: 8_000,
+    });
+    const heights = [...(playlist?.text ?? "").matchAll(/RESOLUTION=\d+x(\d+)/g)]
+      .map((match) => Number.parseInt(match[1] ?? "0", 10))
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const qualities = [...new Set(heights)].sort((a, b) => b - a).map((value) => `${value}p`);
+    return { url: payload.hls, qualities };
   } catch {
     return null;
   }
@@ -272,7 +311,15 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       if (player.type === "blink" && /^\/api\/miwav\/.+\.m3u8/.test(src)) {
         url = `${SITE}${src}`;
       } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
-        url = await resolveMoviez(src, signal);
+        const found = await resolveMoviez(src, signal);
+        url = found?.url ?? null;
+        if (found) qualities = found.qualities;
+      } else if (/^\/api\/ansembed\/.+\.m3u8$/.test(src)) {
+        // Second flux du même épisode (souvent le VOSTFR quand uqload est en
+        // VF) : on le résout pour avoir une roue de secours.
+        const found = await resolveAnsembed(`${SITE}${src}`, signal);
+        url = found?.url ?? null;
+        if (found) qualities = found.qualities;
       } else if (/^https?:\/\/miaw\.tv\/api\/uqload\/v\//.test(src)) {
         // Vrai lecteur uqload (embed `uqload.vc/embed-<code>.html` déguisé) :
         // c'est lui qui sert l'épisode ENTIER, en 360p / 720p / 1080p.
