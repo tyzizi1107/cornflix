@@ -2239,6 +2239,9 @@ export function EmbedPlayer({
                     { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
                     { key: "muted", label: "Démarrer sans son", value: startMutedOn },
                   ]}
+                  // Une seule qualité annoncée : le choix « Automatique » n'apporte
+                  // rien, la section est masquée (la qualité réelle du flux est
+                  // déjà affichée sous « Lecteur source »).
                   hasQualities={levels.length > 1}
                   hasSubtitles={subtitleOptions.length > 0}
                   hasToggles={Boolean(user)}

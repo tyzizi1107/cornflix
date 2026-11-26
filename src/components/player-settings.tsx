@@ -169,6 +169,10 @@ export function PlayerSettings(props: SettingsPanelProps) {
     if (entry.id === "qualite") return props.hasQualities;
     if (entry.id === "sous-titres") return props.hasSubtitles;
     if (entry.id === "lecture") return props.hasToggles;
+    // Une section sans choix ne mène nulle part : on ne la montre pas.
+    if (entry.id === "langue") return props.languages.length > 1;
+    if (entry.id === "vitesse") return props.speeds.length > 0;
+    if (entry.id === "cadrage") return props.framings.length > 0;
     return true;
   });
   const [open, setOpen] = useState<SectionId | null>(null);
