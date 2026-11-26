@@ -1,32 +1,32 @@
 "use client";
 
 /**
- * Fenêtre de recherche — vraie fenêtre superposée, façon palpe de recherche
- * (référence : la recherche de Miaw, capture du 26/11).
+ * Fenêtre de recherche — une fenêtre superposée, dans le langage visuel de la
+ * maquette « Trouvez votre prochaine histoire » (centre de recherche) et sur le
+ * fond de la fenêtre légale du site.
  *
- * Ce qu'on garde de la référence :
- * - une palpe étroite et centrée (max 700 px) qui flotte en haut de la page,
- *   pas un cadre plein écran ;
- * - en haut, la barre de saisie avec la loupe à gauche et une touche « Échap »
- *   à droite, sur fond `bg-panel` ;
- * - dessous, une rangée de filtres : « Tout », « Films », « Séries » ;
- * - puis « Recherches récentes » (horloge + croix par ligne, « Effacer » pour
- *   tout vider), les recherches étant gardées dans le navigateur ;
- * - puis « Tendances » : les titres du moment, affiche 40 × 56, titre et
- *   « Série · 2026 · Titre original » ;
- * - une barre de rappel en bas : « Navigue avec ↑↓, valide avec Entrée ».
+ * De la maquette on garde la structure :
+ * - un en-tête en trois temps : petit label en majuscules et couleur de marque,
+ *   grand titre, sous-titre ;
+ * - une barre de saisie haute, bordée, dont le bord s'allume en violet ;
+ * - une rangée « Populaires » de suggestions cliquables ;
+ * - un compteur de résultats (« 1 résultat pour … ») ;
+ * - des lignes en carte : affiche, titre, année · type · nombre d'épisodes,
+ *   étiquettes de genres, note avec étoile, flèche au bout ;
+ * - une séparation nette entre le haut et la liste.
  *
- * Ce qu'on reprend du site : ses couleurs (`bg-bg`, `bg-panel`, `border-line`,
- * `text-ink`, `text-muted`, `bg-brand`, `text-brand-2`) et ses composants
- * (affiches, progression de lecture). Les couleurs de la capture (vert) ne sont
- * pas reprises : l'identité du site est violette.
+ * De la fenêtre légale, le cadre : fond `#0f0b16`, `rounded-2xl`, bord
+ * `border-line`, ombre haute.
+ *
+ * À quoi s'ajoute ce qui était demandé : les **tendances du moment**, chargées
+ * d'avance (préparées au chargement du site), et un **sélecteur de genre**
+ * (Tout / Films / Séries / Animes) qui filtre les résultats comme le champ.
  */
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { CloseIcon, SearchIcon } from "@/components/icons";
+import { CloseIcon, SearchIcon, StarIcon } from "@/components/icons";
 import { PosterImage } from "@/components/poster-image";
 import { useLibrary } from "@/lib/library";
 import { cn } from "@/lib/utils";
@@ -40,9 +40,20 @@ type Hit = {
   score: number | null;
   genres: string[];
   synopsis: string;
+  episodes?: number | null;
 };
 
-type Filter = "tout" | "film" | "serie";
+type Filter = "tout" | "film" | "serie" | "anime";
+
+const FILTERS: Array<{ value: Filter; label: string }> = [
+  { value: "tout", label: "Tout" },
+  { value: "film", label: "Films" },
+  { value: "serie", label: "Séries" },
+  { value: "anime", label: "Animes" },
+];
+
+/** Suggestions de la rangée « Populaires ». */
+const SUGGESTIONS = ["One Piece", "Naruto", "Mecha", "Isekai", "Film", "Shonen"];
 
 /** Recherches récentes, gardées dans le navigateur (jamais envoyées). */
 const RECENT_KEY = "animevision.recherches";
@@ -66,6 +77,10 @@ function writeRecent(list: string[]) {
   }
 }
 
+function isAnimated(hit: Hit) {
+  return hit.genres.some((genre) => /animation|anime|animé/i.test(genre));
+}
+
 export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -79,8 +94,7 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
   const inputRef = useRef<HTMLInputElement>(null);
   const { progress } = useLibrary();
 
-  // À l'ouverture : champ vidé, curseur dedans, page derrière figée, et
-  // « Tendances » chargées une seule fois.
+  // À l'ouverture : champ vidé, curseur dedans, page derrière figée.
   useEffect(() => {
     if (!open) return;
     setQuery("");
@@ -88,7 +102,6 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
     setTotal(0);
     setCursor(-1);
     setRecent(readRecent());
-    // Les tendances sont déjà chargées si la fenêtre a déjà été ouverte.
     const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -98,15 +111,17 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
     };
   }, [open]);
 
+  // Tendances : lues tout de suite si elles sont déjà préparées, sinon
+  // chargées sans bloquer l'affichage.
   useEffect(() => {
     if (!open || trending.length > 0) return;
     let cancelled = false;
     (async () => {
       try {
-        const response = await fetch("/api/recherche/tendances", { cache: "no-store" });
+        const response = await fetch("/api/recherche/tendances", { cache: "force-cache" });
         if (!response.ok) return;
         const payload = (await response.json()) as { hits?: Hit[] };
-        if (!cancelled) setTrending(payload.hits ?? []);
+        if (!cancelled && (payload.hits ?? []).length > 0) setTrending(payload.hits ?? []);
       } catch {
         /* pas de tendances : la fenêtre reste utilisable */
       }
@@ -131,7 +146,7 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const response = await fetch(`/api/recherche?q=${encodeURIComponent(value)}&limit=8`, {
+        const response = await fetch(`/api/recherche?q=${encodeURIComponent(value)}&limit=12`, {
           signal: controller.signal,
         });
         if (!response.ok) throw new Error(String(response.status));
@@ -191,10 +206,16 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
     setRecent([]);
   };
 
-  const visible = useMemo(
-    () => (filter === "tout" ? hits : hits.filter((hit) => hit.type === filter)),
-    [hits, filter],
+  const matchesFilter = useCallback(
+    (hit: Hit) => {
+      if (filter === "tout") return true;
+      if (filter === "anime") return hit.type === "serie" && isAnimated(hit);
+      return hit.type === filter;
+    },
+    [filter],
   );
+
+  const visible = hits.filter(matchesFilter);
   const showResults = query.trim().length >= 2;
 
   // ↑ ↓ pour parcourir, Entrée pour valider, Échap pour fermer.
@@ -222,9 +243,10 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
   }, [open, onClose, showResults, visible, cursor, openHit]);
 
   if (!open) return null;
+  const value = query.trim();
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-start justify-center px-3 pt-[8vh] sm:px-6">
+    <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto px-3 py-[7vh] sm:px-6">
       <button
         type="button"
         aria-label="Fermer la recherche"
@@ -236,101 +258,126 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
         role="dialog"
         aria-modal="true"
         aria-label="Recherche"
-        className="relative flex max-h-[84vh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line bg-[#0f0b16] shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
+        className="relative w-full max-w-[760px] overflow-hidden rounded-2xl border border-line bg-[#0f0b16] shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
       >
-        {/* En-tête du cadre, comme la fenêtre légale du site */}
-        <header className="flex items-center justify-between gap-4 px-5 py-4 sm:px-7">
-          <h2 className="text-xl font-black tracking-tight text-white sm:text-2xl">Recherche</h2>
+        {/* En-tête : label, titre, sous-titre */}
+        <div className="relative px-6 pt-6 sm:px-7">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(ellipse_at_15%_-30%,rgba(65,0,154,0.55),transparent_60%)]"
+          />
           <button
             type="button"
             onClick={onClose}
             aria-label="Fermer la recherche"
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/70 transition hover:bg-white/10 hover:text-white"
+            className="absolute right-5 top-5 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-white/5 text-white/70 transition hover:bg-white/10 hover:text-white"
           >
-            <CloseIcon className="h-5 w-5" />
+            <CloseIcon className="h-4 w-4" />
           </button>
-        </header>
+          <p className="relative text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-2">
+            Centre de recherche
+          </p>
+          <h2 className="relative mt-1.5 text-[26px] font-black tracking-tight text-white sm:text-[30px]">
+            Trouvez votre prochaine histoire
+          </h2>
+          <p className="relative mt-1 text-[13px] text-muted">
+            Explorez les mondes AnimeVision par titre, genre ou ambiance.
+          </p>
 
-        {/* Barre de saisie : loupe à gauche, touche Échap à droite */}
-        <div className="flex items-center gap-3 border-y border-line bg-panel/60 px-4 py-3 sm:px-5">
-          <SearchIcon className="h-5 w-5 shrink-0 text-muted" />
+          {/* Barre de saisie */}
           <form
             role="search"
-            className="flex-1"
+            className="relative mt-5"
             onSubmit={(event) => {
               event.preventDefault();
               if (cursor >= 0 && visible[cursor]) openHit(visible[cursor]);
               else goToCatalog();
             }}
           >
+            <SearchIcon className="pointer-events-none absolute left-4 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-white" />
             <input
               ref={inputRef}
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Films, séries, animés, acteurs..."
-              aria-label="Rechercher un film, une série, un animé"
-              className="h-8 w-full appearance-none bg-transparent text-[15px] text-ink placeholder:text-muted/70 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+              placeholder="Un titre, un genre, une ambiance…"
+              aria-label="Rechercher un film, une série, un anime"
+              className="h-[46px] w-full appearance-none rounded-xl border border-brand/60 bg-[#17121f] pl-11 pr-11 text-[15px] text-ink placeholder:text-muted/70 focus:border-brand-2 focus:outline-none focus:ring-2 focus:ring-brand/40 [&::-webkit-search-cancel-button]:hidden"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="Effacer la saisie"
+                className="absolute right-3 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-muted transition hover:bg-white/10 hover:text-white"
+              >
+                <CloseIcon className="h-3.5 w-3.5" />
+              </button>
+            )}
           </form>
-          {query ? (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Effacer la saisie"
-              className="grid h-7 w-7 place-items-center rounded-md text-muted transition hover:bg-white/10 hover:text-white"
-            >
-              <CloseIcon className="h-3.5 w-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-line px-2 py-1 text-[11px] font-medium text-muted transition hover:bg-white/10 hover:text-white"
-            >
-              Échap
-            </button>
-          )}
+
+          {/* Genre affiché : Tout, Films, Séries, Animes */}
+          <div className="relative mt-3 flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Afficher
+            </span>
+            {FILTERS.map((entry) => (
+              <button
+                key={entry.value}
+                type="button"
+                onClick={() => {
+                  setFilter(entry.value);
+                  setCursor(-1);
+                }}
+                className={cn(
+                  "rounded-full border px-3 py-1 text-[12px] font-medium transition",
+                  filter === entry.value
+                    ? "border-brand-2/70 bg-brand text-white"
+                    : "border-line bg-white/5 text-muted hover:border-brand/50 hover:text-white",
+                )}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Suggestions */}
+          <div className="mt-3 flex flex-wrap items-center gap-2 pb-5">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Populaires
+            </span>
+            {SUGGESTIONS.map((suggestion) => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => {
+                  setQuery(suggestion);
+                  inputRef.current?.focus();
+                }}
+                className="rounded-full border border-line bg-white/10 px-3 py-1 text-[12px] text-ink/90 transition hover:border-brand/60 hover:text-white"
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Filtres */}
-        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-          {(
-            [
-              ["tout", "Tout"],
-              ["film", "Films"],
-              ["serie", "Séries"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => {
-                setFilter(value);
-                setCursor(-1);
-              }}
-              className={cn(
-                "rounded-lg px-3 py-1.5 text-[13px] font-medium transition",
-                filter === value
-                  ? "bg-brand text-white"
-                  : "border border-line text-muted hover:bg-white/5 hover:text-white",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <div className="border-t border-line" />
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="max-h-[46vh] overflow-y-auto px-6 pb-6 pt-4 sm:px-7">
           {showResults ? (
-            <section className="px-4 py-3">
-              <p className="px-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
-                {loading ? "Recherche…" : `${total} résultat${total > 1 ? "s" : ""}`}
+            <>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
+                {loading
+                  ? "Recherche…"
+                  : `${total} résultat${total > 1 ? "s" : ""} pour « ${value.toUpperCase()} »`}
               </p>
               {visible.length === 0 && !loading ? (
-                <p className="px-1 py-8 text-sm text-muted">Rien ne correspond à « {query.trim()} ».</p>
+                <p className="py-8 text-sm text-muted">
+                  Rien ne correspond à « {value} » avec ce filtre.
+                </p>
               ) : (
-                <ul className="mt-1">
+                <ul className="mt-3 space-y-2">
                   {visible.map((hit, index) => (
                     <li key={hit.id}>
                       <button
@@ -338,21 +385,41 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
                         onMouseEnter={() => setCursor(index)}
                         onClick={() => openHit(hit)}
                         className={cn(
-                          "flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition",
-                          cursor === index ? "bg-white/10" : "hover:bg-white/5",
+                          "flex w-full items-center gap-4 rounded-xl border px-3 py-3 text-left transition",
+                          cursor === index
+                            ? "border-brand/60 bg-white/[0.07]"
+                            : "border-line bg-white/[0.03] hover:border-brand/40 hover:bg-white/[0.06]",
                         )}
                       >
-                        <div className="relative h-14 w-10 shrink-0 overflow-hidden rounded-md bg-panel">
+                        <div className="relative h-[68px] w-[46px] shrink-0 overflow-hidden rounded-md border border-line bg-panel-2">
                           <PosterImage src={hit.poster} alt={hit.title} className="object-cover" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14px] font-semibold text-ink">{hit.title}</p>
-                          <p className="truncate text-[12px] text-muted">
-                            {hit.type === "film" ? "Film" : "Série"}
-                            {hit.year ? ` · ${hit.year}` : ""}
-                            {hit.genres.length > 0 ? ` · ${hit.genres.slice(0, 2).join(", ")}` : ""}
+                          <p className="truncate text-[15px] font-semibold text-white">{hit.title}</p>
+                          <p className="mt-0.5 truncate text-[12px] text-muted">
+                            {hit.year ?? "—"} · {hit.type === "film" ? "Film" : "Série"}
+                            {hit.episodes ? ` · ${hit.episodes} épisodes` : ""}
                           </p>
+                          {hit.genres.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {hit.genres.slice(0, 3).map((genre) => (
+                                <span
+                                  key={genre}
+                                  className="rounded-[4px] border border-brand/40 bg-brand/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-2"
+                                >
+                                  {genre}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
+                        {hit.score ? (
+                          <span className="ml-2 flex shrink-0 items-center gap-1 rounded-full border border-line bg-black/40 px-2 py-1 text-[11px] font-semibold text-white">
+                            <StarIcon className="h-3 w-3 text-[#f0c24b]" />
+                            {hit.score.toFixed(1)}
+                          </span>
+                        ) : null}
+                        <span className="ml-1 shrink-0 text-muted">→</span>
                       </button>
                     </li>
                   ))}
@@ -361,17 +428,17 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
               <button
                 type="button"
                 onClick={() => goToCatalog()}
-                className="mt-2 w-full rounded-lg border border-line px-3 py-2 text-[13px] font-medium text-brand-2 transition hover:bg-white/5 hover:text-white"
+                className="mt-3 w-full rounded-xl border border-line px-3 py-2 text-[13px] font-medium text-brand-2 transition hover:bg-white/5 hover:text-white"
               >
                 Tout voir&nbsp;&nbsp;→
               </button>
-            </section>
+            </>
           ) : (
             <>
               {recent.length > 0 && (
-                <section className="border-b border-line px-4 py-3">
-                  <div className="flex items-center justify-between px-1">
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                <section className="mb-4">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
                       Recherches récentes
                     </p>
                     <button
@@ -382,29 +449,26 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
                       Effacer
                     </button>
                   </div>
-                  <ul className="mt-1">
-                    {recent.map((value) => (
-                      <li key={value} className="group flex items-center rounded-lg hover:bg-white/5">
+                  <ul className="mt-2 flex flex-wrap gap-2">
+                    {recent.map((item) => (
+                      <li key={item} className="group flex items-center rounded-full border border-line bg-white/5">
                         <button
                           type="button"
                           onClick={() => {
-                            setQuery(value);
+                            setQuery(item);
                             inputRef.current?.focus();
                           }}
-                          className="flex flex-1 items-center gap-3 px-2 py-2 text-left"
+                          className="max-w-[180px] truncate px-3 py-1 text-[12px] text-ink/90"
                         >
-                          <span className="grid h-5 w-5 place-items-center rounded-full border border-line text-muted">
-                            <ClockGlyph />
-                          </span>
-                          <span className="truncate text-[14px] text-ink">{value}</span>
+                          {item}
                         </button>
                         <button
                           type="button"
-                          onClick={() => forget(value)}
-                          aria-label={`Retirer « ${value} »`}
-                          className="mr-1 grid h-7 w-7 place-items-center rounded-md text-muted opacity-0 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
+                          onClick={() => forget(item)}
+                          aria-label={`Retirer « ${item} »`}
+                          className="mr-1.5 grid h-4 w-4 place-items-center rounded-full text-muted opacity-60 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
                         >
-                          <CloseIcon className="h-3 w-3" />
+                          <CloseIcon className="h-2.5 w-2.5" />
                         </button>
                       </li>
                     ))}
@@ -412,65 +476,47 @@ export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => v
                 </section>
               )}
 
-              <section className="px-4 py-3">
-                <p className="px-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
-                  Tendances
+              <section>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
+                  Tendances du moment
                 </p>
-                <ul className="mt-1">
+                <ul className="mt-2 grid gap-2 sm:grid-cols-2">
                   {trending.map((hit) => (
                     <li key={hit.id}>
                       <button
                         type="button"
                         onClick={() => openHit(hit)}
-                        className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition hover:bg-white/5"
+                        className="flex w-full items-center gap-4 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left transition hover:border-brand/40 hover:bg-white/[0.06]"
                       >
-                        <div className="relative h-14 w-10 shrink-0 overflow-hidden rounded-md bg-panel">
+                        <div className="relative h-[62px] w-[42px] shrink-0 overflow-hidden rounded-md border border-line bg-panel-2">
                           <PosterImage src={hit.poster} alt={hit.title} className="object-cover" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14px] font-semibold text-ink">{hit.title}</p>
-                          <p className="truncate text-[12px] text-muted">
-                            {hit.type === "film" ? "Film" : "Série"}
-                            {hit.year ? ` · ${hit.year}` : ""}
+                          <p className="truncate text-[14px] font-semibold text-white">{hit.title}</p>
+                          <p className="mt-0.5 truncate text-[12px] text-muted">
+                            {hit.year ?? "—"} · {hit.type === "film" ? "Film" : "Série"}
+                            {hit.genres.length > 0 ? ` · ${hit.genres.slice(0, 2).join(", ")}` : ""}
                           </p>
                         </div>
                         {progress[hit.id] && (
-                          <span className="shrink-0 rounded-md bg-brand/20 px-2 py-1 text-[10px] font-semibold text-brand-2">
+                          <span className="shrink-0 rounded-md bg-brand/25 px-2 py-1 text-[10px] font-semibold text-brand-2">
                             Repris
                           </span>
                         )}
                       </button>
                     </li>
                   ))}
+                  {trending.length === 0 && (
+                    <li className="py-6 text-center text-sm text-muted sm:col-span-2">
+                      Chargement des tendances…
+                    </li>
+                  )}
                 </ul>
               </section>
             </>
           )}
         </div>
-
-        <div className="border-t border-line bg-panel px-4 py-2">
-          <p className="text-[11px] text-muted">
-            Navigue avec <Key>↑</Key> <Key>↓</Key>, valide avec <Key>Entrée</Key>
-          </p>
-        </div>
       </div>
     </div>
-  );
-}
-
-function Key({ children }: { children: React.ReactNode }) {
-  return (
-    <kbd className="rounded border border-line bg-white/5 px-1 py-0.5 text-[10px] font-medium text-muted">
-      {children}
-    </kbd>
-  );
-}
-
-function ClockGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 7v5l3 2" strokeLinecap="round" />
-    </svg>
   );
 }

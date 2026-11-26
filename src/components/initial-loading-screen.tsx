@@ -85,6 +85,13 @@ export function InitialLoadingScreen() {
       try { router.prefetch(route); } catch { /* ignoré */ }
     });
 
+    // Les tendances de la recherche demandent une soixantaine de fiches TMDB :
+    // on les prépare dès l'arrivée sur le site, pour que la fenêtre de
+    // recherche les affiche sans attendre.
+    try {
+      fetch("/api/recherche/tendances?prewarm=1", { cache: "no-store" }).catch(() => undefined);
+    } catch { /* ignoré */ }
+
     if (!show) {
       setPhase("done");
       return;

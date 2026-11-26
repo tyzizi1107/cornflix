@@ -68,6 +68,18 @@ export async function tmdbOverview(mediaType: MediaType, tmdbId: number): Promis
   return request;
 }
 
+/** Ce qui est déjà en cache mémoire, sans aucune requête (null s'il manque). */
+export function cachedOverview(mediaType: MediaType, tmdbId: number): TmdbOverview | null {
+  return cache.get(keyOf(mediaType, tmdbId)) ?? null;
+}
+
+/** Prépare plusieurs fiches d'un coup (les tendances en demandent 60). */
+export async function primeOverviews(
+  items: Array<{ mediaType: MediaType; tmdbId: number }>,
+): Promise<TmdbOverview[]> {
+  return Promise.all(items.map((item) => tmdbOverview(item.mediaType, item.tmdbId)));
+}
+
 /** Synopsis de plusieurs fiches en une fois (la recherche affiche 8 lignes). */
 export async function tmdbOverviews(
   items: Array<{ mediaType: MediaType; tmdbId: number }>,
