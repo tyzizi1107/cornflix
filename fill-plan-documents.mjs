@@ -32,16 +32,31 @@ let written = 0;
 let skipped = 0;
 let remaining = Infinity;
 while (remaining > 0) {
-  const response = await fetch(`${base}/api/administration/fiches`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-veille-token": token },
-    body: JSON.stringify({ limit: limit && limit <= 40 ? limit : 40, offset: offset + done }),
-  });
-  if (!response.ok) {
-    console.error("réponse", response.status, await response.text().catch(() => ""));
+  // Un lot lent peut couper la connexion (ECONNRESET) : on réessaie plutôt que
+  // de laisser le script mourir, et le lot suivant reprend au même endroit.
+  let body = null;
+  for (let attempt = 1; attempt <= 4 && !body; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/api/administration/fiches`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-veille-token": token },
+        body: JSON.stringify({ limit: limit && limit <= 40 ? limit : 40, offset: offset + done }),
+      });
+      if (!response.ok) {
+        console.error("réponse", response.status, await response.text().catch(() => ""));
+        await new Promise((resolve) => setTimeout(resolve, 3000 * attempt));
+        continue;
+      }
+      body = await response.json();
+    } catch (error) {
+      console.error(`lot interrompu (${error?.message ?? error}), essai ${attempt}/4`);
+      await new Promise((resolve) => setTimeout(resolve, 4000 * attempt));
+    }
+  }
+  if (!body) {
+    console.error("abandon après 4 essais");
     process.exit(1);
   }
-  const body = await response.json();
   done += body.total;
   written += body.written;
   skipped += body.skipped;
