@@ -555,6 +555,10 @@ export function EmbedPlayer({
    * sous-titres : `tempsFichier = tempsVidéo - décalage`.
    */
   const subtitleShiftRef = useRef(0);
+  /** Adresse du fichier de sous-titres externe (seul à recevoir un décalage). */
+  const externalUrlRef = useRef<string | null>(null);
+  /** Pistes de sous-titres déclarées, lues par la boucle d'images (sans état périmé). */
+  const subtitleOptionsRef = useRef<Array<{ language: string; label: string; url: string }>>([]);
   /** Libellé de la piste externe (« Français »), pour reconnaître la bonne piste. */
   const externalLabelRef = useRef<string | null>(null);
   /** Durée de l'épisode en cours, lue hors des effets (décalage des sous-titres). */
@@ -603,6 +607,7 @@ export function EmbedPlayer({
     // flux ; on la pose donc AVANT que `source` n'arrive, et l'effet des
     // `<track>` la rejoue quand la source est là.
   }, [externalSubs, source?.tracks?.subtitles]);
+  subtitleOptionsRef.current = subtitleOptions;
   const audioOptions = hlsAudio.length ? hlsAudio.map((track) => track.name) : source?.tracks?.audio ?? [];
   const audioLanguageCodes = hlsAudio.length
     ? hlsAudio.map((track) => track.lang)
@@ -924,6 +929,9 @@ export function EmbedPlayer({
           ...(title ? { title } : {}),
         });
         externalLabelRef.current = "Français";
+        // Adresse connue AVANT le calage : c'est elle qui décide, dans la boucle
+        // d'images, si la piste affichée est ce fichier externe.
+        externalUrlRef.current = `/api/sous-titres/fr?${params.toString()}`;
         setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
       })
       .catch(() => null);
@@ -946,6 +954,7 @@ export function EmbedPlayer({
     const url = externalSubs?.url;
     if (!url) {
       subtitleShiftRef.current = 0;
+      externalUrlRef.current = null;
       return;
     }
     let alive = true;
@@ -988,6 +997,10 @@ export function EmbedPlayer({
         const aligned = episode > 60 && lastTime > 0 && lastTime <= episode && lastTime >= episode - Math.max(900, episode * 0.4);
         const shift = aligned || !(opening > 5) ? 0 : opening - firstTime;
         subtitleShiftRef.current = Math.max(-600, Math.min(600, shift));
+        // Le calage ne vaut que pour le fichier qui a servi à le calculer : une
+        // piste intégrée au flux (`<track>` de la vidéo) est déjà synchrone, et
+        // le lecteur ne lui applique aucun décalage.
+        externalUrlRef.current = url;
         if (DEBUG_SUBS) console.log("[subs] shift", subtitleShiftRef.current.toFixed(1), "opening", opening, "première", firstTime.toFixed(1), "dernière", lastTime, "durée", episode, "calé", aligned);
       })
       .catch(() => {
@@ -1128,8 +1141,17 @@ export function EmbedPlayer({
       // que disent les personnages.
       // Le décalage ne s'applique QUE si la piste affichée est le fichier
       // externe : une piste publiée par le flux est déjà synchrone.
+      // Le repère n'est PAS le libellé : le flux publie souvent une piste nommée
+      // « Français » comme la nôtre, et le calage du fichier externe
+      // s'appliquait alors à une piste déjà synchrone (décalage de plusieurs
+      // secondes). On ne décale que si l'adresse de la piste est celle du
+      // fichier externe.
+      // `TextTrack` n'expose pas son adresse : on retrouve la piste par son
+      // libellé parmi les pistes déclarées, et on compare l'URL de celle-là.
       const activeLabel = active?.label ?? "";
-      const shift = activeLabel === externalLabelRef.current ? subtitleShiftRef.current : 0;
+      const declared = subtitleOptionsRef.current.find((option) => option.label === activeLabel);
+      const isExternal = Boolean(externalUrlRef.current) && declared?.url === externalUrlRef.current;
+      const shift = isExternal ? subtitleShiftRef.current : 0;
       const now = video.currentTime - shift;
       const cues = allCues.filter((cue) => cue.startTime <= now && cue.endTime > now);
       const next = cues.map((cue) => (cue.text ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
