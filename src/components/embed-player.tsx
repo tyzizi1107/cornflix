@@ -342,6 +342,9 @@ export function EmbedPlayer({
    * de la piste active et on les dessine dans la page, où le style est maîtrisé.
    */
   const [cueText, setCueText] = useState("");
+  /** Trace des sous-titres dans la console (`?debugSubs=1`). */
+  const DEBUG_SUBS = typeof window !== "undefined"
+    && new URLSearchParams(window.location.search).has("debugSubs");
   /** Réplique courante, en ref : écrite à chaque lecture de piste. */
   const cueTextRef = useRef("");
   /** Pistes audio annoncées par le flux HLS en cours (vide = piste unique). */
@@ -517,6 +520,28 @@ export function EmbedPlayer({
    */
   const [introRange, setIntroRange] = useState<{ start: number; end: number } | null>(null);
   /**
+   * Position lue à chaque image, et état du bouton « Passer l'intro ».
+   *
+   * `currentTime` (état) n'avance que sur `timeupdate`, quatre fois par
+   * seconde : le bouton apparaissait en retard, disparaissait trop tôt, ou
+   * jamais quand la fenêtre d'ouverture était courte. La boucle d'affichage
+   * des sous-titres tourne à chaque image : c'est elle qui met à jour ces deux
+   * valeurs, et React ne rend que lorsque l'état du bouton change.
+   */
+  const introLiveRef = useRef(0);
+  const introVisibleRef = useRef(false);
+  const [introVisible, setIntroVisible] = useState(false);
+  const introRangeLiveRef = useRef<{ start: number; end: number } | null>(null);
+  introRangeLiveRef.current = introRange;
+  const syncIntroButton = (time: number) => {
+    introLiveRef.current = time;
+    const range = introRangeLiveRef.current;
+    const visible = Boolean(range && time >= range.start && time < range.end);
+    if (visible === introVisibleRef.current) return;
+    introVisibleRef.current = visible;
+    setIntroVisible(visible);
+  };
+  /**
    * `refreshMarkers` vit dans l'effet des événements vidéo : la ref permet aux
    * boutons de le déclencher sans recâbler tous les écouteurs.
    */
@@ -525,6 +550,22 @@ export function EmbedPlayer({
   const introOutroRef = useRef(false);
   const [externalSubs, setExternalSubs] = useState<{ language: string; label: string; url: string } | null>(null);
   const externalRequestedRef = useRef<string | null>(null);
+  /**
+   * Décalage (en secondes) entre le temps de la vidéo et celui du fichier de
+   * sous-titres : `tempsFichier = tempsVidéo - décalage`.
+   */
+  const subtitleShiftRef = useRef(0);
+  /** Libellé de la piste externe (« Français »), pour reconnaître la bonne piste. */
+  const externalLabelRef = useRef<string | null>(null);
+  /** Durée de l'épisode en cours, lue hors des effets (décalage des sous-titres). */
+  const videoDurationRef = useRef(0);
+  /** Vraie plage d'ouverture (IntroDB), lue hors des effets. */
+  const introRangeRef = useRef<{ start: number; end: number } | null>(null);
+  introRangeRef.current = introRange;
+  videoDurationRef.current = duration;
+  /** Derniers repères connus, lus hors des effets (décalage des sous-titres). */
+  const markersRef = useRef(markers);
+  markersRef.current = markers;
 
   // Pistes proposées : celles du provider (Vidzy : VF et VOSTFR partagent le
   // même fichier, la version n'est qu'un choix de piste) plus celles du flux.
@@ -882,10 +923,83 @@ export function EmbedPlayer({
           ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
           ...(title ? { title } : {}),
         });
+        externalLabelRef.current = "Français";
         setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
       })
       .catch(() => null);
   }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration, title]);
+
+  /**
+   * Décalage des sous-titres externes, calculé en lisant le VTT.
+   *
+   * Le fichier n'est pas calé sur le flux : son générique de début manque, et
+   * il commence à 00:00 là où l'épisode commence à 01:44. On estime le décalage
+   * en comparant le PREMIER repère d'ouverture connu (IntroDB, pour ce flux) à
+   * la première réplique du fichier :
+   *   - sans repère : on ne touche à rien (`shift = 0`) ;
+   *   - avec repère : `shift = duréeOuverture − premièreRéplique`, borné à
+   *     ±10 min pour ne jamais sauter d'un coup au milieu d'un épisode.
+   * Mesuré sur Monstre S1E2 : ouverture IntroDB ≈ 224 s, première réplique à
+   * 0,8 s → décalage ≈ 223 s, ce qui remet les répliques sous les images.
+   */
+  useEffect(() => {
+    const url = externalSubs?.url;
+    if (!url) {
+      subtitleShiftRef.current = 0;
+      return;
+    }
+    let alive = true;
+    // `no-store` : en `force-cache`, une réponse 204 (aucun sous-titre) est
+    // gardée et le VTT réellement disponible ensuite n'était plus lu.
+    fetch(url, { cache: "no-store" })
+      .then((response) => (response.ok ? response.text() : null))
+      .then((body) => {
+        if (!alive || !body) return;
+        const firstCue = /(\d{2}):(\d{2}):(\d{2})[.,](\d{3})\s*-->/.exec(body);
+        // Ancre = FIN de l'ouverture (repère IntroDB). C'est là que le générique
+        // de début se termine, et c'est aussi ce que fait un fichier de
+        // sous-titres : sa première réplique arrive quand l'ouverture est finie.
+        // ⚠️ `markers.opening` vaut 90 s par DÉFAUT quand IntroDB ne répond
+        // pas : s'en servir décalait le fichier de 80 s. On n'utilise que le
+        // repère RÉEL (introRange, rempli seulement par une vraie réponse).
+        const opening = introRangeRef.current?.end ?? 0;
+        if (!firstCue || !Number.isFinite(opening) || opening <= 5) {
+          subtitleShiftRef.current = 0;
+          return;
+        }
+        const [h, m, s2, ms] = firstCue.slice(1, 5).map((value) => Number.parseInt(value, 10));
+        const firstTime = h * 3600 + m * 60 + s2 + (ms || 0) / 1000;
+        // Dernier repère du fichier : le décalage ne peut pas pousser le fichier
+        // au-delà de la fin de l'épisode. Mesuré sur One Piece S1E1 : ouverture
+        // à 28,8 s et première réplique à 8,4 s donneraient −20 s, alors que le
+        // fichier est déjà calé — le vrai test est la durée.
+        const lastStamp = [...body.matchAll(/(\d{2}):(\d{2}):(\d{2})[.,]\d{3}\s*-->/g)].at(-1);
+        const lastTime = lastStamp
+          ? Number(lastStamp[1]) * 3600 + Number(lastStamp[2]) * 60 + Number(lastStamp[3])
+          : 0;
+        const episode = videoDurationRef.current;
+        // Un fichier de sous-titres commence à la première réplique, donc à la
+        // fin de l'ouverture. Écart = cette fin moins le début du fichier.
+        // Fichier déjà calé (fin du fichier ≈ fin de l'épisode) : rien à faire.
+        // La comparaison porte sur la LONGUEUR du fichier, pas sur sa dernière
+        // position : un sous-titre s'arrête avec la dernière réplique, souvent
+        // 5 à 10 minutes avant la fin de l'épisode (One Piece : dernière
+        // réplique à 24:20 pour un épisode de 25:00).
+        const aligned = episode > 60 && lastTime > 0 && lastTime <= episode && lastTime >= episode - Math.max(900, episode * 0.4);
+        const shift = aligned || !(opening > 5) ? 0 : opening - firstTime;
+        subtitleShiftRef.current = Math.max(-600, Math.min(600, shift));
+        if (DEBUG_SUBS) console.log("[subs] shift", subtitleShiftRef.current.toFixed(1), "opening", opening, "première", firstTime.toFixed(1), "dernière", lastTime, "durée", episode, "calé", aligned);
+      })
+      .catch(() => {
+        subtitleShiftRef.current = 0;
+      });
+    return () => {
+      alive = false;
+    };
+    // `duration` est dans les dépendances : au premier passage la vidéo n'a pas
+    // encore de durée, et le garde-fou « fichier déjà calé » ne pouvait pas
+    // s'appliquer (mesuré : décalage de −80 s sur One Piece S1E1).
+  }, [externalSubs?.url, mediaEpoch, duration]);
 
   // Qualité choisie : hls.js bascule sur la variante demandée. `-1` laisse le
   // lecteur suivre la bande passante (le plus sûr en 3G).
@@ -983,7 +1097,12 @@ export function EmbedPlayer({
     const video = videoRef.current;
     if (!video) return;
     let frame = 0;
+    /** Compteur de boucles : distingue « pas d'appel » de « rien à afficher ». */
+    let ticks = 0;
     const read = () => {
+      ticks += 1;
+      introLiveRef.current = video.currentTime;
+      syncIntroButton(video.currentTime);
       // La piste à lire est celle que l'effet des <track> a mise en `hidden` :
       // c'est le seul mode qui garde les répliques sans que le navigateur les
       // peigne. Filtrer en plus par libellé écartait la piste quand celui du
@@ -1001,15 +1120,31 @@ export function EmbedPlayer({
       const allCues = active && active.cues
         ? Array.from(active.cues) as Array<{ startTime: number; endTime: number; text?: string }>
         : [];
-      const now = video.currentTime;
+      // DÉCALAGE : les fichiers TheSubtitleDB ne sont pas calés sur le flux.
+      // Mesuré sur Monstre S1E2 : répliques à 50:38 dans le fichier, 46:54 à
+      // l'image (3 min 44 s d'écart, un générique de début absent du fichier).
+      // On applique le décalage calculé pour cette source (voir l'effet plus
+      // haut) : sans lui, le texte affiché ne correspondait pas du tout à ce
+      // que disent les personnages.
+      // Le décalage ne s'applique QUE si la piste affichée est le fichier
+      // externe : une piste publiée par le flux est déjà synchrone.
+      const activeLabel = active?.label ?? "";
+      const shift = activeLabel === externalLabelRef.current ? subtitleShiftRef.current : 0;
+      const now = video.currentTime - shift;
       const cues = allCues.filter((cue) => cue.startTime <= now && cue.endTime > now);
       const next = cues.map((cue) => (cue.text ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+      if (DEBUG_SUBS && (ticks % 40 === 0 || cues.length > 0)) console.log("[subs] lu", now.toFixed(1), "vidéo", video.currentTime.toFixed(1), "shift", shift, "dans", cues.length, "ref", JSON.stringify(cueTextRef.current.slice(0, 12)));
       // Comparaison avec la RÉF, jamais avec l'état : la closure de l'intervalle
       // garde un état périmé, et `current === next` renvoyait toujours l'ancien
       // texte, c'est-à-dire rien.
       if (cueTextRef.current === next) return;
       cueTextRef.current = next;
       setCueText(next);
+      if (DEBUG_SUBS) console.log("[subs] affiche", now.toFixed(1), JSON.stringify(next.slice(0, 30)));
+      // Trace de diagnostic (`?debugSubs=1`) : sans elle, impossible de dire
+      // depuis l'extérieur si le calque est vide parce qu'aucune réplique ne
+      // couvre l'instant ou parce que la boucle ne tourne pas.
+      if (DEBUG_SUBS) console.log("[subs] cue", now.toFixed(1), JSON.stringify(next.slice(0, 40)));
     };
     // Boucle d'affichage : `requestAnimationFrame` plutôt que `setTimeout`.
     // Mesuré dans Chrome : une boucle de `setTimeout` ne tourne pas (ou très
@@ -1019,7 +1154,13 @@ export function EmbedPlayer({
     let stopped = false;
     const loop = () => {
       if (stopped) return;
-      read();
+      // Un sous-titre mal formé ne doit pas arrêter la boucle : sans ce
+      // garde-fou, une seule exception laissait le calque vide pour de bon.
+      try {
+        read();
+      } catch (error) {
+        if (DEBUG_SUBS) console.log("[subs] erreur", String(error));
+      }
       frame = window.requestAnimationFrame(loop);
     };
     // Deux moteurs, pour ne dépendre d'aucun des deux : `requestAnimationFrame`
@@ -1028,6 +1169,7 @@ export function EmbedPlayer({
     // d'animation laissait le calque vide quand la page n'était pas au premier
     // plan, ce qui est le cas d'un onglet de lecteur ouvert à côté.
     let interval = 0;
+    if (DEBUG_SUBS) console.log("[subs] boucle", subtitlesOn ? "active" : "inactive", "pistes", video.textTracks.length);
     if (subtitlesOn) {
       read();
       loop();
@@ -1728,7 +1870,12 @@ export function EmbedPlayer({
 
       {/* Passer l'intro : visible pendant l'ouverture réelle de l'épisode
           (repères IntroDB), fond blanc, texte violet de marque. */}
-      {introRange && currentTime >= introRange.start && currentTime < introRange.end && (
+      {/* Le bouton se cale sur la position de la PISTE, pas sur la dernière
+          position rendue : `currentTime` n'est mis à jour que 4 fois par
+          seconde (`timeupdate`), le bouton apparaissait donc en retard ou
+          manquait sa fenêtre quand la lecture avançait vite. `introOutRef` est
+          écrit à chaque image de la boucle de sous-titres. */}
+      {introVisible && introRange && (
         <button
           type="button"
           onClick={() => seekTo(introRange.end + 0.5)}

@@ -147,6 +147,9 @@ export function PlayerSettings({
     return true;
   });
   const [section, setSection] = useState<SectionId>(sections[0]?.id ?? "langue");
+  // Une section choisie peut disparaître (aucune qualité annoncée par le flux) :
+  // sans ce repli, le panneau restait vide.
+  const current = sections.some((entry) => entry.id === section) ? section : sections[0]?.id ?? "langue";
 
   const rows: Record<SectionId, SettingsChoice[]> = {
     langue: languages,
@@ -204,13 +207,13 @@ export function PlayerSettings({
               key={entry.id}
               type="button"
               onClick={() => setSection(entry.id)}
-              aria-current={section === entry.id}
+              aria-current={current === entry.id}
               className={cn(
                 "mb-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] font-semibold transition",
-                section === entry.id ? "bg-white/[0.09] text-white" : "text-white/55 hover:bg-white/[0.04] hover:text-white/85",
+                current === entry.id ? "bg-white/[0.09] text-white" : "text-white/55 hover:bg-white/[0.04] hover:text-white/85",
               )}
             >
-              <svg viewBox="0 0 24 24" className={cn("h-3.5 w-3.5 shrink-0 fill-current", section === entry.id ? "text-brand-2" : "opacity-60")}>
+              <svg viewBox="0 0 24 24" className={cn("h-3.5 w-3.5 shrink-0 fill-current", current === entry.id ? "text-brand-2" : "opacity-60")}>
                 <path d={entry.icon} />
               </svg>
               <span className="truncate">{entry.label}</span>
@@ -220,8 +223,8 @@ export function PlayerSettings({
 
         {/* Contenu de la section choisie. */}
         <div className="min-w-0 flex-1 p-3">
-          <p className="mb-2 px-1 text-[11px] leading-snug text-white/40">{HINTS[section]}</p>
-          {section === "lecture" ? (
+          <p className="mb-2 px-1 text-[11px] leading-snug text-white/40">{HINTS[current]}</p>
+          {current === "lecture" ? (
             <div className="space-y-0.5">
               {toggles.map((option) => (
                 <button
@@ -241,8 +244,8 @@ export function PlayerSettings({
             </div>
           ) : (
             <div className="max-h-[168px] space-y-0.5 overflow-y-auto pr-1">
-              {rows[section].map((choice) => (
-                <ChoiceRow key={choice.key} choice={choice} onClick={() => handlers[section](choice.key)} />
+              {rows[current].map((choice) => (
+                <ChoiceRow key={choice.key} choice={choice} onClick={() => handlers[current](choice.key)} />
               ))}
             </div>
           )}

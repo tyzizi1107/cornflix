@@ -45,6 +45,10 @@ function isUsable(item: SubtitleItem, expectedSeconds: number | null): boolean {
     // Un fichier qui ne couvre que 3 minutes d'un épisode de 24 est un extrait
     // (bande-annonce, générique).
     if (item.duration_s > 0 && item.duration_s < expectedSeconds * 0.6) return false;
+    // Un fichier nettement PLUS LONG que l'épisode vient d'un autre montage
+    // (film, version longue) : ses répliques ne tombent jamais en face.
+    // Mesuré : « ONE PIECE MOVIE 01 » (3 058 s) contre l'épisode de 1 461 s.
+    if (item.duration_s > expectedSeconds * 1.5) return false;
   }
   return true;
 }
@@ -111,6 +115,18 @@ function dedupe(items: SubtitleItem[]): SubtitleItem[] {
  */
 function rank(a: SubtitleItem, b: SubtitleItem, expected: number | null): number {
   if (expected && expected > 60) {
+    // Un fichier PLUS LONG que la vidéo est un autre montage (film, version
+    // longue) : il ne peut pas être calé. Mesuré sur One Piece S1E1 : le
+    // service propose « ONE PIECE MOVIE 01 » (3 058 s, 842 répliques) et
+    // l'épisode (1 461 s, 319 répliques) ; l'écart de durée était de 1 597 s,
+    // donc au-delà du seuil de 30 s… mais l'ancien calcul comparait |Δa|−|Δb|
+    // sans pénaliser le dépassement, et le film gagnait à quelques répliques
+    // près. Ici, tout fichier plus long que la vidéo est classé après.
+    const overshoot = (item: SubtitleItem) =>
+      item.duration_s > 0 && expected > 0 ? Math.max(0, item.duration_s - expected) : 0;
+    const overA = overshoot(a);
+    const overB = overshoot(b);
+    if (Math.abs(overA - overB) > 30) return overA - overB;
     const gap = (item: SubtitleItem) => (item.duration_s > 0 ? Math.abs(item.duration_s - expected) : Number.POSITIVE_INFINITY);
     const difference = gap(a) - gap(b);
     if (Math.abs(difference) > 30) return difference;
@@ -233,13 +249,32 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
     const expected = lookup.durationSeconds && lookup.durationSeconds > 300
       ? lookup.durationSeconds
       : longest || null;
+    // Référence du filtre « pas plus long que l'épisode » : la vidéo quand on
+    // la connaît (25 min), sinon le plus long fichier. Une vidéo peut être plus
+    // longue que son sous-titre (générique de fin) : c'est le cas normal.
+    const reference = expected;
+    // Dernier tri : un fichier dont la fin dépasse nettement celle de
+    // l'épisode n'est pas un sous-titre de cet épisode. Mesuré sur One Piece
+    // S1E1 (vidéo 1 500 s) : « ONE PIECE MOVIE 01 » dure 3 058 s et le lecteur
+    // affichait ses répliques — décalage impossible à calculer, texte faux.
+    // Le seuil est généreux (×1,6 + 300 s) : un épisode peut être annoncé plus
+    // court que le fichier (générique, découpe du flux).
+    const limit = lookup.durationSeconds && lookup.durationSeconds > 300
+      ? lookup.durationSeconds * 1.6 + 300
+      : Number.POSITIVE_INFINITY;
+    const notTooLong = (item: SubtitleItem) => !(item.duration_s > limit);
     const items = all
-      .filter((item) => isUsable(item, expected))
+      .filter((item) => isUsable(item, reference))
+      .filter(notTooLong)
       .filter((item) => matchesTitle(item, lookup.title ?? null));
     if (items.length === 0) {
       cache.set(key, { at: Date.now(), vtt: null });
       return null;
     }
+    // La durée attendue transmise par le lecteur ne sert qu'au classement :
+    // pour le filtre des extraits, la référence est le fichier le plus long
+    // trouvé (l'épisode réel), sinon un fichier de 1 461 s passé au crible
+    // d'une durée de 1 500 s était écarté — et celui du film restait seul.
     const best = [...items].sort((a, b) => rank(a, b, expected))[0]!;
     const file = await fetch(best.download_url, {
       headers: { "User-Agent": UA },

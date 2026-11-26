@@ -99,6 +99,43 @@ async function resolveAnsembed(pageUrl: string, signal?: AbortSignal): Promise<{
   return { url: pageUrl, qualities };
 }
 
+/**
+ * Lecteur `fxpy` de Miaw (`watch.fxpy.cc/serie/<tmdb>/<s>/<e>/<langue>`).
+ *
+ * Deux étapes, mesurées sur The Blue Road S1E1 :
+ *   1. la page fxpy ne contient qu'une iframe `/raw?u=<embed>&t=<jeton>` ;
+ *   2. `/raw` renvoie le HTML du lecteur vidzy avec `src: "…master.m3u8"`.
+ * Le master obtenu ne sert qu'une seule qualité (480p) : c'est ce que le site
+ * sert, on ne peut pas demander mieux.
+ */
+async function resolveFxpy(src: string, signal?: AbortSignal): Promise<{ url: string; qualities: string[] } | null> {
+  const page = await fetchText(src, {
+    headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Referer: `${SITE}/` },
+    signal,
+    timeoutMs: 8_000,
+  });
+  if (!page?.ok) return null;
+  const raw = /\/raw\?u=([^"'&]+)&(?:amp;)?t=([^"'&]+)/.exec(page.text);
+  if (!raw) return null;
+  const rawUrl = `https://watch.fxpy.cc/raw?u=${raw[1]}&t=${raw[2]}`;
+  const player = await fetchText(rawUrl, {
+    headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Referer: "https://watch.fxpy.cc/" },
+    signal,
+    timeoutMs: 10_000,
+  });
+  if (!player?.ok) return null;
+  const master = /(?:src|file)\s*[:=]\s*["']([^"']+\.m3u8[^"']*)["']/.exec(player.text)?.[1];
+  if (!master || !/^https?:\/\//.test(master)) return null;
+  // Le lecteur sert aussi un « troll » (bande-annonce) : jamais celui-là.
+  if (/\/troll\//i.test(master)) return null;
+  const qualities: string[] = [];
+  const head = await fetchText(master, { headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA }, signal, timeoutMs: 8_000 });
+  if (head?.ok) {
+    for (const match of head.text.matchAll(/RESOLUTION=\d+x(\d+)/g)) qualities.push(`${match[1]}p`);
+  }
+  return { url: master, qualities: [...new Set(qualities)] };
+}
+
 type MiawSearchItem = {
   kind?: string;
   id?: number;
@@ -310,6 +347,10 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       //     pistes audio fr + ja).
       if (player.type === "blink" && /^\/api\/miwav\/.+\.m3u8/.test(src)) {
         url = `${SITE}${src}`;
+      } else if (/^https?:\/\/watch\.fxpy\.cc\//.test(src)) {
+        const found = await resolveFxpy(src, signal);
+        url = found?.url ?? null;
+        if (found) qualities = found.qualities;
       } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
         const found = await resolveMoviez(src, signal);
         url = found?.url ?? null;
