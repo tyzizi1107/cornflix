@@ -1431,6 +1431,12 @@ export function EmbedPlayer({
     togglePlay();
   }, [closePanels, togglePlay]);
 
+  /** Le grand bouton central : il a son propre clic, toujours lecture/pause. */
+  const togglePlayFromCenter = useCallback(() => {
+    if (closePanels()) return;
+    togglePlay();
+  }, [closePanels, togglePlay]);
+
   /** Va à une position précise (bouton « Passer l'intro »). */
   const seekTo = useCallback((position: number) => {
     const video = videoRef.current;
@@ -2088,7 +2094,7 @@ export function EmbedPlayer({
 
           <button
             type="button"
-            onClick={togglePlayFromStage}
+            onClick={togglePlayFromCenter}
             aria-label={playing ? "Pause" : "Lecture"}
             title={playing ? "Pause" : "Lecture"}
             className="grid h-16 w-16 place-items-center rounded-full bg-black/50 text-white shadow-[0_0_4px_rgba(0,0,0,0.4)] transition hover:bg-black/60 active:scale-95 sm:h-20 sm:w-20"
