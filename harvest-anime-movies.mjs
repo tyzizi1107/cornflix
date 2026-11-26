@@ -76,12 +76,12 @@ function filmsOf(html) {
   const rail = text.slice(from, from + 12_000);
   const card = /"href":"\/film\/([^"]+)"[\s\S]{0,1400}?"children":"((?:[^"\\]|\\.)*)"\}\],\["\$","span",null,\{"className":"mt-0\.5 block truncate[^"]*","children":"(\d{4}) · ([^"]*)"/g;
   for (const match of rail.matchAll(card)) {
-    const [, slug, rawTitle, year] = match;
+    const [, slug, rawTitle, year, duration] = match;
     // Miaw échappe aussi les apostrophes dans ses chaînes RSC.
     const title = rawTitle.replace(/\\"/g, '"').replace(/\\'/g, "'");
     // Le rail ne donne pas l'id TMDB : on le demande à la recherche Miaw, qui
     // renvoie `{kind,id,slug,…}` pour un slug donné.
-    found.set(`slug:${slug}`, { slug, title, year: Number(year), length });
+    found.set(`slug:${slug}`, { slug, title, year: Number(year), duration });
   }
   return [...found.values()];
 }
@@ -155,8 +155,11 @@ async function worker() {
           .catch(() => undefined);
         console.log(`+ ${id} ${film.title} (${film.year ?? "?"}) ← ${entry.title}`);
       }
-    } catch {
-      // série injoignable : on continue
+    } catch (error) {
+      // Série injoignable : on continue, mais on le dit en mode debug — une
+      // erreur de code (et non un réseau capricieux) ne doit pas passer pour
+      // un « aucun film » silencieux.
+      if (process.env.DEBUG_HARVEST === "1") console.log(`  erreur ${entry.slug} :`, String(error).slice(0, 160));
     }
     if (cursor % 250 === 0) console.log(`… ${cursor}/${series.length} séries · ${added.length} films`);
   }
