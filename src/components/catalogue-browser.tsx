@@ -407,6 +407,7 @@ function CatalogueTile({
         <p className="mt-0.5 truncate text-[13px] text-muted">
           {isFilm(item.type) ? "Film" : "Série"}
           {year ? ` • ${year}` : ""}
+          {Number(item.score) > 0 ? ` • ★ ${Number(item.score).toFixed(1)}` : ""}
         </p>
       </Link>
     </li>

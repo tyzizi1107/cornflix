@@ -15,11 +15,14 @@ import type { MediaType } from "./tmdb";
 export type TmdbOverview = {
   synopsis: string;
   genres: string[];
+  /** Note TMDB (0 = inconnue) : les fiches venues de la recherche en ont besoin. */
+  score: number;
 };
 
 type TmdbDetailLite = {
   overview?: string;
   genres?: Array<{ name?: string }>;
+  vote_average?: number;
   tagline?: string;
 };
 
@@ -28,7 +31,7 @@ const TTL = 7 * 24 * 60 * 60_000;
 const cache = new Map<string, TmdbOverview>();
 const pending = new Map<string, Promise<TmdbOverview>>();
 
-const EMPTY: TmdbOverview = { synopsis: "", genres: [] };
+const EMPTY: TmdbOverview = { synopsis: "", genres: [], score: 0 };
 
 function keyOf(mediaType: MediaType, tmdbId: number): string {
   return `${mediaType}-${tmdbId}`;
@@ -54,6 +57,7 @@ export async function tmdbOverview(mediaType: MediaType, tmdbId: number): Promis
         genres: (detail?.genres ?? [])
           .map((genre) => (genre.name ?? "").trim())
           .filter((name) => name.length > 0),
+        score: Number(detail?.vote_average) > 0 ? Number(detail?.vote_average) : 0,
       };
       cache.set(key, value);
       return value;

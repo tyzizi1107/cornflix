@@ -321,6 +321,116 @@ export async function refreshPlan(options: { sort?: CatalogueSort | "all" } = {}
   return { entries: entries.length, wrote: docs.length };
 }
 
+/**
+ * Recherche directe chez Miaw.
+ *
+ * Le plan (`miawPlan`) ne contient que ce que les listes Miaw montrent : les
+ * listes s'arrêtent à 60 pages (~2 400 fiches) par tri et par type, et une
+ * fiche comme « Berserk » (2016) n'y figure pas alors que Miaw la propose et la
+ * lit. Sa recherche, elle, la connaît : on l'interroge donc pour tout titre
+ * demandé, et chaque fiche trouvée est ajoutée au plan.
+ */
+type MiawSearchHit = {
+  kind: "series" | "movie";
+  id: number;
+  slug: string;
+  title: string;
+  posterPath: string | null;
+  year: number | null;
+  available?: boolean;
+  anime?: boolean;
+};
+
+const searchMemory = () => {
+  const g = globalThis as unknown as { __miawSearch?: Map<string, { at: number; items: CatalogueEntry[] }> };
+  g.__miawSearch ??= new Map();
+  return g.__miawSearch;
+};
+
+const SEARCH_TTL = 10 * 60_000;
+
+/** Les fiches Miaw qui répondent à un titre (celles qui sont lisibles). */
+export async function miawSearch(query: string): Promise<CatalogueEntry[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const mem = searchMemory();
+  const key = q.toLowerCase();
+  const hit = mem.get(key);
+  if (hit && Date.now() - hit.at < SEARCH_TTL) return hit.items;
+  let items: CatalogueEntry[] = [];
+  try {
+    const response = await fetch(`${SITE}/api/search?q=${encodeURIComponent(q)}`, {
+      headers: { "User-Agent": UA, Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000),
+      cache: "no-store",
+    });
+    if (response.ok) {
+      const body = (await response.json()) as { data?: { titles?: MiawSearchHit[] } };
+      items = (body.data?.titles ?? [])
+        .filter((item) => item.available !== false && Number(item.id) > 0)
+        .map((item) => ({
+          id: `${item.kind === "movie" ? "movie" : "tv"}-${item.id}`,
+          mediaType: item.kind === "movie" ? ("movie" as MediaType) : ("tv" as MediaType),
+          tmdbId: Number(item.id),
+          slug: item.slug,
+          title: item.title,
+          posterPath: item.posterPath ?? null,
+          year: item.year ?? null,
+          voteAverage: null,
+        }));
+    }
+  } catch {
+    items = [];
+  }
+  mem.set(key, { at: Date.now(), items });
+  return items;
+}
+
+/**
+ * Les fiches trouvées chez Miaw qui manquent au plan, écrites en base.
+ *
+ * Écriture silencieuse : si la base refuse, la recherche fonctionne quand même
+ * pour cet appel, simplement la fiche n'est pas encore au catalogue.
+ */
+async function rememberSearchHits(items: CatalogueEntry[]): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const db = await getDb();
+    const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
+    const rank = Number.MAX_SAFE_INTEGER - 1000;
+    await collection.bulkWrite(
+      items.map((item, index) => {
+        const doc: MiawDoc = {
+          _id: `all:${item.id}`,
+          id: item.id,
+          mediaType: item.mediaType,
+          tmdbId: item.tmdbId,
+          slug: item.slug,
+          title: item.title,
+          posterPath: item.posterPath,
+          year: item.year,
+          voteAverage: item.voteAverage,
+          sort: "all",
+          rank: rank + index,
+          seen: Date.now(),
+        };
+        return { replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } };
+      }),
+      { ordered: false },
+    );
+    // La liste en mémoire doit voir les nouvelles fiches tout de suite.
+    const mem = memory();
+    const list = mem.lists.all;
+    if (list) {
+      const known = new Set(list.items.map((entry) => entry.id));
+      const added = items.filter((entry) => !known.has(entry.id));
+      if (added.length > 0) list.items = [...list.items, ...added];
+    }
+  } catch {
+    /* base indisponible : la fiche reste servie pour cette requête */
+  }
+}
+
 /** Une fiche par identifiant, sans savoir à quel tri elle appartient. */
 export async function miawEntry(id: string): Promise<CatalogueEntry | null> {
   const plan = await miawPlan("az");

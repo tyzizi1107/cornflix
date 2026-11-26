@@ -32,7 +32,7 @@ export default async function CataloguePage({
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const { items, genres, languages } = await catalogueBrowserData();
+  const { items, genres, languages } = await catalogueBrowserData(params.q ?? "");
   // `?type=` garde le filtre de type dans l'adresse (liens partagés).
   const initialKind = (["tout", "film", "serie", "anime"] as const).includes(
     (params.type ?? "tout") as "tout",

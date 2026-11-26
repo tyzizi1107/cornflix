@@ -276,6 +276,10 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
     // trouvé (l'épisode réel), sinon un fichier de 1 461 s passé au crible
     // d'une durée de 1 500 s était écarté — et celui du film restait seul.
     const best = [...items].sort((a, b) => rank(a, b, expected))[0]!;
+    if (process.env.SUBS_DEBUG) {
+      console.log("[subs] fichiers:", items.map((item) => `${item.id} ${item.duration_s}s ${item.language} "${item.release_name ?? ""}"`).join("\n  "));
+      console.log("[subs] retenu:", best.id, best.duration_s, best.release_name, "durée attendue:", expected);
+    }
     const file = await fetch(best.download_url, {
       headers: { "User-Agent": UA },
       cache: "no-store",

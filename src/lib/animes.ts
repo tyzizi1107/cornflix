@@ -1334,13 +1334,20 @@ export async function searchSummaries(query: string, limit = 100): Promise<Anime
  * viennent des fiches `catalogue` (renseignées depuis Miaw), lus en une seule
  * requête pour toute la page.
  */
-export async function catalogueBrowserData(): Promise<{
+export async function catalogueBrowserData(query = ""): Promise<{
   items: AnimeSummary[];
   genres: Array<{ name: string; count: number }>;
   languages: string[];
 }> {
-  const { miawPlanAll, entryToSummary } = await import("./miaw-plan");
+  const { miawPlanAll, miawSearch, entryToSummary } = await import("./miaw-plan");
+  // Une recherche interroge AUSSI Miaw : ses listes s'arrêtent à ~2 400 fiches
+  // par tri, et des titres lisibles (« Berserk » 2016) n'y figurent pas. Les
+  // fiches trouvées sont ajoutées au plan, donc au catalogue.
+  const searched = query.trim().length >= 2 ? await miawSearch(query) : [];
   const plan = await miawPlanAll();
+  const known = new Set(plan.map((entry) => entry.id));
+  const added = searched.filter((entry) => !known.has(entry.id));
+  for (const entry of added) plan.push(entry);
   const items = plan.map(entryToSummary);
 
   // Genres : une seule requête Mongo, indexés par identifiant public.
@@ -1373,6 +1380,28 @@ export async function catalogueBrowserData(): Promise<{
     }
   } catch {
     /* sans base : aucun filtre de langue */
+  }
+
+  // Les fiches trouvées par la recherche n'ont ni genres ni note : TMDB les
+  // complète, sinon elles s'affichent sans note au milieu de fiches notées.
+  if (added.length > 0) {
+    try {
+      const { tmdbOverviews } = await import("./tmdb-overview");
+      const overviews = await tmdbOverviews(
+        added.map((entry) => ({ mediaType: entry.mediaType, tmdbId: entry.tmdbId })),
+      );
+      const summaries = added.map(entryToSummary);
+      summaries.forEach((summary, index) => {
+        const overview = overviews[index];
+        if (!overview) return;
+        if (overview.genres.length > 0) summary.genres = overview.genres;
+        if (overview.score > 0) summary.score = overview.score;
+        if (overview.synopsis) summary.synopsis = overview.synopsis;
+      });
+      items.push(...summaries);
+    } catch {
+      items.push(...added.map(entryToSummary));
+    }
   }
 
   const counts = new Map<string, number>();
