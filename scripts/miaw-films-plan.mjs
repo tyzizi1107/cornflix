@@ -51,6 +51,7 @@ function readPage(html) {
 
 async function harvest(sort, kind, maxPages) {
   let added = 0;
+  let empty = 0;
   for (let page = 1; page <= maxPages; page += 1) {
     const html = await (await fetch(`https://miaw.tv/${kind}?sort=${sort}&page=${page}`, { headers: { "User-Agent": UA } })).text();
     const items = readPage(html);
@@ -64,17 +65,30 @@ async function harvest(sort, kind, maxPages) {
     }
     added += fresh;
     if (page % 20 === 0) console.log(`${sort}/${kind} page ${page} · +${added} films · total ${Object.keys(byId).length}`);
-    if (ids.length < 40 || fresh === 0) {
-      console.log(`${sort}/${kind} : fin à la page ${page} (${ids.length} fiches, ${fresh} nouvelles) · total ${Object.keys(byId).length}`);
+    // Miaw ne s'arrête jamais de lui-même : ses pages hors limite resservent
+    // des fiches déjà vues (mesuré : page 300 encore pleine, 0 nouveauté).
+    // On tolère 20 pages sans rien de neuf avant de conclure, pas une seule :
+    // sinon un simple doublon de page 2 arrêtait tout le tri.
+    if (ids.length < 40) {
+      console.log(`${sort}/${kind} : fin à la page ${page} (${ids.length} fiches) · total ${Object.keys(byId).length}`);
       break;
+    }
+    if (fresh === 0) {
+      empty += 1;
+      if (empty >= 20) {
+        console.log(`${sort}/${kind} : 20 pages sans nouveauté, fin à la page ${page} · total ${Object.keys(byId).length}`);
+        break;
+      }
+    } else {
+      empty = 0;
     }
   }
   return added;
 }
 
-await harvest("az", "movies", 120);
-await harvest("recent", "movies", 120);
-await harvest("rating", "movies", 120);
+await harvest("az", "movies", 400);
+await harvest("rating", "movies", 400);
+await harvest("recent", "movies", 400);
 
 const entries = Object.keys(byId).map((id) => byId[id]);
 await plan.deleteMany({ sort: "all" });
