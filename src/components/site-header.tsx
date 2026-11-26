@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AnnouncementBell } from "@/components/announcements/announcement-bell";
 import { AccountMenu } from "@/components/auth/account-menu";
 import { BrandLogo } from "@/components/brand-logo";
@@ -10,6 +11,7 @@ import { cn } from "@/lib/utils";
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -46,6 +48,25 @@ export function SiteHeader() {
           <nav aria-label="Navigation du site" className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-12 lg:flex">
             {NAV_ITEMS.map((item) => {
               const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+              // « Recherche » ouvre la fenêtre de recherche (maquette 257:183),
+              // elle n'est pas une page qu'on parcourt.
+              if (item.href === "/recherche") {
+                return (
+                  <button
+                    key={item.href}
+                    type="button"
+                    onClick={() => router.push("/recherche")}
+                    className={cn(
+                      "relative py-2 text-sm transition",
+                      active
+                        ? "font-semibold text-white after:absolute after:inset-x-0 after:-bottom-1 after:h-[3px] after:rounded-sm after:bg-[#7b38d4]"
+                        : "font-medium text-[#bdb6cb] hover:text-white",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              }
               return (
                 <Link
                   key={item.href}
