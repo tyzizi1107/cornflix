@@ -1269,6 +1269,52 @@ export async function searchSummaries(query: string, limit = 100): Promise<Anime
   return page.items.slice(0, limit);
 }
 
+/**
+ * Le catalogue entier, pour la page `/catalogue` : une seule lecture du plan
+ * Miaw (mémorisée), avec les genres de chaque fiche.
+ *
+ * Le tri, la recherche et la pagination se font ensuite dans le navigateur :
+ * changer de genre n'a plus besoin d'un aller-retour serveur. Les genres
+ * viennent des fiches `catalogue` (renseignées depuis Miaw), lus en une seule
+ * requête pour toute la page.
+ */
+export async function catalogueBrowserData(): Promise<{
+  items: AnimeSummary[];
+  genres: Array<{ name: string; count: number }>;
+}> {
+  const { miawPlanAll, entryToSummary } = await import("./miaw-plan");
+  const plan = await miawPlanAll();
+  const items = plan.map(entryToSummary);
+
+  // Genres : une seule requête Mongo, indexés par identifiant public.
+  const byId = new Map<string, string[]>();
+  try {
+    const docs = await (await catalogueCollection())
+      .find({ genres: { $exists: true, $ne: [] } }, { projection: { id: 1, genres: 1 } })
+      .toArray();
+    for (const doc of docs) {
+      const id = typeof doc.id === "string" ? doc.id : "";
+      const list = Array.isArray(doc.genres) ? doc.genres.filter((g: unknown): g is string => typeof g === "string") : [];
+      if (id && list.length > 0) byId.set(id, list);
+    }
+  } catch {
+    /* sans base : les fiches n'ont simplement pas de genre */
+  }
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const list = byId.get(item.id);
+    if (!list) continue;
+    item.genres = list;
+    for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const genres = [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 24);
+
+  return { items, genres };
+}
+
 /** Première page du catalogue animé (sélecteur de l'administration, collage). */
 export async function getAllAnimesSnapshot(): Promise<AnimeSummary[]> {
   return listCatalogueTmdb({ sort: "note", limit: 200 });
