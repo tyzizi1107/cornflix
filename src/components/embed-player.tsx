@@ -1417,7 +1417,6 @@ export function EmbedPlayer({
     menuOpenRef.current = false;
     episodePanelRef.current = false;
     volumeOpenRef.current = false;
-    menuOpenRef.current = false;
     setMenu(null);
     setEpisodePanel(false);
     setVolumeOpen(false);
@@ -1655,12 +1654,14 @@ export function EmbedPlayer({
           if (isMovie) break;
           event.preventDefault();
           menuOpenRef.current = false;
-    setMenu(null);
+          setMenu(null);
+          episodePanelRef.current = true;
           setEpisodePanel((open) => !open);
           break;
         case "Escape":
           menuOpenRef.current = false;
-    setMenu(null);
+          setMenu(null);
+          episodePanelRef.current = false;
           setEpisodePanel(false);
           break;
         default:
