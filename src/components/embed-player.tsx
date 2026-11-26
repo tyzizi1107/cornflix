@@ -2186,48 +2186,19 @@ export function EmbedPlayer({
               <img src="/player-icons/suivant.svg" alt="" draggable={false} className="h-6 w-6" />
             </button>
 
-            {/* Son : un clic coupe ou rétablit, la jauge s'ouvre au survol, à côté. */}
-            <div
-              className="group/son relative flex items-center gap-2"
-              onMouseEnter={() => setVolumeOpen(true)}
-              onMouseLeave={() => setVolumeOpen(false)}
+            {/* Son : icône seule, un clic coupe ou rétablit. Le panneau de
+                volume (jauge + pourcentage) a été retiré pour l'instant. */}
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={muted ? "Activer le son" : "Couper le son"}
+              title={muted ? "Activer le son" : "Couper le son"}
+              className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70"
             >
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={muted ? "Activer le son" : "Couper le son"}
-                title={muted ? "Activer le son" : "Couper le son"}
-                className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70"
-              >
-                {muted || volume === 0
-                  ? <svg viewBox="0 0 24 24" className="h-6 w-6 fill-current"><path d="M3 9v6h4l5 5V4L7 9H3zm13.6 3 2.7 2.7-1.4 1.4L15.2 13l-2.7 2.7-1.4-1.4L13.8 12l-2.7-2.7 1.4-1.4L15.2 10.6l2.7-2.7 1.4 1.4z" /></svg>
-                  : <img src="/player-icons/son.svg" alt="" draggable={false} className="h-6 w-6" />}
-              </button>
-              {/* Jauge de volume : panneau sombre arrondi qui glisse au-dessus
-                  de l'icône du son, jauge pleine largeur, pourcentage à droite.
-                  Même dessin que la maquette (fond #1b1b1f, bord fin, ombre). */}
-              <div
-                className={cn(
-                  "absolute bottom-[calc(100%+14px)] left-1/2 z-40 flex w-[260px] -translate-x-1/2 items-center gap-3 rounded-[14px] border border-white/10 bg-[#1b1b1f] px-4 py-3 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)] transition-all duration-150",
-                  volumeOpen ? "pointer-events-auto translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
-                )}
-              >
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={Math.round((muted ? 0 : volume) * 100)}
-                  onChange={(event) => changeVolume(Number(event.target.value) / 100)}
-                  aria-label="Volume"
-                  style={{ ["--level" as string]: `${Math.round((muted ? 0 : volume) * 100)}%` }}
-                  className="player-volume h-[10px] flex-1"
-                />
-                <span className="w-9 shrink-0 text-right text-[11px] font-semibold tabular-nums text-white/85">
-                  {Math.round((muted ? 0 : volume) * 100)} %
-                </span>
-              </div>
-            </div>
+              {muted || volume === 0
+                ? <svg viewBox="0 0 24 24" className="h-6 w-6 fill-current"><path d="M3 9v6h4l5 5V4L7 9H3zm13.6 3 2.7 2.7-1.4 1.4L15.2 13l-2.7 2.7-1.4-1.4L13.8 12l-2.7-2.7 1.4-1.4L15.2 10.6l2.7-2.7 1.4 1.4z" /></svg>
+                : <img src="/player-icons/son.svg" alt="" draggable={false} className="h-6 w-6" />}
+            </button>
           </div>
 
           <div className="flex items-center gap-4 sm:gap-6">

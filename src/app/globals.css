@@ -367,12 +367,12 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-range::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(255, 255, 255, 0.28) var(--played, 0%));
+  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
 }
 .player-range::-moz-range-track {
   height: 6px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(200, 200, 210, 0.35);
 }
 .player-range::-moz-range-progress {
   height: 6px;
@@ -412,12 +412,12 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-range--big::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #ef4444 var(--played, 0%), rgba(255, 255, 255, 0.42) var(--played, 0%));
+  background: linear-gradient(to right, #ef4444 var(--played, 0%), rgba(200, 200, 210, 0.4) var(--played, 0%));
 }
 .player-range--big::-moz-range-track {
   height: 4px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.42);
+  background: rgba(200, 200, 210, 0.4);
 }
 .player-range--big::-moz-range-progress {
   height: 4px;
@@ -457,14 +457,14 @@ html[data-theme="light"] [class*="border-white/"] {
   background: transparent;
   cursor: pointer;
 }
-/* Jauge pleine largeur, remplissage violet de la marque, piste claire, sans
-   pastille : c'est le dessin de la maquette (barre de volume épaisse). */
+/* Jauge pleine largeur, remplissage violet de la marque, piste GRISE (jamais
+   blanche) et sans pastille : c'est le dessin de la maquette. */
 .player-volume::-webkit-slider-runnable-track {
   height: 10px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #41009a var(--level, 100%), #e6e6e6 var(--level, 100%));
+  background: linear-gradient(to right, #41009a var(--level, 100%), #3f3f46 var(--level, 100%));
 }
-.player-volume::-moz-range-track { height: 10px; border-radius: 9999px; background: #e6e6e6; }
+.player-volume::-moz-range-track { height: 10px; border-radius: 9999px; background: #3f3f46; }
 .player-volume::-moz-range-progress { height: 10px; border-radius: 9999px; background: #41009a; }
 .player-volume::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -498,13 +498,13 @@ html[data-theme="light"] [class*="border-white/"] {
   background: transparent;
   cursor: pointer;
 }
-/* Figma : piste 8 px #D9D9D9, jouée #41009A, pastille 20 px #41009A. */
+/* Piste 8 px GRISE (pas blanche) sous le violet, jouée #41009A, pastille 20 px. */
 .player-progress::-webkit-slider-runnable-track {
   height: 8px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #41009a var(--played, 0%), #d9d9d9 var(--played, 0%));
+  background: linear-gradient(to right, #41009a var(--played, 0%), #4a4a52 var(--played, 0%));
 }
-.player-progress::-moz-range-track { height: 8px; border-radius: 9999px; background: #d9d9d9; }
+.player-progress::-moz-range-track { height: 8px; border-radius: 9999px; background: #4a4a52; }
 .player-progress::-moz-range-progress { height: 8px; border-radius: 9999px; background: #41009a; }
 .player-progress::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -530,7 +530,7 @@ html[data-theme="light"] [class*="border-white/"] {
   outline-offset: 4px;
 }
 
-/* Curseur de lecture « Celix » : piste blanche, remplissage violet, pouce rond. */
+/* Curseur de lecture « Celix » : piste grise, remplissage violet, pouce rond. */
 .player-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -541,12 +541,12 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-slider::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(255, 255, 255, 0.35) var(--played, 0%));
+  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
 }
 .player-slider::-moz-range-track {
   height: 5px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.35);
+  background: rgba(200, 200, 210, 0.35);
 }
 .player-slider::-moz-range-progress {
   height: 5px;
