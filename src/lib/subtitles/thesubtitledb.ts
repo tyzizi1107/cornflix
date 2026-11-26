@@ -108,27 +108,24 @@ function decode(buffer: ArrayBuffer, encoding?: string): string {
     }
     // `cp1252` (le plus courant côté sous-titres français) : Node sait le lire
     // sous le nom `windows-1252`.
-    if (label.includes("1252") || label.includes("latin") || label.includes("iso-8859-1")) {
-      return new TextDecoder("windows-1252").decode(bytes);
-    }
+    // On décide plus bas en comparant les deux décodages : l'encodage annoncé
+    // par le service s'est déjà révélé faux (cp1252 annoncé « utf-8 »).
   } catch {
     // Encodage inconnu du runtime : on retombe sur l'UTF-8.
   }
+  // Un fichier cp1252/latin-1 annoncé « utf-8 » (vu sur One Piece) : décodé en
+  // UTF-8, « é » devient « Ã© ». On compte les séquences typiques du mojibake
+  // et on garde le décodage qui en produit le MOINS — comparer les deux en
+  // aveugle reste le seul test fiable quand l'encodage annoncé est faux.
   const utf8 = new TextDecoder("utf-8").decode(bytes);
-  // Fichier cp1252/latin-1 annoncé « utf-8 » (vu sur One Piece) : décodé en
-  // UTF-8, « é » devient « Ã© » et le texte devient illisible. On le repère aux
-  // caractères de remplacement et on reprend en Windows-1252.
-  if (/[\u00C3\u00C2][\u0080-\u00BF]|[\uFFFD]/.test(utf8) && label && !label.includes("utf-8")) {
+  let cp1252 = utf8;
+  try {
+    cp1252 = new TextDecoder("windows-1252").decode(bytes);
+  } catch {
     return utf8;
   }
-  if (/[\u00C3\u00C2][\u0080-\u00BF]/.test(utf8)) {
-    try {
-      return new TextDecoder("windows-1252").decode(bytes);
-    } catch {
-      return utf8;
-    }
-  }
-  return utf8;
+  const mojibake = (value: string) => (value.match(/[ÃÂ][\u0080-\u00BF]/g) ?? []).length;
+  return mojibake(cp1252) < mojibake(utf8) ? cp1252 : utf8;
 }
 
 const cache = new Map<string, { at: number; vtt: string | null }>();

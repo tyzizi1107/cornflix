@@ -475,10 +475,18 @@ export function EmbedPlayer({
     }
     fetch(`/api/introdb?${query.toString()}`)
       .then((response) => (response.ok ? response.json() : null))
-      .then((data: { intro?: { end: number } | null; outro?: { start: number } | null } | null) => {
+      .then((data: { intro?: { start: number; end: number } | null; outro?: { start: number } | null } | null) => {
         if (!alive || !data) return;
         const opening = Number(data.intro?.end);
+        const introStart = Number(data.intro?.start);
         const outro = Number(data.outro?.start);
+        // « Passer l'intro » n'a de sens qu'avec une VRAIE ouverture : sans
+        // repère IntroDB, on n'affiche rien plutôt qu'un bouton au hasard.
+        if (Number.isFinite(introStart) && Number.isFinite(opening) && opening > introStart + 5) {
+          setIntroRange({ start: introStart, end: opening });
+        } else {
+          setIntroRange(null);
+        }
         if (Number.isFinite(outro) && outro > 0) introOutroRef.current = true;
         setMarkers((current) => ({
           opening: Number.isFinite(opening) && opening > 5 ? Math.round(opening) : current.opening,
@@ -500,6 +508,12 @@ export function EmbedPlayer({
 
   /** Bouton « Épisode suivant » : visible sur la fin de l'épisode. */
   const [showNextEpisode, setShowNextEpisode] = useState(false);
+  /**
+   * Bouton « Passer l'intro » : visible pendant l'ouverture, jusqu'à sa fin.
+   * Les bornes viennent d'IntroDB (`intro.start` / `intro.end`) ; sans données,
+   * l'ouverture par défaut (90 s) ne le déclenche pas.
+   */
+  const [introRange, setIntroRange] = useState<{ start: number; end: number } | null>(null);
   /**
    * `refreshMarkers` vit dans l'effet des événements vidéo : la ref permet aux
    * boutons de le déclencher sans recâbler tous les écouteurs.
@@ -1207,6 +1221,14 @@ export function EmbedPlayer({
     else video.pause();
   }, []);
 
+  /** Va à une position précise (bouton « Passer l'intro »). */
+  const seekTo = useCallback((position: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = Math.max(0, Math.min((video.duration || position) - 0.4, position));
+    setCurrentTime(video.currentTime);
+  }, []);
+
   const seekBy = useCallback((delta: number) => {
     const video = videoRef.current;
     if (!video) return;
@@ -1656,6 +1678,19 @@ export function EmbedPlayer({
             "linear-gradient(to bottom, rgba(10,10,12,.92) 0%, rgba(10,10,12,.55) 12%, rgba(10,10,12,0) 26%, rgba(10,10,12,0) 55%, rgba(10,10,12,.82) 78%, rgba(10,10,12,.99) 100%)",
         }}
       />
+
+      {/* Passer l'intro : visible pendant l'ouverture réelle de l'épisode
+          (repères IntroDB), dans le violet de marque. */}
+      {introRange && currentTime >= introRange.start && currentTime < introRange.end && (
+        <button
+          type="button"
+          onClick={() => seekTo(introRange.end + 0.5)}
+          className="absolute bottom-[168px] left-4 z-30 flex items-center gap-2 rounded-md bg-[#41009A] px-4 py-2.5 text-[12.5px] font-bold text-white shadow-lg transition hover:bg-[#4E10B0]"
+        >
+          Passer l'intro
+          <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M4 4.5 13 12l-9 7.5Zm11.5 0H18V19.5h-2.5Z" /></svg>
+        </button>
+      )}
 
       {/* Épisode suivant : apparaît sur la fin de l'épisode, AVANT le
           générique de fin, pour ne pas attendre la fin du flux. */}
