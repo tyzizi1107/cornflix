@@ -334,6 +334,8 @@ export function EmbedPlayer({
   // du premier rendu. Cet état doit donc être lu dans une ref, sinon un clic à
   // côté du panneau ouvert met la lecture en pause (valeur périmée « fermé »).
   const episodePanelRef = useRef(false);
+  /** Le dernier clic a-t-il commencé sur l'image elle-même ? */
+  const stageClickRef = useRef(false);
   const volumeOpenRef = useRef(false);
   /** Langue de sous-titres choisie (`off` = aucun). */
   /** Langue des sous-titres retenue (`fre` par défaut). */
@@ -1423,6 +1425,9 @@ export function EmbedPlayer({
   }, []);
 
   const togglePlayFromStage = useCallback(() => {
+    // Clic commencé hors de l'image (bouton du lecteur qui vient de disparaître
+    // sous le curseur) : on ne fait rien.
+    if (!stageClickRef.current) return;
     if (closePanels()) return;
     togglePlay();
   }, [closePanels, togglePlay]);
@@ -1921,6 +1926,13 @@ export function EmbedPlayer({
         // `cover` la fait remplir l'écran en rognant les bords.
         style={{ objectFit: fit }}
         onClick={togglePlayFromStage}
+        onMouseDown={(event) => {
+          // Un clic qui commence sur l'image se termine sur l'image : c'est un
+          // clic de lecture. Un clic commencé ailleurs (bouton des paramètres,
+          // de la liste des épisodes…) peut finir ici quand l'élément disparaît
+          // sous le curseur ; il ne doit pas mettre la lecture en pause.
+          stageClickRef.current = event.currentTarget === event.target;
+        }}
         onDoubleClick={toggleFullscreen}
       />
 
