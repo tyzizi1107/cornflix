@@ -1592,6 +1592,18 @@ export function EmbedPlayer({
   }, [streams]);
 
   /**
+   * Meilleure qualité annoncée par un flux (1080p, 720p…), lue dans sa liste
+   * de qualités puis dans son libellé. `null` si le flux n'en annonce aucune.
+   */
+  function bestQuality(item: StreamItem): string | null {
+    const list = (item.qualities ?? []).filter((value) => /^\d+p$/i.test(String(value)));
+    if (list.length > 0) {
+      return [...list].sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0] ?? null;
+    }
+    return item.quality && /^\d+p$/i.test(item.quality) ? item.quality : null;
+  }
+
+  /**
    * Les sources PROPOSÉES : uniquement celles de la langue regardée.
    * En VOSTFR on ne montre que les flux VOSTFR, en VF que les VF — un flux de
    * l'autre langue ne correspondrait pas aux sous-titres affichés.
@@ -1612,8 +1624,9 @@ export function EmbedPlayer({
         index: streamIndex,
         label: `${providerLabel}${reader && reader !== providerLabel ? ` · ${reader}` : ""}${number > 1 ? ` ${number}` : ""}`,
         // La langue est déjà celle de toute la liste (le panneau n'affiche que
-        // la langue regardée) : la précision donne la qualité du flux.
-        hint: item.quality ? `Qualité ${item.quality}` : "Flux de la langue en cours",
+        // la langue regardée) : la précision donne la qualité du flux, la plus
+        // haute que le master annonce (sinon rien, plutôt qu'une ligne inutile).
+        hint: bestQuality(item) ? `Qualité ${bestQuality(item)}` : undefined,
         active: streamIndex === index,
       });
     });
