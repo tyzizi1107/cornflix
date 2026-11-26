@@ -36,6 +36,11 @@ export type CatalogueEntry = {
   voteAverage: number | null;
   /** Logo transparent TMDB (PNG), quand la fiche en a un. */
   logoTmdb?: string | null;
+  /**
+   * Série qui a révélé ce film (`harvest-anime-movies.mjs`), quand il ne vient
+   * pas des listes Miaw : ces fiches doivent survivre à un rafraîchissement.
+   */
+  via?: string;
 };
 
 export type CatalogueSort = "recent" | "az" | "rating";
@@ -257,7 +262,7 @@ export async function miawPlan(sort: CatalogueSort = "az"): Promise<CatalogueEnt
  * C'est l'opération longue (quelques minutes pour ~28 000 fiches) : elle est
  * appelée par la veille, jamais par une page.
  */
-export async function refreshPlan(options: { sort?: CatalogueSort } = {}): Promise<{ entries: number; wrote: number }> {
+export async function refreshPlan(options: { sort?: CatalogueSort | "all" } = {}): Promise<{ entries: number; wrote: number }> {
   const sort = options.sort ?? "az";
   const entries = await buildEverything({ budgetMs: 20 * 60_000 });
   if (entries.length === 0) return { entries: 0, wrote: 0 };
@@ -265,7 +270,30 @@ export async function refreshPlan(options: { sort?: CatalogueSort } = {}): Promi
   const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
   await collection.createIndex({ sort: 1, rank: 1 });
   await collection.createIndex({ id: 1 });
-  await collection.deleteMany({ sort });
+  // ⚠️ Pas de `deleteMany` avant le remplissage : la collection restait vide
+  // pendant plusieurs minutes et un arrêt au milieu perdait tout le plan.
+  // Les films du rail « Films » des séries (champ `via`) ne viennent pas des
+  // listes Miaw : ils seraient effacés à chaque rafraîchissement.
+  const harvested =
+    sort === "all"
+      ? await collection.find({ sort: "all", via: { $exists: true } }).toArray()
+      : [];
+  const known = new Set(entries.map((entry) => entry.id));
+  for (const doc of harvested) {
+    if (known.has(doc.id)) continue;
+    known.add(doc.id);
+    entries.push({
+      id: doc.id,
+      mediaType: doc.mediaType,
+      tmdbId: doc.tmdbId,
+      slug: doc.slug,
+      title: doc.title,
+      posterPath: doc.posterPath,
+      year: doc.year,
+      voteAverage: doc.voteAverage,
+      via: doc.via,
+    });
+  }
   const docs: MiawDoc[] = entries.map((entry, rank) => ({
     ...entry,
     _id: `${sort}:${entry.id}`,
@@ -273,9 +301,21 @@ export async function refreshPlan(options: { sort?: CatalogueSort } = {}): Promi
     rank,
     seen: Date.now(),
   }));
+  const kept = new Set(docs.map((doc) => doc._id));
   for (let i = 0; i < docs.length; i += 2000) {
-    await collection.insertMany(docs.slice(i, i + 2000), { ordered: false }).catch(() => undefined);
+    const batch = docs.slice(i, i + 2000);
+    await collection
+      .bulkWrite(
+        batch.map((doc) => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } })),
+        { ordered: false },
+      )
+      .catch(() => undefined);
   }
+  // Nettoyage : ce que Miaw ne liste plus et qui n'a pas été récupéré ailleurs.
+  const stale = (await collection.find({ sort }, { projection: { _id: 1 } }).toArray())
+    .map((doc) => doc._id)
+    .filter((id) => !kept.has(id));
+  if (stale.length > 0) await collection.deleteMany({ _id: { $in: stale } });
   const mem = memory();
   mem.lists[sort] = { at: Date.now(), items: entries };
   return { entries: entries.length, wrote: docs.length };

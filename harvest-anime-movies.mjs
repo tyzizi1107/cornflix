@@ -38,13 +38,27 @@ const series = await plan
   .toArray();
 console.log(`séries à parcourir : ${series.length} · fiches connues : ${known.size}`);
 
-/** Films cités dans le rail « Films » d'une série. */
+/**
+ * Films cités dans le rail « Films » d'une série.
+ *
+ * ⚠️ Deux formes mesurées sur Miaw, et il faut les deux :
+ *   - rail VIDE (« Voir plus ») : des clés `"movie:<id>"` sans contenu —
+ *     c'est le cas de « My Hero Academia », et c'est pour ça qu'une première
+ *     version ne trouvait que 106 films ;
+ *   - rail REMPLI (10 films au plus) : un lien `"href":"/film/<slug>"` et deux
+ *     textes, le titre puis « 2018 · 1 h 35 ». C'est là que sont les films
+ *     d'animes.
+ * Les autres liens `/film/…` de la page (Tendances, similaires) ne sont pas
+ * dans ce rail : on ne lit donc qu'après `series-films-title`.
+ */
 function filmsOf(html) {
   const text = String(html).replace(/\\"/g, '"').replace(/\\u0026/g, "&");
   const marker = "series-films-title";
   if (!text.includes(marker)) return [];
   const from = text.indexOf(marker);
   const found = new Map();
+
+  // Forme 1 : le payload complet, quand le rail est rendu côté serveur.
   for (const match of text.matchAll(/"movie:(\d+)"/g)) {
     if (match.index < from) continue;
     const chunk = text.slice(match.index, match.index + 900);
@@ -57,7 +71,41 @@ function filmsOf(html) {
       // entrée illisible : ignorée
     }
   }
+
+  // Forme 2 : lien + titre + « année · durée ».
+  const rail = text.slice(from, from + 12_000);
+  const card = /"href":"\/film\/([^"]+)"[\s\S]{0,1400}?"children":"((?:[^"\\]|\\.)*)"\}\],\["\$","span",null,\{"className":"mt-0\.5 block truncate[^"]*","children":"(\d{4}) · ([^"]*)"/g;
+  for (const match of rail.matchAll(card)) {
+    const [, slug, rawTitle, year] = match;
+    // Miaw échappe aussi les apostrophes dans ses chaînes RSC.
+    const title = rawTitle.replace(/\\"/g, '"').replace(/\\'/g, "'");
+    // Le rail ne donne pas l'id TMDB : on le demande à la recherche Miaw, qui
+    // renvoie `{kind,id,slug,…}` pour un slug donné.
+    found.set(`slug:${slug}`, { slug, title, year: Number(year), length });
+  }
   return [...found.values()];
+}
+
+/** Complète une entrée trouvée par son slug (id TMDB manquant). */
+async function resolveSlug(film) {
+  const response = await fetch(`https://miaw.tv/api/search?q=${encodeURIComponent(film.title)}`, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) return null;
+  const payload = await response.json().catch(() => null);
+  const titles = payload?.data?.titles ?? [];
+  const hit = titles.find((entry) => entry.kind === "movie" && entry.slug === film.slug);
+  if (!hit) return null;
+  return {
+    kind: "movie",
+    id: hit.id,
+    slug: hit.slug,
+    title: hit.title,
+    posterPath: hit.posterPath ?? null,
+    year: hit.year ?? film.year,
+    voteAverage: typeof hit.voteAverage === "number" ? hit.voteAverage : null,
+  };
 }
 
 const added = [];
@@ -74,11 +122,19 @@ async function worker() {
       });
       if (!response.ok) continue;
       const films = filmsOf(await response.text());
-      for (const film of films) {
+      if (films.length > 0 && process.env.DEBUG_HARVEST === "1") {
+        console.log(`rail ${entry.title} (${entry.slug}) : ${JSON.stringify(films).slice(0, 300)}`);
+      }
+      for (const raw of films) {
+        const film = raw.slug && !raw.id ? await resolveSlug(raw) : raw;
+        if (!film) {
+          if (process.env.DEBUG_HARVEST === "1") console.log("  non résolu :", raw.slug);
+          continue;
+        }
         const id = `movie-${film.id}`;
         if (known.has(id)) continue;
         known.add(id);
-        added.push({
+        const doc = {
           id,
           mediaType: "movie",
           tmdbId: film.id,
@@ -88,7 +144,15 @@ async function worker() {
           year: film.year ?? null,
           voteAverage: typeof film.voteAverage === "number" ? film.voteAverage : null,
           via: entry.id,
-        });
+        };
+        added.push(doc);
+        // Écrit tout de suite : un arrêt en cours de route (ou la limite de
+        // test) ne doit pas perdre les films déjà trouvés.
+        const maxRank =
+          (await plan.find({ sort: "all" }).sort({ rank: -1 }).limit(1).toArray())[0]?.rank ?? 0;
+        await plan
+          .insertOne({ ...doc, _id: `all:${doc.id}`, sort: "all", rank: maxRank + 1, seen: Date.now() })
+          .catch(() => undefined);
         console.log(`+ ${id} ${film.title} (${film.year ?? "?"}) ← ${entry.title}`);
       }
     } catch {

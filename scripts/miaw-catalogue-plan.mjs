@@ -119,11 +119,28 @@ for (const doc of harvested) {
 }
 console.log("films gardés du rail « Films » :", harvested.length);
 
+// Écriture SANS effacement préalable : un `deleteMany` d'abord laissait la
+// collection vide pendant tout le remplissage (des minutes), et un arrêt au
+// milieu du script — ou une erreur d'insertion — perdait tout le plan, y
+// compris les films du rail « Films ». Ici chaque fiche est remplacée une à
+// une, puis les fiches que Miaw ne liste plus sont retirées à la fin.
 const entries = Object.keys(byId).map((id) => byId[id]);
-await plan.deleteMany({ sort: "all" });
 const docs = entries.map((entry, rank) => ({ ...entry, _id: `all:${entry.id}`, sort: "all", rank, seen: Date.now() }));
+const keptIds = new Set(docs.map((doc) => doc._id));
+const before = await plan.countDocuments({ sort: "all" });
 for (let i = 0; i < docs.length; i += 2000) {
-  await plan.insertMany(docs.slice(i, i + 2000), { ordered: false }).catch(() => undefined);
+  const batch = docs.slice(i, i + 2000);
+  await plan.bulkWrite(
+    batch.map((doc) => ({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } })),
+    { ordered: false },
+  ).catch((error) => console.log(String(error).slice(0, 140)));
 }
-console.log(`écrit : ${docs.length} fiches dans "all" (${docs.length - startCount} films ajoutés)`);
+// Nettoyage : ce que Miaw ne propose plus et qui n'a pas été récupéré ailleurs.
+const stale = (await plan.find({ sort: "all" }, { projection: { _id: 1 } }).toArray())
+  .map((doc) => doc._id)
+  .filter((id) => !keptIds.has(id));
+if (stale.length > 0) await plan.deleteMany({ _id: { $in: stale } });
+console.log(
+  `écrit : ${docs.length} fiches dans "all" (${docs.length - startCount} nouvelles) · retirées : ${stale.length} · avant : ${before}`,
+);
 await client.close();
