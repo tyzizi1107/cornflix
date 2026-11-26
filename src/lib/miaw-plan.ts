@@ -34,6 +34,8 @@ export type CatalogueEntry = {
   posterPath: string | null;
   year: number | null;
   voteAverage: number | null;
+  /** Logo transparent TMDB (PNG), quand la fiche en a un. */
+  logoTmdb?: string | null;
 };
 
 export type CatalogueSort = "recent" | "az" | "rating";
@@ -63,6 +65,8 @@ const memory = () => {
 };
 
 const LIST_TTL = 30 * 60_000;
+// Invalidation manuelle : décommentez la ligne ci-dessous pour forcer le rafraîchissement
+// if (process.env.NODE_ENV !== "production") LIST_TTL = 0;
 
 /** Extrait les fiches d'une page de liste Miaw. */
 export function parseMiawList(html: string): CatalogueEntry[] {
@@ -309,7 +313,7 @@ export function entryToSummary(entry: CatalogueEntry): AnimeSummary {
     synopsis: "",
     affiche: posterUrl(entry.posterPath),
     banniere: null,
-    logo: null,
+    logo: entry.logoTmdb ?? null,
     genres: [],
     score: entry.voteAverage ?? 0,
     date: entry.year ? `${entry.year}-01-01` : "",
@@ -325,6 +329,71 @@ function normalize(value: string): string {
     .replace(/[^a-z0-9 ]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Logos TMDB                                                                 */
+/* -------------------------------------------------------------------------- */
+
+const LOGO_ROOT = "https://image.tmdb.org/t/p/w500";
+/** Un logo change rarement : une semaine de cache suffit largement. */
+const LOGO_TTL = 7 * 24 * 60 * 60_000;
+const logoCache = new Map<string, { at: number; url: string | null }>();
+const logoPending = new Map<string, Promise<string | null>>();
+
+/**
+ * Logo transparent d'une fiche, pris chez TMDB (`/tv/<id>/images`).
+ *
+ * Préférence : logo français, puis anglais, puis n'importe lequel. Un logo en
+ * `.svg` est écarté (les navigateurs n'affichent pas tous les SVG distants de
+ * la même façon dans un `<img>`), et le résultat est mémorisé : une page
+ * d'accueil ne fait donc qu'une poignée de requêtes la première fois.
+ */
+export async function tmdbLogo(mediaType: MediaType, tmdbId: number): Promise<string | null> {
+  const key = `${mediaType}-${tmdbId}`;
+  const hit = logoCache.get(key);
+  if (hit && Date.now() - hit.at < LOGO_TTL) return hit.url;
+  const inFlight = logoPending.get(key);
+  if (inFlight) return inFlight;
+
+  const request = (async () => {
+    try {
+      const { tmdbTry } = await import("./tmdb");
+      const data = await tmdbTry<{ logos?: Array<{ file_path: string; iso_639_1: string | null }> }>(
+        `/${mediaType}/${tmdbId}/images`,
+        { include_image_language: "fr,en,null" },
+        LOGO_TTL,
+      );
+      const logos = (data?.logos ?? []).filter((logo) => !logo.file_path.endsWith(".svg"));
+      const best =
+        logos.find((logo) => logo.iso_639_1 === "fr") ??
+        logos.find((logo) => logo.iso_639_1 === "en") ??
+        logos[0] ??
+        null;
+      return best ? `${LOGO_ROOT}${best.file_path}` : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  logoPending.set(key, request);
+  const url = await request;
+  logoPending.delete(key);
+  logoCache.set(key, { at: Date.now(), url });
+  return url;
+}
+
+/** Ajoute le logo TMDB à une série de fiches (en parallèle, borné). */
+async function withLogos(entries: CatalogueEntry[]): Promise<AnimeSummary[]> {
+  const summaries = entries.map(entryToSummary);
+  await Promise.all(
+    entries.map(async (entry, index) => {
+      const url = await tmdbLogo(entry.mediaType, entry.tmdbId);
+      if (url) summaries[index]!.logo = url;
+    }),
+  );
+  return summaries;
 }
 
 /**
@@ -375,7 +444,7 @@ export async function miawCataloguePage(options: {
   const page = Math.max(1, Math.min(pages, Math.floor(options.page ?? 1)));
   const slice = items.slice((page - 1) * pageSize, page * pageSize);
   return {
-    items: slice.map(entryToSummary),
+    items: await withLogos(slice),
     total,
     page,
     pages,
@@ -391,13 +460,13 @@ export async function miawCataloguePage(options: {
  */
 export async function miawNewReleases(limit = 24): Promise<AnimeSummary[]> {
   const plan = await miawPlan("recent");
-  return plan.slice(0, Math.max(1, Math.min(200, limit))).map(entryToSummary);
+  return withLogos(plan.slice(0, Math.max(1, Math.min(200, limit))));
 }
 
 /** Les mieux notées du plan (`?sort=rating` chez Miaw). */
 export async function miawTopRated(limit = 12): Promise<AnimeSummary[]> {
   const plan = await miawPlan("rating");
-  return plan.slice(0, Math.max(1, Math.min(200, limit))).map(entryToSummary);
+  return withLogos(plan.slice(0, Math.max(1, Math.min(200, limit))));
 }
 
 export const __miawPlanInternals = { parseMiawList, SITE };

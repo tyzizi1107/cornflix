@@ -294,6 +294,8 @@ export function EmbedPlayer({
   const carryPosition = useRef(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
+  /** Panneau de volume : ouvert au survol de l'icône du son. */
+  const [volumeOpen, setVolumeOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   /** Vitesse de lecture : part de la préférence du compte, modifiable ici. */
   const [speed, setSpeed] = useState(1);
@@ -1662,9 +1664,10 @@ export function EmbedPlayer({
         controlsList="nodownload"
         playsInline
         preload="metadata"
-        // `pb-[76px]` : le sous-titre remonte au-dessus de la barre de lecture,
-        // sinon les répliques sont collées au bord et recouvertes.
-        className="absolute inset-0 h-full w-full bg-black pb-[76px]"
+        // La vidéo remplit TOUT l'écran : le `pb-[76px]` d'avant réservait une
+        // bande noire sous l'image et décalait les sous-titres. Ce sont
+        // maintenant les contrôles qui flottent par-dessus l'image.
+        className="absolute inset-0 h-full w-full bg-black"
         // Zoom : `contain` montre l'image entière (bandes noires), `fill` l'étire,
         // `cover` la fait remplir l'écran en rognant les bords.
         style={{ objectFit: fit }}
@@ -1677,17 +1680,17 @@ export function EmbedPlayer({
         className={cn("pointer-events-none absolute inset-0 transition-opacity duration-200", hide ? "opacity-0" : "opacity-100")}
         style={{
           background:
-            "linear-gradient(to bottom, rgba(10,10,12,.92) 0%, rgba(10,10,12,.55) 12%, rgba(10,10,12,0) 26%, rgba(10,10,12,0) 55%, rgba(10,10,12,.82) 78%, rgba(10,10,12,.99) 100%)",
+            "linear-gradient(to bottom, rgba(10,10,12,.75) 0%, rgba(10,10,12,.35) 10%, rgba(10,10,12,0) 22%, rgba(10,10,12,0) 62%, rgba(10,10,12,.72) 86%, rgba(10,10,12,.95) 100%)",
         }}
       />
 
       {/* Passer l'intro : visible pendant l'ouverture réelle de l'épisode
-          (repères IntroDB), dans le violet de marque. */}
+          (repères IntroDB), fond blanc, texte violet de marque. */}
       {introRange && currentTime >= introRange.start && currentTime < introRange.end && (
         <button
           type="button"
           onClick={() => seekTo(introRange.end + 0.5)}
-          className="absolute bottom-[168px] left-4 z-30 flex items-center gap-2 rounded-md bg-[#41009A] px-4 py-2.5 text-[12.5px] font-bold text-white shadow-lg transition hover:bg-[#4E10B0]"
+          className="absolute bottom-[168px] left-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#41009A] border border-[#41009A] shadow-lg transition hover:bg-[#41009A] hover:text-white"
         >
           Passer l'intro
           <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M4 4.5 13 12l-9 7.5Zm11.5 0H18V19.5h-2.5Z" /></svg>
@@ -1695,15 +1698,13 @@ export function EmbedPlayer({
       )}
 
       {/* Épisode suivant : apparaît sur la fin de l'épisode, AVANT le
-          générique de fin, pour ne pas attendre la fin du flux. */}
+          générique de fin, pour ne pas attendre la fin du flux.
+          Fond blanc, texte violet de marque. */}
       {showNextEpisode && nextHref && (
         <button
           type="button"
           onClick={() => { window.location.href = withLanguage(nextHref); }}
-          // Remonté au-dessus de la barre de lecture ET de la durée totale :
-          // collé à `bottom-104px`, il chevauchait les deux. Violet de marque,
-          // texte blanc.
-          className="absolute bottom-[168px] right-4 z-30 flex items-center gap-2 rounded-md bg-[#41009A] px-4 py-2.5 text-[12.5px] font-bold text-white shadow-lg transition hover:bg-[#4E10B0]"
+          className="absolute bottom-[168px] right-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#41009A] border border-[#41009A] shadow-lg transition hover:bg-[#41009A] hover:text-white"
         >
           Épisode suivant
           <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M6 4.5 15 12l-9 7.5ZM16.5 4.5H19V19.5h-2.5Z" /></svg>
@@ -1913,7 +1914,11 @@ export function EmbedPlayer({
             </button>
 
             {/* Son : un clic coupe ou rétablit, la jauge s'ouvre au survol, à côté. */}
-            <div className="group/son relative flex items-center gap-2">
+            <div
+              className="group/son relative flex items-center gap-2"
+              onMouseEnter={() => setVolumeOpen(true)}
+              onMouseLeave={() => setVolumeOpen(false)}
+            >
               <button
                 type="button"
                 onClick={toggleMute}
@@ -1925,7 +1930,15 @@ export function EmbedPlayer({
                   ? <svg viewBox="0 0 24 24" className="h-6 w-6 fill-current"><path d="M3 9v6h4l5 5V4L7 9H3zm13.6 3 2.7 2.7-1.4 1.4L15.2 13l-2.7 2.7-1.4-1.4L13.8 12l-2.7-2.7 1.4-1.4L15.2 10.6l2.7-2.7 1.4 1.4z" /></svg>
                   : <img src="/player-icons/son.svg" alt="" draggable={false} className="h-6 w-6" />}
               </button>
-              <div className="pointer-events-none absolute bottom-1/2 left-full z-40 flex w-36 translate-y-1/2 items-center gap-2 rounded-lg bg-[#1b1b1f]/95 px-2.5 py-2 opacity-0 shadow-xl transition group-hover/son:pointer-events-auto group-hover/son:opacity-100 group-focus-within/son:pointer-events-auto group-focus-within/son:opacity-100">
+              {/* Jauge de volume : panneau sombre arrondi qui glisse au-dessus
+                  de l'icône du son, jauge pleine largeur, pourcentage à droite.
+                  Même dessin que la maquette (fond #1b1b1f, bord fin, ombre). */}
+              <div
+                className={cn(
+                  "absolute bottom-[calc(100%+14px)] left-1/2 z-40 flex w-[260px] -translate-x-1/2 items-center gap-3 rounded-[14px] border border-white/10 bg-[#1b1b1f] px-4 py-3 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.9)] transition-all duration-150",
+                  volumeOpen ? "pointer-events-auto translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
+                )}
+              >
                 <input
                   type="range"
                   min={0}
@@ -1935,9 +1948,9 @@ export function EmbedPlayer({
                   onChange={(event) => changeVolume(Number(event.target.value) / 100)}
                   aria-label="Volume"
                   style={{ ["--level" as string]: `${Math.round((muted ? 0 : volume) * 100)}%` }}
-                  className="player-volume"
+                  className="player-volume h-[10px] flex-1"
                 />
-                <span className="w-8 shrink-0 text-right text-[10px] font-bold tabular-nums text-white/80">
+                <span className="w-9 shrink-0 text-right text-[11px] font-semibold tabular-nums text-white/85">
                   {Math.round((muted ? 0 : volume) * 100)} %
                 </span>
               </div>

@@ -11,6 +11,7 @@
  */
 
 import type { AnimeSummary } from "./anime-types";
+import { tmdbLogo } from "./miaw-plan";
 import {
   ANIMATION_GENRE_ID,
   JAPAN_COUNTRY,
@@ -90,6 +91,24 @@ export function tmdbCatalogId(mediaType: MediaType, tmdbId: number): string {
 /** Vrai pour un identifiant de fiche TMDB (`tv-123`, `movie-123`). */
 export function isTmdbCatalogId(value: unknown): boolean {
   return typeof value === "string" && /^(tv|movie)-\d{1,9}$/i.test(value.trim());
+}
+
+/**
+ * Une liste de fiches TMDB, avec le logo transparent de chacune.
+ *
+ * Le logo vient de `/images` (un appel par fiche, mémorisé une semaine) : sans
+ * lui, le hero affichait le titre en texte faute de visuel.
+ */
+export async function withTmdbLogos(items: AnimeSummary[]): Promise<AnimeSummary[]> {
+  await Promise.all(
+    items.map(async (item) => {
+      const parsed = /^(tv|movie)-(\d+)$/.exec(item.id);
+      if (!parsed) return;
+      const url = await tmdbLogo(parsed[1] === "movie" ? "movie" : "tv", Number(parsed[2]));
+      if (url) item.logo = url;
+    }),
+  );
+  return items;
 }
 
 function summaryOf(item: RawItem, mediaType: MediaType): AnimeSummary | null {

@@ -8,14 +8,17 @@ import { RecentEpisodes } from "@/components/recent-episodes";
 import { SectionRow } from "@/components/section-row";
 import { firstPlayable, watchHref } from "@/lib/anime-types";
 import { getAnimeDetail, getHomeData } from "@/lib/animes";
+import { withTmdbLogos } from "@/lib/catalogue-tmdb";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const home = await getHomeData();
+  // Le hero affiche le LOGO TMDB à la place du titre quand il existe.
+  const featured = await withTmdbLogos([...home.featured]);
 
   const heroItems: HeroItem[] = await Promise.all(
-    home.featured.map(async (anime) => {
+    featured.map(async (anime) => {
       const detail = await getAnimeDetail(anime.id);
       const playable = detail ? firstPlayable(detail) : null;
       return {
