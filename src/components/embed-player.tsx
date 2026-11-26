@@ -14,7 +14,7 @@ import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-typ
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
-import { PlayerSettings } from "@/components/player-settings";
+import { PlayerSettings, type SettingsChoice } from "@/components/player-settings";
 import { useLibrary } from "@/lib/library";
 
 import { CheckIcon, ChevronDownIcon } from "@/components/icons";
@@ -1591,6 +1591,35 @@ export function EmbedPlayer({
     return all;
   }, [streams]);
 
+  /**
+   * Les sources PROPOSÉES : uniquement celles de la langue regardée.
+   * En VOSTFR on ne montre que les flux VOSTFR, en VF que les VF — un flux de
+   * l'autre langue ne correspondrait pas aux sous-titres affichés.
+   */
+  const sourceSettings = useMemo(() => {
+    const counters = { vf: 0, vostfr: 0 } as Record<string, number>;
+    const out: Array<SettingsChoice & { index: number }> = [];
+    streams.forEach((item, streamIndex) => {
+      counters[item.language] = (counters[item.language] ?? 0) + 1;
+      if (item.language !== displayLanguage) return;
+      const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? "Source";
+      const number = counters[item.language]!;
+      // Le lecteur précis (« Uqload », « Ansembed »…) vient de `source`, qui
+      // vaut « Miaw · Uqload » : on ne garde que la partie après le point.
+      const reader = (item.source ?? "").split("·").pop()?.trim();
+      out.push({
+        key: String(streamIndex),
+        index: streamIndex,
+        label: `${providerLabel}${reader && reader !== providerLabel ? ` · ${reader}` : ""}${number > 1 ? ` ${number}` : ""}`,
+        // La langue est déjà celle de toute la liste (le panneau n'affiche que
+        // la langue regardée) : la précision donne la qualité du flux.
+        hint: item.quality ? `Qualité ${item.quality}` : "Flux de la langue en cours",
+        active: streamIndex === index,
+      });
+    });
+    return out;
+  }, [streams, displayLanguage, index]);
+
   const languageChoices = useMemo(() => {
     const present = new Set(streams.map((item) => item.language));
     return (["vf", "vostfr"] as AnimeLanguage[]).map((value) => ({ value, present: present.has(value) }));
@@ -1993,6 +2022,12 @@ export function EmbedPlayer({
                     hint: entry.present ? undefined : "Aucun flux chargé pour cette langue",
                     active: displayLanguage === entry.value,
                   }))}
+                  sources={sourceSettings}
+                  onSource={(key) => {
+                    const target = Number(key);
+                    if (Number.isFinite(target) && target >= 0) setIndex(target);
+                    setMenu(null);
+                  }}
                   qualities={[
                     { key: "-1", label: "Automatique", hint: "Suit la connexion", active: levelChoice === -1 },
                     ...levels.map((level) => ({

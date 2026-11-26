@@ -18,7 +18,7 @@ import {
   tmdbGenreStats,
 } from "./catalogue-tmdb";
 import { orderedSeasons } from "./media-layout";
-import { miawCataloguePage } from "./miaw-plan";
+import { miawCataloguePage, tmdbLogo } from "./miaw-plan";
 import { imageUrl, localeParams, tmdbCached, tmdbGet, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
 
 export type { MediaType };
@@ -954,6 +954,17 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
   // Correspondance TMDB ↔ sources, calculée sur les numéros ABSOLUS que rend
   // TMDB (One Piece : S23 commence à 1156, comme chez Anime-Sama et Franime).
   const numbering = numberingHints(seasons);
+
+  // Logo TMDB de la fiche : le hero de la page détail l'affiche à la place du
+  // titre, comme l'accueil. Sans logo, le titre reste en texte.
+  if (!summary.logo) {
+    summary.logo = await tmdbLogo(parsed.mediaType, parsed.tmdbId).catch(() => null);
+  }
+  // Genres : ceux de la fiche catalogue (renseignés depuis Miaw) passent en
+  // premier ; TMDB complète seulement si la fiche n'en a aucun.
+  const catalogGenres = (storedDocument?.genres ?? [])
+    .filter((genre): genre is string => typeof genre === "string" && genre.trim().length > 0);
+  if (catalogGenres.length > 0) summary.genres = [...new Set<string>(catalogGenres)];
 
   return {
     ...summary,
