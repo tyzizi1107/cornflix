@@ -3,19 +3,22 @@
 /**
  * Fenêtre de recherche, d'après la maquette Figma « Recherche pop up » (257:183).
  *
- * Mesures reprises du design :
- * - panneau plein cadre, fond `#15121E` ;
- * - croix de fermeture : cercle 40 px `#221D30`, icône 12 px blanche ;
- * - barre : hauteur 48, fond `#221D30`, bord `#36303F`, rayon 8, loupe à droite,
- *   texte indicatif Inter 300 14 `#BBB5CA` ;
- * - « Tout voir → » : Inter 500 13 `#CBB9E6`, à droite, au-dessus de la liste ;
- * - lignes : affiche 164 × 200 (rayon 8), badge violet `#41009A` en haut à droite,
- *   titre Inter 600 24, ligne type/année Inter 500 13 `#B3A8C2`, genres en
- *   `#B3A8C2` à 20 %, synopsis Poppins 300 16 `#BBB5CA` sur 3 lignes, état blanc
- *   « Saison 1 · Ép. 01 » en bas de l'affiche, séparateur 1 px `#544D60`.
+ * C'est une vraie **fenêtre superposée** : elle s'ouvre par-dessus la page où
+ * l'on est, l'adresse ne change pas et l'en-tête du site ne disparaît pas.
+ * Le cadre de la maquette (1121 × 1504) est repris à l'identique et centré,
+ * avec un fond assombri autour pour cliquer et fermer.
  *
- * La maquette est un cadre de 1121 px de large ; ici la fenêtre prend la page
- * entière et garde les mêmes proportions et couleurs.
+ * Mesures du design :
+ * - cadre : fond `#15121E`, largeur 1121, hauteur max 1504, défilement dedans ;
+ * - croix : cercle 40 px `#221D30`, à 30 px du haut et 36 px de la droite ;
+ * - barre : à 48 px des bords, largeur 1055, hauteur 48, fond `#221D30`,
+ *   bord `#36303F`, rayon 8, loupe à droite (24 px), texte indicatif
+ *   Inter 300 14 `#BBB5CA` à 24 px du bord gauche ;
+ * - « Tout voir → » : Inter 500 13 `#CBB9E6`, aligné à droite ;
+ * - lignes : affiche 164 × 200 (rayon 8) à 13 px du bord, badge violet `#41009A`
+ *   en haut à droite, titre Inter 600 24, « Série • 2026 » Inter 500 13
+ *   `#B3A8C2`, synopsis Poppins 300 16 `#BBB5CA` sur 3 lignes, état blanc
+ *   « Saison 1 · Ép. 01 » en bas de l'affiche, séparateur 1 px `#544D60`.
  */
 
 import Link from "next/link";
@@ -37,43 +40,48 @@ type Hit = {
   synopsis: string;
 };
 
-export function SearchPopup({ initialQuery = "" }: { initialQuery?: string }) {
+export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
-  const [query, setQuery] = useState(initialQuery);
+  const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [ready, setReady] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const { progress } = useLibrary();
 
-  const close = useCallback(() => {
-    // Retour à la page d'où l'on vient ; sans historique, l'accueil.
-    if (window.history.length > 1) router.back();
-    else router.push("/");
-  }, [router]);
-
+  // À l'ouverture : champ vidé, curseur dedans, page derrière figée.
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (!open) return;
+    setQuery("");
+    setHits([]);
+    setTotal(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.clearTimeout(timer);
+      document.body.style.overflow = previous;
+    };
+  }, [open]);
 
   // Échap ferme la fenêtre, comme la croix.
   useEffect(() => {
+    if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  }, [open, onClose]);
 
   // Recherche au fil de la frappe, avec un court délai.
   useEffect(() => {
+    if (!open) return;
     const value = query.trim();
     if (value.length < 2) {
       setHits([]);
       setTotal(0);
       setLoading(false);
-      setReady(true);
       return;
     }
     setLoading(true);
@@ -94,25 +102,45 @@ export function SearchPopup({ initialQuery = "" }: { initialQuery?: string }) {
         }
       } finally {
         setLoading(false);
-        setReady(true);
       }
     }, 220);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, open]);
 
+  const goToCatalog = useCallback(() => {
+    const value = query.trim();
+    if (!value) return;
+    onClose();
+    router.push(`/catalogue?q=${encodeURIComponent(value)}`);
+  }, [query, onClose, router]);
+
+  if (!open) return null;
   const value = query.trim();
 
   return (
-    <div className="fixed inset-0 z-[150] overflow-y-auto bg-[#15121E]">
-      <div className="mx-auto w-full max-w-[1121px] px-4 pb-16 pt-[30px] sm:px-12">
+    <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto p-4 sm:p-6">
+      {/* Fond assombri : un clic ferme la fenêtre */}
+      <button
+        type="button"
+        aria-label="Fermer la recherche"
+        onClick={onClose}
+        className="fixed inset-0 cursor-default bg-black/70 backdrop-blur-[2px]"
+      />
+
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Recherche"
+        className="relative my-auto w-full max-w-[1121px] rounded-xl bg-[#15121E] shadow-[0_40px_120px_-30px_rgba(0,0,0,0.9)]"
+      >
         <button
           type="button"
-          onClick={close}
+          onClick={onClose}
           aria-label="Fermer la recherche"
-          className="ml-auto grid h-10 w-10 place-items-center rounded-full bg-[#221D30] text-white transition hover:bg-[#2c2540]"
+          className="absolute right-[36px] top-[30px] grid h-10 w-10 place-items-center rounded-full bg-[#221D30] text-white transition hover:bg-[#2c2540]"
         >
           <CloseIcon className="h-3 w-3" />
         </button>
@@ -121,37 +149,40 @@ export function SearchPopup({ initialQuery = "" }: { initialQuery?: string }) {
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
-            if (value) router.push(`/catalogue?q=${encodeURIComponent(value)}`);
+            goToCatalog();
           }}
-          className="relative mt-[18px] h-12 w-full rounded-lg border border-[#36303F] bg-[#221D30]"
+          className="mx-[48px] mt-[88px] h-12 rounded-lg border border-[#36303F] bg-[#221D30]"
         >
-          <input
-            ref={inputRef}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Recherche un film, une série, un anime..."
-            aria-label="Rechercher un film, une série, un anime"
-            className="h-full w-full appearance-none rounded-lg bg-transparent pl-6 pr-14 text-sm font-light text-white placeholder:text-[#BBB5CA] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
-          />
-          <button
-            type="submit"
-            aria-label="Lancer la recherche"
-            className="absolute right-3 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center text-white transition hover:text-[#CBB9E6]"
-          >
-            <SearchIcon className="h-5 w-5" />
-          </button>
+          <div className="relative h-full w-full">
+            <input
+              ref={inputRef}
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Recherche un film, une série, un anime..."
+              aria-label="Rechercher un film, une série, un anime"
+              className="h-full w-full appearance-none rounded-lg bg-transparent pl-6 pr-14 text-sm font-light text-white placeholder:text-[#BBB5CA] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            />
+            <button
+              type="submit"
+              aria-label="Lancer la recherche"
+              className="absolute right-3 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center text-white transition hover:text-[#CBB9E6]"
+            >
+              <SearchIcon className="h-5 w-5" />
+            </button>
+          </div>
         </form>
 
         {value.length >= 2 && (
-          <div className="mt-[18px] flex items-center justify-between gap-4">
+          <div className="mx-[48px] mt-[18px] flex items-center justify-between gap-4">
             <p className="text-[13px] font-medium text-[#B3A8C2]">
-              {loading && !ready
+              {loading
                 ? "Recherche…"
                 : `${total} résultat${total > 1 ? "s" : ""} pour « ${value} »`}
             </p>
             <Link
               href={`/catalogue?q=${encodeURIComponent(value)}`}
+              onClick={onClose}
               className="shrink-0 text-[13px] font-medium text-[#CBB9E6] transition hover:text-white"
             >
               Tout voir&nbsp;&nbsp;→
@@ -159,21 +190,28 @@ export function SearchPopup({ initialQuery = "" }: { initialQuery?: string }) {
           </div>
         )}
 
-        {value.length < 2 ? (
-          <p className="mt-16 text-center text-sm text-[#BBB5CA]">
-            Tape au moins deux lettres pour chercher dans le catalogue.
-          </p>
-        ) : hits.length === 0 && !loading ? (
-          <p className="mt-16 text-center text-sm text-[#BBB5CA]">
-            Rien ne correspond à « {value} ».
-          </p>
-        ) : (
-          <ul className="mt-[34px] divide-y divide-[#544D60]">
-            {hits.map((hit) => (
-              <SearchRow key={hit.id} hit={hit} entry={progress[hit.id]} />
-            ))}
-          </ul>
-        )}
+        <div className="mt-[16px] px-[35px] pb-[40px]">
+          {value.length < 2 ? (
+            <p className="py-16 text-center text-sm text-[#BBB5CA]">
+              Tape au moins deux lettres pour chercher dans le catalogue.
+            </p>
+          ) : hits.length === 0 && !loading ? (
+            <p className="py-16 text-center text-sm text-[#BBB5CA]">
+              Rien ne correspond à « {value} ».
+            </p>
+          ) : (
+            <ul className="divide-y divide-[#544D60]">
+              {hits.map((hit) => (
+                <SearchRow
+                  key={hit.id}
+                  hit={hit}
+                  entry={progress[hit.id]}
+                  onNavigate={onClose}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -182,9 +220,11 @@ export function SearchPopup({ initialQuery = "" }: { initialQuery?: string }) {
 function SearchRow({
   hit,
   entry,
+  onNavigate,
 }: {
   hit: Hit;
   entry?: { seasonName?: string; season?: string | number; episode: number };
+  onNavigate: () => void;
 }) {
   const year = hit.year ? String(hit.year) : "";
   const isNew = hit.year !== null && hit.year >= new Date().getFullYear();
@@ -192,6 +232,7 @@ function SearchRow({
     <li>
       <Link
         href={`/anime/${hit.id}`}
+        onClick={onNavigate}
         className="group flex items-center gap-[30px] py-[31px] transition"
       >
         <div className="relative h-[200px] w-[164px] shrink-0 overflow-hidden rounded-lg bg-[#221D30]">

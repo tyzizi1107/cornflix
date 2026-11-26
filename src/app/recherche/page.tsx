@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { SearchPopup } from "@/components/search-popup";
+import { SearchOpen } from "@/components/search-open";
 
 export const metadata: Metadata = {
   title: "Recherche",
@@ -9,12 +9,16 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-/** La recherche est une fenêtre, comme dans la maquette « Recherche pop up ». */
+/**
+ * Adresse de repli : la recherche est une fenêtre (maquette « Recherche pop
+ * up »). Ouverte directement par son adresse, on affiche la page d'accueil et
+ * la fenêtre par-dessus.
+ */
 export default async function SearchPage({
   searchParams,
 }: {
   searchParams: Promise<{ q?: string }>;
 }) {
   const params = await searchParams;
-  return <SearchPopup initialQuery={(params.q ?? "").trim()} />;
+  return <SearchOpen query={(params.q ?? "").trim()} />;
 }

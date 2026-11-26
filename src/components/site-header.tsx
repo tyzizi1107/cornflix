@@ -3,15 +3,23 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AnnouncementBell } from "@/components/announcements/announcement-bell";
 import { AccountMenu } from "@/components/auth/account-menu";
 import { BrandLogo } from "@/components/brand-logo";
+import { SearchPopup } from "@/components/search-popup";
 import { cn } from "@/lib/utils";
 
 export function SiteHeader() {
   const pathname = usePathname();
-  const router = useRouter();
+  // La recherche est une fenêtre par-dessus la page, pas une page à part.
+  const [searchOpen, setSearchOpen] = useState(false);
+  // Arrivée par l'adresse `/recherche` : la fenêtre s'ouvre puis l'adresse
+  // revient à l'accueil (voir `search-open.tsx`).
+  useEffect(() => {
+    const onSearch = () => setSearchOpen(true);
+    window.addEventListener("animevision:search", onSearch);
+    return () => window.removeEventListener("animevision:search", onSearch);
+  }, []);
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -55,7 +63,7 @@ export function SiteHeader() {
                   <button
                     key={item.href}
                     type="button"
-                    onClick={() => router.push("/recherche")}
+                    onClick={() => setSearchOpen(true)}
                     className={cn(
                       "relative py-2 text-sm transition",
                       active
@@ -97,6 +105,7 @@ export function SiteHeader() {
           <div className="translate-x-3"><AccountMenu /></div>
         </div>
       </div>
+      <SearchPopup open={searchOpen} onClose={() => setSearchOpen(false)} />
     </header>
   );
 }
