@@ -25,6 +25,9 @@ export async function GET(request: Request) {
   const season = Number(params.get("s") ?? 1);
   const episode = Number(params.get("e") ?? 1);
   const duration = Number(params.get("d") ?? 0);
+  // Titre de la série : écarte les fichiers d'une AUTRE œuvre (TheSubtitleDB
+  // rend parfois les sous-titres d'une série voisine pour un tmdbId récent).
+  const title = (params.get("title") ?? "").trim() || null;
 
   const vtt = await fetchFrenchSubtitles({
     tmdbId,
@@ -32,6 +35,7 @@ export async function GET(request: Request) {
     season: Number.isFinite(season) ? season : 1,
     episode: Number.isFinite(episode) ? episode : 1,
     durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
+    title,
   });
   if (!vtt) return new NextResponse(null, { status: 204 });
   return new NextResponse(vtt, {

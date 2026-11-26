@@ -32,6 +32,9 @@ type SubtitleItem = {
   download_url: string;
   hearing_impaired?: boolean;
   ai_transcribed?: boolean;
+  /** Nom du fichier d'origine : c'est lui qui nomme la série. */
+  release_name?: string;
+  title?: string;
 };
 
 /** Un sous-titre est-il exploitable ? Il doit couvrir l'épisode, pas un extrait. */
@@ -44,6 +47,56 @@ function isUsable(item: SubtitleItem, expectedSeconds: number | null): boolean {
     if (item.duration_s > 0 && item.duration_s < expectedSeconds * 0.6) return false;
   }
   return true;
+}
+
+/** Mots trop courants pour identifier une série. */
+const STOP_WORDS = new Set([
+  "the", "and", "les", "des", "une", "aux", "dans", "pour",
+  "histoire", "lhistoire", "monstre", "story", "saison", "season", "episode",
+]);
+
+function words(value: string): string[] {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((word) => word.length >= 3 && !STOP_WORDS.has(word));
+}
+
+/**
+ * Le fichier parle-t-il bien de CETTE série ?
+ *
+ * `release_name` contient le nom de la série (« DAHMER.S01E02… », « Monster The
+ * Jeffrey Dahmer Story - S01E02 »). On compare ces mots à ceux du titre
+ * demandé : un fichier sans aucun mot commun est écarté. Sans titre connu, on
+ * ne filtre rien (mieux vaut un sous-titre approximatif que rien).
+ */
+function matchesTitle(item: SubtitleItem, title: string | null): boolean {
+  if (!title) return true;
+  const haystack = `${item.release_name ?? ""} ${item.title ?? ""}`;
+  if (!haystack.trim()) return true;
+  const expected = words(title);
+  if (expected.length === 0) return true;
+  const found = words(haystack);
+  // Un mot distinctif de la série demandée (« dahmer », « lizzie », « borden »)
+  // suffit. Les mots courts (« monstre ») sont déjà écartés : ils apparaissent
+  // dans plusieurs séries de la même franchise.
+  return expected.some((word) => found.includes(word));
+}
+
+/** Les fichiers arrivent souvent en double : même fichier, deux noms. */
+function dedupe(items: SubtitleItem[]): SubtitleItem[] {
+  const seen: Record<string, true> = {};
+  const out: SubtitleItem[] = [];
+  for (const item of items) {
+    const key = `${item.cues}|${item.duration_s}|${item.bytes}`;
+    if (seen[key]) continue;
+    seen[key] = true;
+    out.push(item);
+  }
+  return out;
 }
 
 /**
@@ -138,6 +191,8 @@ type Lookup = {
   episode?: number | null;
   /** Durée de l'épisode en secondes, quand on la connaît : écarte les extraits. */
   durationSeconds?: number | null;
+  /** Titre de la série / du film : écarte les fichiers d'une autre œuvre. */
+  title?: string | null;
 };
 
 /**
@@ -150,7 +205,7 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
   const path = lookup.mediaType === "tv"
     ? `tv/${lookup.tmdbId}/season/${lookup.season ?? 1}/episode/${lookup.episode ?? 1}`
     : `movie/${lookup.tmdbId}`;
-  const key = path;
+  const key = `${path}|${lookup.title ?? ""}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.vtt;
 
@@ -166,14 +221,25 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
       return null;
     }
     const data = (await response.json()) as { subtitles?: { items?: SubtitleItem[] } };
-    const items = (data.subtitles?.items ?? []).filter((item) => isUsable(item, lookup.durationSeconds ?? null));
+    // Le service rend parfois les fichiers d'une AUTRE série : mesuré sur
+    // « Monstre : L'Histoire de Lizzie Borden » (TMDB 299939, 2026), où
+    // /tv/299939/season/1/episode/2 rend les sous-titres de *DAHMER* (113988).
+    // Ces fichiers sont écartés, et l'écran reste sans sous-titres plutôt
+    // qu'avec les répliques d'un autre feuilleton.
+    const all = dedupe(data.subtitles?.items ?? []);
+    // Durée attendue : celle de la vidéo, sinon celle annoncée par le service
+    // (fichier le plus long) — sans quoi le filtre des extraits ne peut pas agir.
+    const longest = all.reduce((max, item) => Math.max(max, item.duration_s || 0), 0);
+    const expected = lookup.durationSeconds && lookup.durationSeconds > 300
+      ? lookup.durationSeconds
+      : longest || null;
+    const items = all
+      .filter((item) => isUsable(item, expected))
+      .filter((item) => matchesTitle(item, lookup.title ?? null));
     if (items.length === 0) {
       cache.set(key, { at: Date.now(), vtt: null });
       return null;
     }
-    // Le fichier le plus fourni : une piste de 800 répliques couvre l'épisode,
-    // une de 40 n'en couvre que le début.
-    const expected = lookup.durationSeconds ?? null;
     const best = [...items].sort((a, b) => rank(a, b, expected))[0]!;
     const file = await fetch(best.download_url, {
       headers: { "User-Agent": UA },

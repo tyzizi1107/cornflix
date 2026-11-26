@@ -862,6 +862,7 @@ export function EmbedPlayer({
       s: String(seasonNumber),
       e: String(episodeNumber),
       ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
+      ...(title ? { title } : {}),
     }).toString()}`)
       .then(async (response) => {
         // 204 = ce service n'a pas ce fichier : on le sait et on n'insiste pas.
@@ -877,11 +878,12 @@ export function EmbedPlayer({
           s: String(seasonNumber),
           e: String(episodeNumber),
           ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
+          ...(title ? { title } : {}),
         });
         setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
       })
       .catch(() => null);
-  }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration]);
+  }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration, title]);
 
   // Qualité choisie : hls.js bascule sur la variante demandée. `-1` laisse le
   // lecteur suivre la bande passante (le plus sûr en 3G).
