@@ -932,10 +932,30 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
   // ne connaît que `id` — on demande donc les deux formes.
   const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId)).catch(() => null))
     ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`).catch(() => null));
-  const catalogTitle = storedDocument?.title?.trim();
-  const override = storedDocument?.adminOverride ?? null;
-  const summary = applyFicheOverride(catalogTitle
-    ? { ...tmdbSummary, titre: catalogTitle }
+  // La fiche n'est pas toujours rangée sous `<type>-<tmdbId>` : l'import Miaw
+  // numérote les fiches et l'identifiant public devient le numéro. On la relit
+  // alors par son identifiant interne, sinon le titre retombait sur TMDB.
+  const planDocument = storedDocument
+    ? null
+    : await (await catalogueCollection())
+        .findOne(
+          { id: `${parsed.mediaType}-${parsed.tmdbId}`, numero: { $exists: true } },
+          { projection: { id: 1 } },
+        )
+        .then((row) => (row ? getCatalogueDocument(String(row.id)).catch(() => null) : null))
+        .catch(() => null);
+  const fiche = storedDocument ?? planDocument;
+  const catalogTitle = fiche?.title?.trim();
+  // Le titre du catalogue peut être le titre original (japonais) quand la
+  // fiche Miaw n'a pas de nom français : on lui préfère alors le nom français
+  // de la fiche, à défaut le titre TMDB. « 86 » reste « 86 ».
+  const frenchTitle = fiche?.titles?.fr?.trim();
+  const displayTitle = catalogTitle
+    ? (isOriginalScript(catalogTitle) && frenchTitle ? frenchTitle : catalogTitle)
+    : "";
+  const override = fiche?.adminOverride ?? null;
+  const summary = applyFicheOverride(displayTitle
+    ? { ...tmdbSummary, titre: displayTitle }
     : tmdbSummary, override);
   // Identifiant public : toujours `<type>-<tmdbId>` (catalogue TMDB direct).
   summary.id = catalogId(parsed.mediaType, parsed.tmdbId);
@@ -960,9 +980,16 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
   if (!summary.logo) {
     summary.logo = await tmdbLogo(parsed.mediaType, parsed.tmdbId).catch(() => null);
   }
+  // Le logo TMDB écrit le titre TMDB (« Moriarty the Patriot »), pas celui du
+  // catalogue (« Yuukoku no Moriarty ») : quand les deux diffèrent, on garde le
+  // titre du catalogue, seul affiché partout ailleurs (cartes, catalogue,
+  // lecteur). Le logo n'est montré que s'il écrit bien le même titre.
+  if (summary.logo && !logoMatchesTitle(summary.logo, displayTitle, summary.titre)) {
+    summary.logo = null;
+  }
   // Genres : ceux de la fiche catalogue (renseignés depuis Miaw) passent en
   // premier ; TMDB complète seulement si la fiche n'en a aucun.
-  const catalogGenres = (storedDocument?.genres ?? [])
+  const catalogGenres = (fiche?.genres ?? [])
     .filter((genre): genre is string => typeof genre === "string" && genre.trim().length > 0);
   if (catalogGenres.length > 0) summary.genres = [...new Set<string>(catalogGenres)];
 
@@ -980,6 +1007,35 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
     // La correspondance TMDB ↔ sagas des sources vit dans `sources.ts`.
     ...numbering,
   };
+}
+
+/** Un titre écrit en japonais (kana, kanji) : illisible pour le public français. */
+function isOriginalScript(value: string): boolean {
+  return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(value);
+}
+
+/**
+ * Le logo TMDB écrit-il le titre qu'on affiche ?
+ *
+ * TMDB nomme souvent les animés en anglais là où le catalogue garde le titre
+ * original : afficher le logo ferait réapparaître l'autre titre. On ne garde
+ * donc le logo que si son nom de fichier porte le titre du catalogue (ou un
+ * titre proche), sinon on retombe sur le texte.
+ */
+function logoMatchesTitle(logoUrl: string, catalogTitle: string, fallbackTitle: string): boolean {
+  const file = decodeURIComponent(logoUrl.split("/").pop() ?? "");
+  const slug = normalize(file.replace(/\.[a-z0-9]+$/i, ""));
+  if (!slug) return true;
+  const candidates = [catalogTitle, fallbackTitle].filter(Boolean).map((value) => normalize(value));
+  if (candidates.length === 0) return true;
+  const compact = slug.replace(/ /g, "");
+  return candidates.some((value) => {
+    const target = value.replace(/ /g, "");
+    if (!target) return true;
+    // Le nom de fichier peut ajouter la langue ou le millésime : on teste la
+    // présence du titre dans le nom, dans un sens ou dans l'autre.
+    return compact.includes(target) || target.includes(compact);
+  });
 }
 
 /** Un film vu comme une saison unique d'un seul épisode (lecteur commun). */
