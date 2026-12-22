@@ -2,10 +2,13 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { AccountView } from "@/components/account/account-view";
 import { getSessionUser } from "@/lib/auth";
+import { cachedHomeLayout } from "@/lib/home-layout";
+import { emptyLayout } from "@/lib/home-editor";
+import { homeSectionOptions } from "@/lib/home-sections";
 
 export const metadata: Metadata = {
-  title: "Mon compte",
-  description: "Gérez votre profil, vos préférences et la sécurité de votre compte AnimeVision.",
+  title: "Mon compte · CornFlix",
+  description: "Gérez votre profil, vos préférences et la sécurité de votre compte CornFlix.",
 };
 
 const TABS = ["profil", "preferences", "securite"] as const;
@@ -21,21 +24,11 @@ export default async function AccountPage({
 
   const params = await searchParams;
   const tab: Tab = TABS.includes(params.tab as Tab) ? (params.tab as Tab) : "profil";
+  const layout = await cachedHomeLayout().catch(() => emptyLayout);
 
   return (
-    <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-28 sm:px-6 lg:px-8">
-      <div className="max-w-2xl">
-        <p className="eyebrow">Compte</p>
-        <h1 className="page-title mt-3 text-[2rem] text-ink sm:text-[2.75rem]">Paramètres du compte</h1>
-        <p className="mt-3 text-sm leading-relaxed text-muted sm:text-base">
-          Votre identité, vos préférences de lecture et la sécurité de votre session — au même
-          endroit.
-        </p>
-      </div>
-
-      <div className="mt-10">
-        <AccountView initialTab={tab} />
-      </div>
+    <div className="mx-auto max-w-[1320px] px-4 pb-20 pt-24 sm:px-6 lg:px-10 lg:pt-28">
+      <AccountView initialTab={tab} homeSectionOptions={homeSectionOptions(layout)} />
     </div>
   );
 }

@@ -10,12 +10,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
 
   return (
     <div className="relative mx-auto max-w-[1440px] px-4 pb-20 pt-28 sm:px-6 lg:px-10">
-      <header className="relative mb-7 overflow-hidden rounded-[28px] border border-brand/20 bg-gradient-to-br from-[#191024] via-[#100d16] to-[#0b0a0e] p-6 shadow-[0_28px_80px_-55px_rgba(104,46,180,0.8)] sm:p-8">
+      <header className="relative mb-7 overflow-hidden rounded-[28px] border border-brand/20 bg-gradient-to-br from-panel-2 via-panel to-bg p-6 sm:p-8">
         <div className="absolute -right-12 -top-28 h-72 w-72 rounded-full border border-white/[0.04]" />
         <div className="absolute -right-2 -top-20 h-56 w-56 rounded-full border border-white/[0.05]" />
         <div className="relative flex flex-wrap items-end justify-between gap-5">
           <div>
-            <p className="inline-flex items-center gap-1.5 rounded-full border border-brand-2/25 bg-brand/20 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-brand-2">
+            <p className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/25 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/65">
               <ShieldIcon className="h-3 w-3" />
               Espace sécurisé · Administration
             </p>

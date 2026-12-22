@@ -146,7 +146,7 @@ export function AccountManager() {
                 <div className="min-w-0"><p className="truncate text-sm font-bold text-white">{account.name}</p><p className="truncate text-xs text-muted">{account.email}</p></div>
               </div>
               <div>
-                <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide", account.role === "admin" ? "border-brand-2/25 bg-brand/15 text-brand-2" : account.blocked ? "border-red-400/25 bg-red-500/10 text-red-200" : "border-emerald-400/20 bg-emerald-500/[0.07] text-emerald-200")}>
+                <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide", account.role === "admin" ? "border-white/10 bg-white/[0.05] text-white/70" : account.blocked ? "border-red-300/15 bg-red-950/40 text-red-200/80" : "border-emerald-300/15 bg-emerald-950/35 text-emerald-100/75")}>
                   <span className={cn("h-1.5 w-1.5 rounded-full", account.role === "admin" ? "bg-brand-2" : account.blocked ? "bg-red-300" : "bg-emerald-300")} />
                   {account.role === "admin" ? "Administrateur" : account.blocked ? "Bloqué" : "Actif"}
                 </span>
@@ -187,7 +187,7 @@ export function AccountManager() {
 
 function Stat({ label, value, detail, highlight = false }: { label: string; value: number; detail: string; highlight?: boolean }) {
   return (
-    <div className="rounded-2xl border border-line bg-gradient-to-br from-panel to-[#0d0c11] p-4 sm:p-5">
+    <div className="rounded-2xl border border-line bg-gradient-to-br from-panel to-bg-soft p-4 sm:p-5">
       <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-muted">{label}</p>
       <p className={cn("mt-2 text-3xl font-black tracking-tight", highlight ? "text-red-200" : "text-white")}>{value}</p>
       <p className="mt-1 text-[11px] text-muted/75">{detail}</p>

@@ -1,3 +1,5 @@
+import { subtitleLookup } from "../subtitles/verify";
+import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-language";
 /**
  * Adaptateur des providers : interroge toutes les sources compatibles en
  * parallèle (une par média : animes, films, séries), chacune avec son propre
@@ -10,17 +12,26 @@
  */
 
 import { getCatalogueDocument } from "@/lib/catalogue-db";
-import { catalogId, getTitlesForProviders, isTmdbNotFound, parseCatalogId, type MediaType } from "@/lib/animes";
+import { watchTitles } from "../watch-data";
+import { catalogId, isTmdbNotFound, parseCatalogId, type MediaType } from "@/lib/animes";
 import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/availability";
+import { encodeProxyHeadersValue } from "@/lib/proxy-headers";
 import { extractAnimeSamaStreams } from "./anime-sama";
+import { extractAnicloudStreams } from "./anicloud";
+import { getProviderConfig, getProviderConfigs, type ProviderConfig } from "./config";
+import { extractLumioStreams, lumioSourceDefaults, LUMIOO_BACKUP_HOST, LUMIOO_HOST, NEBULE_HOST } from "./lumioo";
+import { extractCineregalStreams } from "./cineregal";
 import { extractCinestreamStreams } from "./cinestream";
 import { extractCoflixStreams } from "./coflix";
+import { extractFranimeStreams } from "./franime";
 import { extractMiawStreams } from "./miaw";
+import { bestDeclaredQuality, orderStreams } from "./stream-order";
 import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
+import { extractWebflixStreams } from "./webflix";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
-import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderResult, type ProviderStream } from "./types";
+import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 export const PROVIDER_TIMEOUT_MS = 22_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
@@ -37,6 +48,13 @@ export type ProviderDefinition = {
   category: "anime" | "film" | "serie" | "general";
   /** Budget propre au provider (défaut : PROVIDER_TIMEOUT_MS). */
   timeoutMs?: number;
+  /**
+   * Domaines du site, dans l'ordre : le premier sert par défaut, les suivants
+   * sont des secours connus. Surchargeables depuis `/admin/providers`.
+   */
+  altHosts?: string[];
+  /** Lecteurs du site, listés dans l'administration (URL surchargeable). */
+  sources?: Array<{ id: string; label: string; media: string; url: string; enabled: boolean }>;
   extract: (context: ProviderContext) => Promise<ProviderStream[]>;
 };
 
@@ -51,21 +69,57 @@ export type ProviderDefinition = {
  * - **Anime-Sama, Purstream, Coflix, Franime** : retirées quand Miaw est
  *   devenue la seule source du site (son catalogue décide des fiches).
  *
- * Pour rallumer une source, retirer son identifiant d'ici : le filtre en fin
- * de `PROVIDERS` s'en occupe.
+ * C'est un choix de CODE : ces sources restent visibles dans
+ * `/admin/providers`, mais éteintes, et l'administration ne peut pas les
+ * rallumer (la décision vient d'un comportement constaté, pas d'un réglage).
+ * Pour en rallumer une, retirer son identifiant d'ici.
  */
 export const DISABLED_PROVIDERS = new Set<string>([
-  "vidzy",
-  "cinestream",
-  // Le catalogue du site est celui de Miaw : les autres sources serviraient
-  // des fiches qu'il ne connaît pas, ou un autre flux que celui choisi.
-  "anime-sama",
-  "purstream",
-  "coflix",
-  "franime",
+  // Aucune source n'est coupée dans le code : toutes sont réglables depuis
+  // `/admin/providers` (activer / couper, domaine, lecteurs).
+  //
+  // Historique — pourquoi certaines ont été coupées un temps :
+  // - **Vidzy** : son plan gratuit coupe chaque épisode au 9ᵉ segment (~90 s).
+  // - **Cinestream** : ses serveurs ne servaient pas de VF. Retesté le 27/11 :
+  //   les flux sont désormais résolus, mais le jeton `/api/s/…` répond
+  //   « Invalid stream token » quand on le relit hors session — donc jouable
+  //   uniquement tant que le site renouvelle le jeton. Laissée active, avec ce
+  //   défaut connu.
+  // - **Anime-Sama** : 6 flux Naruto S1E1 résolus (VF + VOSTFR, 1080p).
+  // - **Purstream** : 1 flux HLS direct (`free.finepulfe.xyz`).
+  // - **Coflix** : embeds dood.to / livavid.sbs, aucun résolveur → 0 flux
+  //   jouable. Laissée active mais elle ne rapporte rien tant qu'aucun
+  //   résolveur n'est écrit pour ces deux hébergeurs.
+  // - **Franime** : plus de fichier de provider, elle n'existe plus.
+  //
+  // Remettre un identifiant ici la coupe de nouveau, et l'administration ne
+  // pourra plus la rallumer.
 ]);
 
-export const PROVIDERS: ProviderDefinition[] = ([
+/**
+ * Lumio / Lumixx avec leur configuration d'administration : domaine du site,
+ * gabarits d'URL des lecteurs, et sources activées.
+ *
+ * Lecture à chaque appel (cache de 30 s dans `config.ts`) : un domaine mort se
+ * corrige depuis `/admin/providers` sans redéployer.
+ */
+async function withLumioConfig(providerId: "lumioo" | "lumixx", context: ProviderContext): Promise<ProviderStream[]> {
+  const config = await getProviderConfig(providerId);
+  const defaults = lumioSourceDefaults(providerId);
+  // `enabledSources` fait foi dès qu'il existe (même vide : « tout éteint »).
+  const enabled = new Set(
+    config?.enabledSources
+      ?? defaults.filter((source) => source.enabled).map((source) => source.id),
+  );
+  return extractLumioStreams(
+    providerId,
+    context,
+    { site: config?.site, templates: config?.templates, nebule: config?.nebule },
+    enabled,
+  );
+}
+
+const RAW_PROVIDERS: ProviderDefinition[] = ([
   {
     // Secours. Le CDN de Vidzy ne sert que ~90 s par épisode aux comptes
     // gratuits (`play_limit_box`, plan « P1 ») : passé le 9ᵉ segment, chaque
@@ -74,6 +128,7 @@ export const PROVIDERS: ProviderDefinition[] = ([
     // (vérifié : lecture continue à 10 min).
     id: "anime-sama",
     label: "Anime-Sama",
+    altHosts: ["https://anime-sama.fr", "https://animes-sama.fr", "https://anime-sama.to"],
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "anime",
@@ -89,6 +144,7 @@ export const PROVIDERS: ProviderDefinition[] = ([
     // (les iframes tierces sont ignorées). Voir `miaw.ts`.
     id: "miaw",
     label: "Miaw",
+    altHosts: ["https://miaw.tv"],
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
@@ -96,8 +152,94 @@ export const PROVIDERS: ProviderDefinition[] = ([
     extract: extractMiawStreams,
   },
   {
+    // Animes VF et VOSTFR. API JSON publique du site (son front est une SPA) :
+    // fiche par slug, épisodes par section (sagas), lecteurs par épisode.
+    // Seule source qui numérote en ABSOLU par saga, d'où le calcul d'offset
+    // dans `anicloud.ts`.
+    id: "anicloud",
+    label: "AniCloud",
+    altHosts: ["https://anicloud.top"],
+    mediaTypes: ["tv"],
+    languages: ["vf", "vostfr"],
+    category: "anime",
+    // Recherche + fiche + épisodes + lecteurs : ~4 requêtes sérialisées.
+    timeoutMs: 18_000,
+    extract: extractAnicloudStreams,
+  },
+  {
+    // Films et séries VF / VOSTFR. API JSON publique : fiche série avec tous
+    // ses épisodes et leurs lecteurs d'un coup, ou fiche film avec ses
+    // `player1…6`. Voir `webflix.ts`.
+    id: "webflix",
+    label: "Webflix",
+    altHosts: ["https://webflix.life"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 16_000,
+    extract: extractWebflixStreams,
+  },
+  {
+    // Films et séries VF / VOSTFR, sans catalogue propre : CineRegal ne connaît
+    // que des `tmdbId` et sert ses lecteurs par un script tiers. Seul son
+    // lecteur vidzy est repris (les autres sont injoignables ou derrière un
+    // Turnstile). Voir `cineregal.ts`.
+    id: "cineregal",
+    label: "CineRegal",
+    altHosts: ["https://cineregal.onl"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    // Deux pages vidzy vérifiées en parallèle : ~1 s.
+    timeoutMs: 12_000,
+    extract: extractCineregalStreams,
+  },
+  {
+    // Films, séries et animés. Lumio n'a pas d'API de catalogue : c'est un
+    // front TMDB qui assemble des lecteurs tiers (`js/modal.js`). On reprend
+    // les deux qui donnent un flux lisible — AniCloud et la bibliothèque HLS
+    // de Nébule — les autres restant configurables. Voir `lumioo.ts`.
+    id: "lumioo",
+    label: "Lumio",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 20_000,
+    altHosts: [LUMIOO_HOST, LUMIOO_BACKUP_HOST, NEBULE_HOST],
+    sources: lumioSourceDefaults("lumioo"),
+    extract: (context) => withLumioConfig("lumioo", context),
+  },
+  {
+    // Même site que Lumio, sous son domaine de secours (`NEXT_DOMAIN` dans
+    // leur `config.js`). Même code, domaine par défaut différent.
+    id: "lumixx",
+    label: "Lumixx",
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 20_000,
+    altHosts: [LUMIOO_BACKUP_HOST, LUMIOO_HOST, NEBULE_HOST],
+    sources: lumioSourceDefaults("lumixx"),
+    extract: (context) => withLumioConfig("lumixx", context),
+  },
+  {
+    // Animés VF / VOSTFR. Chaîne Kitsu → saisons → lecteur encodé (base64 →
+    // hex → XOR), voir `franime.ts`. Cloudflare peut répondre un challenge sur
+    // les endpoints lecteurs : le provider rend alors 0 flux sans casser les
+    // autres.
+    id: "franime",
+    label: "Franime",
+    altHosts: ["https://franime.fr", "https://api.franime.fr"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "anime",
+    timeoutMs: 22_000,
+    extract: extractFranimeStreams,
+  },
+  {
     id: "purstream",
     label: "Purstream",
+    altHosts: ["https://purstream.vc", "https://api.purstream.vc"],
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
@@ -110,6 +252,7 @@ export const PROVIDERS: ProviderDefinition[] = ([
     // Recherche : `/filter?keyword=` (les autres paramètres renvoient tout).
     id: "coflix",
     label: "Coflix",
+    altHosts: ["https://coflix.gold"],
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
@@ -122,13 +265,20 @@ export const PROVIDERS: ProviderDefinition[] = ([
     // Ses playlists vont au-delà de la limite de Vidzy (segment 201 vérifié).
     id: "cinestream",
     label: "Cinestream",
+    altHosts: ["https://cinestream.studio"],
     mediaTypes: ["tv", "movie"],
     languages: ["vf"],
     category: "general",
     timeoutMs: 24_000,
     extract: extractCinestreamStreams,
   },
-] satisfies ProviderDefinition[] as ProviderDefinition[]).filter((provider) => !DISABLED_PROVIDERS.has(provider.id));
+] satisfies ProviderDefinition[] as ProviderDefinition[]);
+
+/** Toutes les sources connues, y compris celles que `DISABLED_PROVIDERS` coupe. */
+export const ALL_PROVIDERS: ProviderDefinition[] = RAW_PROVIDERS;
+
+/** Sources réellement interrogées. */
+export const PROVIDERS: ProviderDefinition[] = RAW_PROVIDERS.filter((provider) => !DISABLED_PROVIDERS.has(provider.id));
 
 export type StreamQuery = {
   /** `tv-123` / `movie-123` (ou un ancien identifiant). */
@@ -160,6 +310,8 @@ export type StreamQuery = {
   providers?: string[];
   /** Langue voulue par le lecteur (`vf` / `vostfr`), pour l'ordre des flux. */
   preferLanguage?: "vf" | "vostfr" | null;
+  /** Ordre de sources choisi par l'utilisateur (préférences du compte). */
+  sourceOrder?: string[] | null;
   /** Restreint à certaines langues (`vf`, `vostfr`). */
   languages?: ProviderLanguage[];
   /** Ne pas relire le cache de disponibilité (nouvelle tentative explicite). */
@@ -179,6 +331,14 @@ export type ReadyStream = {
   source: string;
   /** Provider d'origine (`vidzy`, `franime`…), affiché dans la liste des sources. */
   provider: string;
+  /** Site qui a fourni le lecteur (Franime, Miaw, Anime-Sama…). */
+  providerName: string;
+  /** Domaine du site qui a fourni le lecteur. */
+  providerSite: string;
+  /** Nom du lecteur annoncé par le provider, quand il en donne un. */
+  readerName: string;
+  /** Hôte du média résolu, utile pour diagnostiquer un lecteur erroné. */
+  readerHost: string;
   language: ProviderLanguage;
   languageLabel: string;
   quality: string | null;
@@ -218,79 +378,160 @@ export type StreamsResponse = {
  * Nom public d'une source : le nom de son hébergeur, jamais celui du site qui
  * l'a trouvée. Deux lecteurs d'un même hébergeur sont numérotés par le lecteur.
  */
-function neutralSource(host: string): string {
-  // `free` est un sous-domaine (free.finepulfe.xyz) : le vrai nom est le suivant.
-  const parts = host.replace(/^www\./, "").split(".").filter(Boolean);
+/**
+ * Libellé neutre d'un hébergeur.
+ *
+ * Le nom de l'hébergeur n'est pas un nom de site : il ne dit pas d'où vient le
+ * flux. Deux cas à part, parce qu'ils NOMMENT le site source :
+ *  - un `host` qui est un simple mot (`cinestream`, `vidzy`, `free`) est le nom
+ *    du site, pas un hébergeur ;
+ *  - un `host` qui n'est qu'un préfixe de CDN (`cdn`, `api`, `watch`) ne dit
+ *    rien non plus.
+ * Dans les deux cas on retombe sur un nom générique numéroté par le lecteur.
+ */
+const GENERIC_HOSTS = /^(?:cdn|api|watch|free|stream|streaming|video|player|srv|edge|static|media)$/i;
+
+/**
+ * Vrai quand un libellé « hébergeur » n'est en fait que le nom du site source
+ * (ou un nom neutre sans contenu) : `moviez` pour Miaw, `vidzy` pour CineRegal,
+ * `Source`. Ces valeurs sont remplacées par le code du provider.
+ */
+function isSiteName(label: string, provider: string): boolean {
+  const value = label.trim().toLowerCase();
+  if (!value || value === "source") return true;
+  const providerName = provider.trim().toLowerCase();
+  if (!providerName) return false;
+  // Le nom du site apparaît dans le libellé, ou le libellé dans le nom du site.
+  return value.includes(providerName) || providerName.includes(value);
+}
+
+function neutralSource(host: string, url?: string | null): string {
+  const value = host.trim();
+  // Mot seul sans point = nom de site (`cinestream`, `moviez`, `vidzy`), pas un
+  // hébergeur. Le flux a souvent une vraie adresse : on prend celle du CDN qui
+  // le sert, jamais le nom du site.
+  if (!value.includes(".")) {
+    // `hostOf` renvoie le PREMIER label (`api`, `strm11`) : on repart du vrai
+    // hôte complet pour que le repli `api` → `moviez` fonctionne comme ailleurs.
+    const full = (() => {
+      try {
+        return new URL(url ?? "").host.replace(/^www\./, "");
+      } catch {
+        return "";
+      }
+    })();
+    return full ? neutralSource(full) : "Source";
+  }
+  const parts = value.replace(/^www\./, "").split(".").filter(Boolean);
   const label = parts.length > 1 && parts[0]!.length <= 4 ? parts[1]! : parts[0];
-  const clean = (label ?? "source").replace(/[^a-z0-9-]/gi, "");
+  if (!label || GENERIC_HOSTS.test(label)) return "Source";
+  const clean = label.replace(/[^a-z0-9-]/gi, "");
   return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : "Source";
 }
 
-export function proxyUrlFor(
-  stream: ReadyStream | { url: string; headers?: Record<string, string> },
-  options: { raw?: boolean } = {},
-): string {
-  const params = new URLSearchParams();
-  // L'URL cible est encodée COMPOSANT PAR COMPOSANT : `URLSearchParams`
-  // laisserait ses `&` bruts, tout ce qui suit (`user-agent`) deviendrait un
-  // paramètre de l'URL du CDN et le proxy répondrait 404.
-  params.set("url", encodeURIComponent(stream.url));
-  const headers = "headers" in stream ? stream.headers : undefined;
-  if (headers) {
-    for (const [key, value] of Object.entries(headers)) {
-      if (key.toLowerCase() === "referer") params.set("referer", value);
-      else if (key.toLowerCase() === "origin") params.set("origin", value);
-      else if (key.toLowerCase() === "user-agent") params.set("user-agent", value);
-    }
-  }
-  // `params.toString()` ré-encoderait `%` en `%25` : l'URL cible doit arriver
-  // telle quelle au proxy.
-  return `/api/proxy?${params.toString().replace(/%25/g, "%")}`;
+/**
+ * Noms de code des sources, stables et sans marque.
+ *
+ * L'ordre des sources (préférences du compte) et l'API `/api/streams` ont
+ * besoin d'un identifiant par source ; on n'y met plus le nom du site. Le code
+ * est fixe pour une même source : l'ordre enregistré par un utilisateur reste
+ * valable après la mise à jour.
+ */
+const PROVIDER_CODES: Record<string, string> = {
+  "anime-sama": "kestrel",
+  miaw: "lumen",
+  anicloud: "onyx",
+  webflix: "vector",
+  cineregal: "quartz",
+  cinestream: "cobalt",
+  coflix: "ember",
+  franime: "marlin",
+  purstream: "pixel",
+  lumioo: "zephyr",
+  lumixx: "zephyr2",
+};
+
+/** Nom de code d'une source (`miaw` → `lumen`). */
+export function providerCode(provider: string): string {
+  const key = provider.trim().toLowerCase();
+  return PROVIDER_CODES[key] ?? neutralSource(key).toLowerCase();
 }
+
+/** Source d'un code (`lumen` → `miaw`), pour relire une préférence. */
+export function providerFromCode(code: string): string | null {
+  const key = code.trim().toLowerCase();
+  for (const [provider, value] of Object.entries(PROVIDER_CODES)) {
+    if (value === key) return provider;
+  }
+  return null;
+}
+
+// `proxyUrlFor` vit dans `proxy-url.ts` : le lecteur (navigateur) l'importe
+// aussi, et ce module-ci tire MongoDB. Ré-exporté pour les appelants serveur.
+import { proxyUrlFor } from "./proxy-url";
+
+export { proxyUrlFor };
 
 type ResolvedPair = { stream: ProviderStream; resolved: ResolvedStream };
 
 async function runProvider(
   provider: ProviderDefinition,
   context: Omit<ProviderContext, "signal">,
-): Promise<ProviderResult & { resolved: ResolvedPair[] }> {
-  const startedAt = Date.now();
+  onResolved: (pair: ResolvedPair) => Promise<void>,
+): Promise<void> {
   const controller = new AbortController();
   const budget = provider.timeoutMs ?? PROVIDER_TIMEOUT_MS;
   const timeout = setTimeout(() => {
     controller.abort();
     console.warn(`[providers:${provider.id}] budget de ${budget} ms dépassé`);
   }, budget);
+  const pending = new Map<string, Promise<void>>();
+  const onStream = (stream: ProviderStream) => {
+    const key = stream.language + "|" + stream.url;
+    if (pending.has(key) || controller.signal.aborted) return;
+    pending.set(key, resolveProviderStream(stream, controller.signal).then(ready => {
+      if (ready) return onResolved({ stream, resolved: ready });
+    }).catch(() => undefined));
+  };
   try {
-    const streams = await provider.extract({ ...context, signal: controller.signal });
-    if (process.env.PROVIDER_DEBUG === "1") {
-      console.log(`[providers:${provider.id}] extrait ${streams.length} flux`, streams.map((item) => item.url.slice(0, 70)).join(" | "));
-    }
-    // Résolution des embeds dans le même budget.
-    const resolved = (await Promise.all(streams.map(async (stream) => {
-      const ready = await resolveProviderStream(stream, controller.signal);
-      return ready ? { stream, resolved: ready } : null;
-    }))).filter((entry): entry is ResolvedPair => entry !== null);
-    return { provider: provider.id, streams, resolved, durationMs: Date.now() - startedAt };
+    const streams = await provider.extract({ ...context, signal: controller.signal, onStream });
+    streams.forEach(onStream);
+    await Promise.allSettled(pending.values());
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/abort/i.test(message)) console.warn(`[providers:${provider.id}]`, message);
-    return { provider: provider.id, streams: [], resolved: [], durationMs: Date.now() - startedAt, error: message };
+    if (!controller.signal.aborted) console.warn(`[providers:${provider.id}]`, error instanceof Error ? error.message : "indisponible");
   } finally {
     clearTimeout(timeout);
   }
 }
 
+/**
+ * Pistes de sous-titres proxifiées : leur URL nommait le CDN
+ * (`https://<site>/srtproxy/…`). Le lecteur les charge via `/api/proxy`, qui
+ * réécrit et relaie. Les autres champs (langue, libellé) sont conservés.
+ */
+function proxyTracks(
+  tracks: import("./types").ProviderTracks | undefined,
+): import("./types").ProviderTracks | undefined {
+  if (!tracks?.subtitles?.length) return tracks;
+  return {
+    ...tracks,
+    subtitles: tracks.subtitles.map((track) => ({
+      ...track,
+      url: /^https?:/i.test(track.url) ? proxyUrlFor({ url: track.url }) : track.url,
+    })),
+  };
+}
+
 function hostOf(url: string): string {
   try {
-    return new URL(url).host.replace(/^www\./, "").split(".")[0] ?? "";
+    return new URL(url).hostname.replace(/^www\./, "");
   } catch {
     return "";
   }
 }
 
 /** Interroge tous les providers compatibles en parallèle pour un épisode ou un film. */
-export async function getStreams(query: StreamQuery): Promise<StreamsResponse | null> {
+export async function getStreams(query: StreamQuery, onReady?: (streams: ReadyStream[]) => void): Promise<StreamsResponse | null> {
   const parsed = parseCatalogId(query.id);
   if (!parsed) { console.log("[prov] parse null"); return null; }
   // `isTmdbNotFound` ne s'applique qu'aux fiches lues par TMDB : une fiche
@@ -331,7 +572,10 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
   }
 
   // Fiche locale : `id` est `tv-0`, il faut demander les titres par le document.
-  const titles = await getTitlesForProviders(parsed.documentId ? parsed.documentId : id);
+  const [titles, configs] = await Promise.all([
+    watchTitles(parsed.documentId ? parsed.documentId : id),
+    getProviderConfigs(query.force),
+  ]);
   if (!titles) { console.log("[prov] titles null pour", parsed.documentId ?? id); return null; }
   // Le type vient de la FICHE, pas seulement de l'identifiant : une fiche sans
   // tmdbId (`franime-…`) est toujours lue « tv » par `parseCatalogId`, même
@@ -349,9 +593,15 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
   // Un filtre de langue est une PRÉFÉRENCE, pas une exclusion : les sources de
   // l'autre langue sont demandées aussi (elles servent de repli et alimentent
   // le sélecteur de sources), simplement classées après.
+  // La base (`/admin/providers`) peut couper une source que le code laisse
+  // active : c'est ce qui permet d'éteindre un domaine mort sans redéployer.
+
+  const switchedOn = (provider: ProviderDefinition) => configs.get(provider.id)?.enabled !== false;
+
   const providers = PROVIDERS.filter((provider) => (
     provider.mediaTypes.includes(mediaType)
     && !DISABLED_PROVIDERS.has(provider.id)
+    && switchedOn(provider)
     && (!allowed || allowed.has(provider.id))
   ));
 
@@ -380,58 +630,103 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
     imdbId: titles.imdbId,
   };
 
-  const settled = await Promise.race([
-    Promise.allSettled(providers.map((provider) => runProvider(provider, context))),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), TOTAL_BUDGET_MS)),
-  ]);
-
-  const results = (settled ?? []).flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
-  if (process.env.PROVIDER_DEBUG === "1") {
-    console.log("[providers] demande", id, `S${season}E${episode}`, "| titres:", titles.titles.slice(0, 3).join(" / "),
-      "| budgets:", TOTAL_BUDGET_MS, "ms | réponses:", results.length + "/" + providers.length,
-      "|", results.map((r) => `${r.provider}:${r.resolved.length}${r.error ? "!" : ""}`).join(" "),
-      "| dépassé:", settled === null);
-  }
   const labelById = new Map(PROVIDERS.map((provider) => [provider.id, provider.label]));
   const categoryById = new Map(PROVIDERS.map((provider) => [provider.id, provider.category]));
 
-  const streams: ReadyStream[] = [];
-  const seen = new Set<string>();
-  for (const result of results) {
-    for (const { stream, resolved } of result.resolved) {
+  const results: ResolvedPair[] = [];
+  const collect = () => {
+    const streams: ReadyStream[] = [];
+    const seen = new Set<string>();
+    for (const { stream, resolved } of results) {
+      // Les providers qui exposent leur cible TMDB doivent confirmer la saison
+      // et l'épisode demandés. On écarte un fallback (souvent épisode 1 ou
+      // adaptation voisine) au lieu de proposer un flux connu comme différent.
+      if (mediaType === "tv") {
+        if (stream.tmdbSeason != null && stream.tmdbSeason !== season) continue;
+        if (stream.tmdbEpisode != null && stream.tmdbEpisode !== episode) continue;
+      }
+      const tracks = resolved.tracks ?? stream.tracks;
+      const codes = tracks?.audioLanguages ?? [];
+      if (stream.language === "vf" && contradictsFrenchAudio(codes)) continue;
+      // Ces lecteurs fabriquent les deux URL même si la version n'existe pas.
+      if (stream.language === "vf" && (stream.needsTrackProof || stream.provider === "cineregal" || stream.provider === "vidzy") && audioIndex(codes, "vf") < 0) continue;
       // Dédoublonnage : même URL de média, ou même média + langue déjà couverts.
       // On ne déduplique PAS sur le premier label du CDN : deux lecteurs
       // distincts (uqload `_n` et ansembed `_n`) peuvent partager le même CDN
       // et n'être que deux variantes de qualité du même chemin.
-      const host = hostOf(stream.url);
+      const resolvedHost = hostOf(resolved.url);
       const key = `${resolved.url}|${stream.language}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const headers = { ...resolved.headers, ...(stream.resolveHeaders ?? {}) };
+      // L'URL réelle reste côté serveur : `url` porte l'URL du PROXY, seule
+      // forme exposée. Les clients lisent `proxyUrl` (même valeur) et
+      // `masterUrl` (également proxifié), plus jamais l'adresse du CDN ni le
+      // nom du site source.
+      const playUrl = proxyUrlFor({ url: resolved.url, headers });
       streams.push({
-        url: resolved.url,
+        url: playUrl,
         // Pas de `raw` : Vidzy sert AUSSI une playlist de variantes nommée
         // `index-v1-a1.m3u8` ; la laisser intacte ramenait le lecteur sur une
         // playlist de master (« Missing Target Duration »). Tout est réécrit.
-        proxyUrl: proxyUrlFor({ url: resolved.url, headers }),
-        embedUrl: stream.url,
+        proxyUrl: playUrl,
+        // L'embed du site source n'est plus exposé : il nommait la provenance
+        // (`https://<site>/embed-…`, `https://uqload.vc/…`) et aucun écran ne
+        // l'ouvre. Le champ reste pour ne pas casser les clients existants.
+        embedUrl: "",
         category: categoryById.get(stream.provider) ?? "general",
-        host: stream.host ?? host,
-        // Le libellé porte la provenance : plusieurs providers servent le même
-        // hébergeur (uqload chez Anime-Sama ET Miaw) et la liste des sources
-        // affichait alors deux entrées identiques.
-        source: `${PROVIDER_LABELS[stream.provider] ?? neutralSource(stream.host ?? host)} · ${neutralSource(stream.host ?? host)}`,
-        provider: stream.provider,
+        // Jamais le nom du site : soit un vrai nom d'hébergeur, soit le code du
+        // provider. Une valeur qui vaut déjà le nom du provider (`moviez`,
+        // `vidzy`) est un nom de site déguisé en hébergeur : on la remplace.
+        host: providerCode(stream.provider),
+        // Libellé NEUTRE : le seul nom d'hébergeur. Le nom du site d'où vient
+        // le flux (« Miaw · Uqload », « Anime-Sama · Ansembed ») n'a plus sa
+        // place dans la réponse : il est remplacé par le nom de code stable du
+        // provider (voir `provider`), qui sert à l'ordre des sources et aux
+        // préférences sans rien révéler.
+        // Le libellé d'une source est SON NUMÉRO dans le lecteur (« Source 3 »),
+        // calculé côté client : la réponse n'a donc aucun nom à porter. Seul
+        // `provider` (nom de code) sert à ordonner et à mémoriser un choix.
+        source: providerCode(stream.provider),
+        // Nom de code au lieu du nom du site : même stabilité d'une session à
+        // l'autre, sans écrire « miaw »/« anime-sama » dans l'URL ou la réponse.
+        provider: providerCode(stream.provider),
+        providerName: labelById.get(stream.provider) ?? stream.provider,
+        providerSite: (() => {
+          const site = PROVIDERS.find((entry) => entry.id === stream.provider)?.altHosts[0];
+          try {
+            return site ? new URL(site).hostname.replace(/^www\./, "") : "";
+          } catch {
+            return "";
+          }
+        })(),
+        readerName: (() => {
+          const parts = stream.source.split("·").map((part) => part.trim()).filter(Boolean);
+          const reader = parts.length > 1 ? parts[parts.length - 1] : stream.source.trim();
+          const providerLabel = labelById.get(stream.provider) ?? stream.provider;
+          return reader && reader.toLowerCase() !== providerLabel.toLowerCase()
+            ? reader
+            : stream.host || resolvedHost || "Flux direct";
+        })(),
+        readerHost: resolvedHost,
         language: stream.language,
         languageLabel: stream.language === "vf" ? "VF" : "VOSTFR",
-        quality: resolved.quality,
+        // La qualité affichée est la MEILLEURE que le flux annonce : le
+        // résolveur ne remplit `quality` qu'à partir du master, et un flux
+        // HLS à plusieurs variantes n'en donnait aucune (`null`).
+        quality: resolved.quality ?? bestDeclaredQuality(resolved.qualities?.length ? resolved.qualities : stream.qualities),
         // Les qualités lues par le résolveur, sinon celles annoncées par le
         // provider lui-même (uqload via Miaw les donne à la résolution).
         qualities: resolved.qualities?.length ? resolved.qualities : stream.qualities ?? [],
         // Pistes du provider (Vidzy : VF et VOSTFR partagent le même fichier,
         // seules les pistes audio/sous-titres changent) → réglages du lecteur.
-        tracks: resolved.tracks ?? stream.tracks,
-        masterUrl: resolved.masterUrl ?? null,
+        // Les pistes (sous-titres) portaient l'adresse du CDN, donc le nom du
+        // site : elles passent par le proxy comme le flux.
+        tracks: proxyTracks(resolved.tracks ?? stream.tracks),
+        // Master proxifié lui aussi : il portait l'adresse du CDN en clair.
+        masterUrl: resolved.masterUrl
+          ? proxyUrlFor({ url: resolved.masterUrl, headers }, { master: true })
+          : null,
         playback: (resolved.tracks ?? stream.tracks)?.playback ?? null,
         type: resolved.type,
         title: stream.title ?? "",
@@ -441,37 +736,83 @@ export async function getStreams(query: StreamQuery): Promise<StreamsResponse | 
         tmdbEpisode: stream.tmdbEpisode ?? null,
       });
     }
-  }
 
-  // Le libellé suit ce que le fichier joue vraiment (piste japonaise + sous-
-  // titres = VOSTFR), sinon le lecteur demandait « VF » et jouait du VOSTFR.
-  // Un fichier qui contient les DEUX pistes (`audio`) garde son libellé :
-  // c'est le lecteur qui choisit la piste. L'écraser en « VOSTFR » faisait
-  // croire à un épisode japonais alors que la VF était demandée.
-  for (const stream of streams) {
-    if (!stream.playback) continue;
-    if ((stream.tracks?.audioLanguages?.length ?? 0) > 1) continue;
-    stream.language = stream.playback;
-    stream.languageLabel = stream.playback === "vf" ? "VF" : "VOSTFR";
-  }
-  // VF d'abord quand c'est la VF qui est demandée (préférence du compte ou
-  // `?lang=vf`), sinon VOSTFR d'abord ; à qualité égale, ordre des providers.
-  // Un fichier à deux pistes est annoncé « VF » et doit passer devant.
-  // Langue voulue : celle que le lecteur envoie, sinon la préférence du
-  // compte. Un fichier à deux pistes est annoncé « VF » : sans cet ordre, il
-  // passait après un éventuel flux VOSTFR et l'épisode restait en japonais.
-  const preferVf = query.preferLanguage === "vf";
-  streams.sort((a, b) => {
-    if (a.language !== b.language) {
-      if (preferVf) return a.language === "vf" ? -1 : 1;
-      return a.language === "vostfr" ? -1 : 1;
+    // Une piste unique identifiée prime sur le libellé du fournisseur.
+    // Une URL signalée dans les deux versions sans piste identifiable ne prouve pas une VF.
+    const originals = new Set(streams.filter(item => item.language === "vostfr").map(item => item.url));
+    const unique = new Set<string>();
+    const verified = streams.filter(stream => {
+      const codes = stream.tracks?.audioLanguages ?? [];
+      const version = singleVersion(codes) ?? (codes.length < 2 ? stream.playback : null);
+      // Une VO trouvée sous une étiquette VF ne prouve pas la présence de sous-titres.
+      if (stream.language === "vf" && version === "vostfr") return false;
+      if (version) {
+        stream.language = version;
+        stream.languageLabel = version === "vf" ? "VF" : "VOSTFR";
+      }
+      if (stream.language === "vf" && originals.has(stream.url) && audioIndex(codes, "vf") < 0 && version !== "vf") return false;
+      const key = stream.url + "|" + stream.language;
+      if (unique.has(key) || (wantedLanguages && !wantedLanguages.has(stream.language))) return false;
+      unique.add(key);
+      return true;
+    });
+    const ordered = orderStreams(verified, {
+      preferLanguage: query.preferLanguage ?? null,
+      sourceOrder: query.sourceOrder ?? null,
+    });
+    return ordered;
+  };
+
+  let missingSubtitles = false;
+  const french = subtitleLookup({ tmdbId: parsed.tmdbId, mediaType, season, episode, title: context.exactTitle });
+  let done = false;
+  let sent = false;
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const publish = () => {
+    if (!onReady || done || sent) return;
+    const items = collect();
+    if (!items.some(item => item.language === query.preferLanguage)) return;
+    sent = true;
+    onReady(items);
+  };
+  const append = (pair: ResolvedPair) => {
+    if (done) return;
+    results.push(pair);
+    if (!onReady || sent || pair.stream.language !== query.preferLanguage) return;
+    // Laisser arriver les variantes HD sans attendre les hébergeurs silencieux.
+    if (!previewTimer) previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, 650);
+  };
+  const work = providers.map(provider => runProvider(provider, {
+    ...context, providerSite: configs.get(provider.id)?.site,
+  }, async pair => {
+    const { stream, resolved } = pair;
+    const tracks = resolved.tracks ?? stream.tracks;
+    if (stream.language === "vf" || singleVersion(tracks?.audioLanguages ?? []) === "vf") {
+      append(pair);
+      return;
     }
-    const qualityRank = (stream: ReadyStream) => Number.parseInt(stream.quality ?? "0", 10) || 0;
-    return qualityRank(b) - qualityRank(a);
-  });
+    // Une version incrustée ne doit pas recevoir un second texte décalé.
+    const embedded = stream.burnedInFrench || stream.provider === "anime-sama";
+    const subtitle = embedded ? null : await french(tracks);
+    // Sans sous-titre français vérifié, on garde quand même le flux VOSTFR :
+    // le masquer faisait disparaître la langue du sélecteur alors que la
+    // source la sert bien (One Piece S13 sur Franime, par exemple). Le fichier
+    // manquant est simplement signalé à la mise en cache de disponibilité.
+    if (!embedded && !subtitle) missingSubtitles = true;
+    append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: subtitle ? [subtitle] : [] } } });
+  }));
+  let deadline: ReturnType<typeof setTimeout>;
+  const complete = await Promise.race([
+    Promise.allSettled(work).then(() => true),
+    new Promise<false>(resolve => { deadline = setTimeout(() => resolve(false), TOTAL_BUDGET_MS); }),
+  ]);
+  done = true;
+  clearTimeout(deadline);
+  clearTimeout(previewTimer);
+  const streams = collect();
 
   // Mémorise la disponibilité (fiche + épisode) pour masquer les contenus vides.
-  if (providers.length > 0) {
+  if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || (complete && !missingSubtitles))) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
       setAvailability(cacheKey, status, streams.length),
@@ -503,7 +844,35 @@ function scheduleRecheck(query: StreamQuery): void {
   void getStreams({ ...query, force: true }).catch(() => undefined);
 }
 
-/** Catalogue des providers (page d'administration, sélecteur de sources). */
-export function listProviders(): Array<Omit<ProviderDefinition, "extract">> {
-  return PROVIDERS.map(({ extract: _extract, ...rest }) => rest);
+/**
+ * Catalogue des providers pour l'administration et le sélecteur de sources.
+ *
+ * `PROVIDERS` ne contient déjà plus ceux que `DISABLED_PROVIDERS` coupe : on
+ * les remet ici (`disabled: true`), sinon l'administration ne pourrait pas les
+ * rallumer.
+ */
+export function listProviders(): Array<Omit<ProviderDefinition, "extract"> & { disabled: boolean }> {
+  const present = new Set(PROVIDERS.map((provider) => provider.id));
+  const missing = ALL_PROVIDERS
+    .filter((provider) => !present.has(provider.id))
+    .map((provider) => ({ provider, disabled: true }));
+  return [
+    ...PROVIDERS.map((provider) => ({ ...stripExtract(provider), disabled: false })),
+    ...missing.map((entry) => ({ ...stripExtract(entry.provider), disabled: entry.disabled })),
+  ];
 }
+
+function stripExtract(provider: ProviderDefinition): Omit<ProviderDefinition, "extract"> {
+  const { extract: _extract, ...rest } = provider;
+  return rest;
+}
+
+/**
+ * Providers dont la configuration est modifiable depuis l'administration.
+ * Toutes : chaque source peut être coupée, et son domaine changé quand il meurt.
+ */
+export function configurableProviders(): Array<Omit<ProviderDefinition, "extract">> {
+  return ALL_PROVIDERS.map(stripExtract);
+}
+
+export type { ProviderConfig };

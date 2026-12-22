@@ -6,8 +6,8 @@ import { getActiveAnnouncements } from "@/lib/announcements";
 import { cn, formatDate } from "@/lib/utils";
 
 export const metadata: Metadata = {
-  title: "Annonces",
-  description: "Toutes les annonces et informations importantes d'AnimeVision.",
+  title: "CornFlix",
+  description: "Toutes les annonces et informations importantes d'CornFlix.",
 };
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,7 @@ export default async function AnnouncementsPage() {
             Centre d'annonces
           </p>
           <h1 className="mt-1.5 text-3xl font-black tracking-tight sm:text-4xl">
-            Quoi de neuf sur AnimeVision
+            Quoi de neuf sur CornFlix
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
             Nouveautés, maintenances et informations importantes publiées par l'équipe.

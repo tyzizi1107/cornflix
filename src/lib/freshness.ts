@@ -1,6 +1,6 @@
 /**
- * Veille des nouveautés (Franime + Anime-Sama) et mise à jour automatique des
- * fiches du catalogue.
+ * Veille des nouveautés Miaw, Franime et Anime-Sama et mise à jour automatique
+ * des fiches du catalogue.
  *
  *  - `GET https://api.franime.fr/api/animes` donne, pour chaque animé, l'heure
  *    de mise en ligne de la VO (`updatedDate`) et de la VF (`updatedDateVF`)
@@ -23,6 +23,8 @@ import type { Db } from "mongodb";
 import { catalogueCollection, catalogueCollectionFor } from "./catalogue-db";
 import { COLLECTIONS } from "./mongodb";
 import { clearAnimeCaches, getAnimeDetail } from "./animes";
+import { refreshMiawCatalogue } from "./miaw-catalogue";
+import { refreshCalendarAvailable } from "./calendar-scraper";
 
 const FRANIME_API = "https://api.franime.fr/api/";
 const ANIME_SAMA_PLANNING = "https://animes-sama.fr/planning";
@@ -109,6 +111,9 @@ export type FreshnessState = {
   /** Date de mise en ligne Franime de la dernière passe, par identifiant Franime. */
   franimeDates: Record<string, number>;
   animeSamaFetchedAt: Date | null;
+  /** Dernière lecture réussie du sitemap complet Miaw (films et séries). */
+  miawCatalogueFetchedAt?: Date | null;
+  miawCatalogueCount?: number;
   /** Épisodes Anime-Sama vus au moins une fois (pour ne montrer que les vrais nouveaux). */
   animeSamaSeen: Record<string, string>;
   lastRunAt: Date | null;
@@ -206,20 +211,44 @@ export async function fetchFranimeCalendar(): Promise<CalendarSourceEntry[] | nu
 
 /** Le planning Anime-Sama : jour → cartes avec heure, saison et langue. */
 export async function fetchAnimeSamaPlanning(): Promise<AnimeSamaNewEpisode[] | null> {
-  let html: string;
-  try {
-    const response = await fetch(ANIME_SAMA_PLANNING, {
-      headers: ANIME_SAMA_HEADERS,
-      signal: AbortSignal.timeout(30_000),
-      cache: "no-store",
-    });
-    if (!response.ok) return null;
-    html = await response.text();
-  } catch {
-    return null;
+  const { getProviderConfig } = await import("./providers/config");
+  const config = await getProviderConfig("anime-sama");
+  if (config?.enabled === false) return [];
+  let html = "";
+  let origin = "";
+  for (const site of new Set([config?.site || "https://anime-sama.tv", ANIME_SAMA_PLANNING])) {
+    try {
+      const response = await fetch(new URL("/planning", site), {
+        headers: ANIME_SAMA_HEADERS, signal: AbortSignal.timeout(8000), cache: "no-store",
+      });
+      if (!response.ok) continue;
+      html = await response.text();
+      if (html.includes("planning-card")) {
+        origin = new URL(response.url).origin;
+        break;
+      }
+    } catch { /* essayer la seconde adresse */ }
   }
+  if (!origin) return null;
+  const modern: AnimeSamaNewEpisode[] = [];
+  for (const card of html.split("planning-card").slice(1)) {
+    const href = /data-lien="(\/catalogue\/[^"]+)"/.exec(card)?.[1];
+    const edition = href?.match(/^\/catalogue\/([^/]+)\/saison(\d+)\/(vostfr|vf)\//i);
+    const stamp = Number(/data-release-ts="(\d+)"/.exec(card)?.[1]);
+    const title = decodeEntities(/data-nom="([^"]+)"/.exec(card)?.[1] ?? "");
+    if (!edition || !title || !stamp) continue;
+    const date = new Date(stamp * 1000);
+    const day = date.toLocaleDateString("fr-FR", { weekday: "long", timeZone: "Europe/Paris" });
+    const time = date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" });
+    const [,slug,saison,lang] = edition;
+    const language = lang.toLowerCase() === "vf" ? "vf" : "vostfr";
+    const episode = Number(/Épisode\s+(\d+)\s*<\/span>/i.exec(card)?.[1]) || 0;
+    modern.push({ key: slug + ":saison" + saison + ":" + language, slug, saison, language, title,
+      episode, airsAt: date.toISOString(), day, time, url: origin + href,
+      affiche: /data-img="(https:\/\/[^"]+)"/.exec(card)?.[1] ?? null, animeId: null, catalogueTitle: null });
+  }
+  if (modern.length) return modern;
 
-  const months = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
   const found = new Map<string, AnimeSamaNewEpisode>();
   const dayPattern = /(Lundi|Mardi|Mercredi|Jeudi|Vendredi|Samedi|Dimanche)<\/h2>[\s\S]{0,300}?(\d{1,2})\/(\d{1,2})/gi;
   const dayMatches = [...html.matchAll(dayPattern)];
@@ -248,14 +277,17 @@ export async function fetchAnimeSamaPlanning(): Promise<AnimeSamaNewEpisode[] | 
       const hours = time ? Number(time[1]) : null;
       const minutes = time ? Number(time[2]) : null;
       const airs = new Date(monthDate);
-      if (hours !== null && minutes !== null) airs.setUTCHours(hours, minutes, 0, 0);
+      if (hours !== null && minutes !== null) {
+        const parisHour = Number(monthDate.toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit" }).slice(0, 2));
+        airs.setUTCHours(hours - (parisHour - 12), minutes, 0, 0);
+      }
       const image = /<img class="card-image" src="([^"]+)"/i.exec(card)?.[1] ?? null;
       // La carte ne dit pas toujours la saison (fréquent pour les VF) : on
       // garde la partie du lien avant `/vostfr` ou `/vf`.
       const edition = /\/catalogue\/([^/]+)\/([^/]+)\/(?:vostfr|vf)/i.exec(href);
       const editionSlug = edition?.[2] ?? "saison1";
       // Scans et films ne sont pas des épisodes : hors veille.
-      if (!/^saison\d+$/i.test(editionSlug)) return;
+      if (!/^saison\d+$/i.test(editionSlug)) continue;
       const key = `${slug}:${editionSlug}:${language}`;
       found.set(key, {
         key,
@@ -270,7 +302,7 @@ export async function fetchAnimeSamaPlanning(): Promise<AnimeSamaNewEpisode[] | 
         affiche: image,
         animeId: null,
         catalogueTitle: null,
-        url: `https://animes-sama.fr${href}`,
+        url: `${origin}${href}`,
       });
     }
   });
@@ -545,10 +577,13 @@ async function writeCalendar(
 }
 
 export type WatchRunResult = {
+  catalogueSync?: { inserted: number; enriched: number; newEpisodes: number; failures: number };
   ranAt: string;
   franimeChanged: boolean;
   franimeFetched: boolean;
   animeSamaFetched: boolean;
+  miawCatalogueFetched: boolean;
+  miawCatalogueCount: number;
   refreshed: Array<{ id: string; titre: string }>;
   newAnimeSama: AnimeSamaNewEpisode[];
   /** Nombre d'entrées écrites dans le calendrier des sorties. */
@@ -558,7 +593,7 @@ export type WatchRunResult = {
 };
 
 /**
- * Une passe complète : lire les deux sources, mettre à jour la fraîcheur des
+ * Une passe complète : lire les sources catalogue/planning, mettre à jour la fraîcheur des
  * fiches touchées, réécrire leurs saisons/épisodes, relever les nouveautés
  * Anime-Sama. Ne jette jamais : les erreurs sont rendues dans le résultat.
  */
@@ -570,6 +605,8 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     franimeChanged: false,
     franimeFetched: false,
     animeSamaFetched: false,
+    miawCatalogueFetched: false,
+    miawCatalogueCount: 0,
     refreshed: [],
     newAnimeSama: [],
     calendarEntries: 0,
@@ -579,6 +616,11 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
   const state = (await getFreshnessState(db)) ?? null;
   const col = await catalogueCollectionFor(db);
   const calendarEntries: CalendarSourceEntry[] = [];
+  try {
+    const { syncHomeTitles } = await import("./miaw-plan");
+    result.catalogueSync = await syncHomeTitles();
+    if (result.catalogueSync?.failures) errors.push(result.catalogueSync.failures + " séries à revérifier.");
+  } catch { errors.push("Synchronisation des nouveautés indisponible."); }
 
   // --- Franime ------------------------------------------------------------
   const snapshot = await fetchFranimeSnapshot();
@@ -663,8 +705,8 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
   } else {
     result.animeSamaFetched = true;
     const seen = { ...(state?.animeSamaSeen ?? {}) };
-    const fresh = planning.filter((entry) => !seen[entry.key]);
-    for (const entry of fresh.slice(-20)) {
+    const fresh = planning.filter(entry => Date.parse(entry.airsAt) <= Date.now() && seen[entry.key] !== entry.airsAt);
+    for (const entry of fresh.filter(item => !item.episode).slice(-20)) {
       entry.episode = await animeSamaEpisodeCount(entry.url);
     }
     // Correspondance avec le catalogue (titre exact, sans la casse) : sert à
@@ -693,8 +735,7 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
               airsAt: entry.airsAt,
               checkedAt: now.toISOString(),
             },
-            // La fraîcheur Franime ne doit pas masquer une sortie plus récente.
-            ...(Date.parse(entry.airsAt) > 0 ? { franimeUpdatedAt: new Date(entry.airsAt) } : {}),
+
           },
         },
       ).catch(() => undefined);
@@ -715,7 +756,7 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
         url: entry.url,
       });
     }
-    for (const entry of planning) seen[entry.key] = entry.airsAt;
+    for (const entry of fresh) if (entry.episode && entry.animeId) seen[entry.key] = entry.airsAt;
     // Purge : on ne garde que les clés encore au planning.
     const alive = new Set(planning.map((entry) => entry.key));
     for (const key of Object.keys(seen)) if (!alive.has(key)) delete seen[key];
@@ -739,6 +780,30 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
       errors.push("Calendrier : écriture impossible.");
     }
   }
+
+  // --- Miaw : rafraîchir le catalogue (sitemap) -----------------------------
+  try {
+    const miawCount = state?.miawCatalogueFetchedAt && Date.now() - new Date(state.miawCatalogueFetchedAt).getTime() < 24 * 3600000
+      ? null : await refreshMiawCatalogue();
+    if (miawCount === null) {
+      result.miawCatalogueCount = state?.miawCatalogueCount ?? 0;
+    } else if (miawCount > 0) {
+      result.miawCatalogueFetched = true;
+      result.miawCatalogueCount = miawCount;
+      await saveState(db, { miawCatalogueFetchedAt: new Date(), miawCatalogueCount: miawCount });
+      console.log(`[veille] catalogue Miaw : ${miawCount} fiche(s) vérifiée(s).`);
+    } else {
+      errors.push("Catalogue Miaw : aucune fiche reçue, dernière copie conservée.");
+    }
+  } catch (error) {
+    errors.push(`Miaw catalogue : ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  // --- Calendrier disponible : régénération en arrière-plan (throttled) -----
+  // Lourd (~45 min) : on lance sans attendre pour ne pas bloquer la passe.
+  void refreshCalendarAvailable().catch((error) => {
+    console.error("[veille] calendrier disponible :", error instanceof Error ? error.message : error);
+  });
 
   clearAnimeCaches();
   result.durationMs = Date.now() - startedAt;
@@ -805,7 +870,8 @@ export function startWatchLoop(): void {
       cache.last = await runWatch(await getDb());
       console.log(
         `[veille] ${cache.last.refreshed.length} fiche(s) mise(s) à jour, `
-        + `${cache.last.newAnimeSama.length} nouveauté(s) Anime-Sama, ${Math.round(cache.last.durationMs / 1000)} s`,
+        + `${cache.last.newAnimeSama.length} nouveauté(s) Anime-Sama, `
+        + `${cache.last.miawCatalogueCount} fiche(s) Miaw vérifiée(s), ${Math.round(cache.last.durationMs / 1000)} s`,
       );
     } catch (error) {
       console.error("[veille] passe impossible :", error);

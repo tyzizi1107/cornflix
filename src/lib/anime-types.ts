@@ -129,11 +129,25 @@ export function isAnimeLanguage(value: unknown): value is AnimeLanguage {
 
 export function typeLabel(type: string): string {
   const normalized = type.trim().toLowerCase();
-  if (normalized === "anime") return "Série animée";
+  if (isAnimeType(normalized)) return "Anime";
   if (normalized === "film" || normalized === "movie") return "Film";
   if (normalized === "serie" || normalized === "série" || normalized === "series" || normalized === "tv") return "Série";
   if (normalized === "kaï") return "Kaï";
   return type || "Anime";
+}
+
+export function isAnimeType(type: string | null | undefined): boolean {
+  return /^(anime|animé|animation)$/i.test(String(type ?? "").trim());
+}
+
+export function hasAnimationGenre(genres: string[] | null | undefined): boolean {
+  return (genres ?? []).some((genre) => /animation|anime|animé/i.test(genre));
+}
+
+/** Classe les films en premier, puis distingue les séries animées des autres séries. */
+export function classifyMediaType(mediaType: "movie" | "tv", genres: string[] = []): "film" | "anime" | "serie" {
+  if (mediaType === "movie") return "film";
+  return hasAnimationGenre(genres) ? "anime" : "serie";
 }
 
 /**

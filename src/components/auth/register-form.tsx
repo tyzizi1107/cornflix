@@ -106,7 +106,7 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
           autoComplete="email"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          placeholder="moi@animevision.fr"
+          placeholder="moi@cornflix.fr"
           className={inputClass(Boolean(errors.email))}
           required
         />
@@ -187,7 +187,7 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
           onChange={(event) => setAccepted(event.target.checked)}
           aria-invalid={Boolean(errors.accepted)}
           aria-describedby={errors.accepted ? "accept-terms-error" : undefined}
-          className="mt-0.5 h-4 w-4 shrink-0 accent-[#7c5cff]"
+          className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
         />
         <span className="text-xs leading-relaxed text-muted">
           J'accepte les{" "}
@@ -208,7 +208,7 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
       <button
         type="submit"
         disabled={busy}
-        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-brand text-sm font-bold text-white shadow-[0_18px_45px_-24px_rgba(65,0,154,0.9)] transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
+        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-brand text-sm font-bold text-white transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {busy ? "Création…" : "Créer mon compte"}
       </button>

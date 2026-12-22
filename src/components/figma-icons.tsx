@@ -30,9 +30,10 @@ export const FigInfoIcon = (p: P) => (
     <path d="M11.9999 10.7675V18.1625M11.9999 5.83758V6.45382" />
   </svg>
 );
-export const FigListPlusIcon = (p: P) => (
+export const FigListPlusIcon = ({ saved = false, ...p }: P & { saved?: boolean }) => (
   <svg viewBox="0 0 22 22" {...base} strokeWidth={2} stroke="currentColor" {...p}>
-    <path d="M2.75 5.5H12.8333M2.75 10.0833H12.8333M2.75 14.6667H9.16667M13.75 13.75H19.25M16.5 11V16.5" />
+    <path d="M2.75 5.5H12.8333M2.75 10.0833H12.8333M2.75 14.6667H9.16667" />
+    <path d={saved ? "M12 14L15 17L20 11" : "M13.75 13.75H19.25M16.5 11V16.5"} />
   </svg>
 );
 export const FigPrevIcon = (p: P) => (

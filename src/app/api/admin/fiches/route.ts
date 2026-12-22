@@ -14,15 +14,19 @@ function authorized(request: Request): boolean {
 }
 
 /**
- * Remplit les fiches `catalogue` des entrées du plan Miaw qui n'en ont pas.
+ * Rattrapage des métadonnées manquantes pour les entrées Miaw et les anciennes
+ * fiches catalogue qui possèdent déjà un identifiant TMDB.
  *
  * `POST { limit?, offset? }` — utilisé par `fill-plan-documents.mjs` : le
- * script ne peut pas importer le module (alias `@/`), le serveur si.
+ * script ne peut pas importer le module (alias `@/`), le serveur si. Les fiches
+ * complètes sont ignorées ; seules les notices incomplètes interrogent TMDB.
  */
 export async function POST(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const body = (await request.json().catch(() => ({}))) as { limit?: number; offset?: number };
-  const limit = Math.min(60, Math.max(1, Number(body.limit) || 20));
+  // La tâche peut traiter le catalogue entier en une seule passe : seuls les
+  // documents incomplets déclenchent des appels TMDB, les autres sont ignorés.
+  const limit = Math.min(20_000, Math.max(1, Number(body.limit) || 20));
   const offset = Math.max(0, Number(body.offset) || 0);
   const result = await fillPlanDocuments({ limit, offset });
   return NextResponse.json({

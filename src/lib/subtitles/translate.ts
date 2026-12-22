@@ -24,7 +24,7 @@ export function parseVtt(body: string): { header: string; cues: Cue[] } {
   let current: Cue | null = null;
   let seenTiming = false;
   for (const line of lines) {
-    if (/^\d{2}:\d{2}:\d{2}[.,]\d{3}\s*-->/.test(line.trim())) {
+    if (/^(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}\s*-->/.test(line.trim())) {
       current = { index: cues.length, lines: [line] };
       cues.push(current);
       seenTiming = true;
@@ -88,7 +88,7 @@ export async function resolveSubtitleUrl(url: string, pageUrl?: string): Promise
   const pattern = new RegExp(`srtproxy/${code}_fre\\.vtt\\?[^"'\\s]*`, "i");
 
   const read = async (target: string): Promise<string | null> => {
-    const response = await fetch(target, { headers, redirect: "follow", cache: "no-store" }).catch(() => null);
+    const response = await fetch(target, { headers, signal: AbortSignal.timeout(2500), redirect: "follow", cache: "no-store" }).catch(() => null);
     if (!response || !response.ok) return null;
     const html = await response.text();
     // Le provider peut servir le HTML compressé en `br`/`deflate` : on le
@@ -102,7 +102,7 @@ export async function resolveSubtitleUrl(url: string, pageUrl?: string): Promise
   const direct = await read(pageUrl);
   if (direct) return direct;
   // La page série contient l'iframe du lecteur : l'adresse y est aussi.
-  const shell = await fetch(pageUrl, { headers, redirect: "follow", cache: "no-store" }).catch(() => null);
+  const shell = await fetch(pageUrl, { headers, signal: AbortSignal.timeout(2500), redirect: "follow", cache: "no-store" }).catch(() => null);
   const iframe = shell && shell.ok
     ? /<iframe[^>]+src=["']([^"']*\/embed-[^"']+)["']/i.exec(await shell.text())?.[1]
     : undefined;
@@ -129,8 +129,9 @@ async function decoded(body: string, response: Response): Promise<string> {
   }
 }
 
-async function fetchVtt(url: string): Promise<string> {
+export async function fetchVtt(url: string): Promise<string> {
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(3500),
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
       Referer: "https://vidzy.cc/",

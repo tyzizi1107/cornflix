@@ -1,15 +1,22 @@
 import type { SafeUser } from "./db-types";
 import { normalizePreferences, type HomeSectionId, type Preferences } from "./preferences";
+import { isHomeSectionId } from "./home-sections";
 import type { CalendarDay, CalendarEntry, WeekDay } from "./calendar";
 import type { ProgressEntry } from "./library";
 
-const SECTION_TO_FRENCH: Record<HomeSectionId, string> = {
+const SECTION_TO_FRENCH: Record<string, string> = {
   trending: "tendances",
   promo: "banniereCatalogue",
   calendar: "calendrier",
   recentEpisodes: "episodesRecents",
   recentAnime: "animesRecents",
   continueWatching: "reprendreLecture",
+  discoverClassics: "classiquesCinema",
+  discoverThriller: "seriesSuspense",
+  discoverAnime: "universAnimes",
+  discoverComedy: "soireeComedie",
+  discoverSciFi: "scienceFiction",
+  discoverFamily: "famille",
 };
 const SECTION_FROM_FRENCH = Object.fromEntries(Object.entries(SECTION_TO_FRENCH).map(([english, french]) => [french, english])) as Record<string, HomeSectionId>;
 
@@ -23,6 +30,7 @@ type PreferencesApi = {
   detailsEpisodesVisibles: boolean;
   imagesEpisodesMasquees: boolean;
   sectionsAccueil: Array<{ section: string; activee: boolean }>;
+  sectionsAccueilPersonnalisees: boolean;
   lecteur: {
     lectureAutomatique: boolean;
     episodeSuivantAuto: boolean;
@@ -56,7 +64,8 @@ function preferencesVersApi(preferences: Preferences): PreferencesApi {
     languePreferee: preferences.preferredLanguage,
     detailsEpisodesVisibles: preferences.showEpisodeDetails,
     imagesEpisodesMasquees: preferences.hideEpisodeImages,
-    sectionsAccueil: preferences.homeSections.map(({ id, enabled }) => ({ section: SECTION_TO_FRENCH[id], activee: enabled })),
+    sectionsAccueil: preferences.homeSections.map(({ id, enabled }) => ({ section: SECTION_TO_FRENCH[id] ?? id, activee: enabled })),
+    sectionsAccueilPersonnalisees: preferences.homeSectionsCustomized,
     lecteur: {
       lectureAutomatique: preferences.playerAutoplay,
       episodeSuivantAuto: preferences.playerAutoNext,
@@ -82,7 +91,8 @@ function preferencesDepuisApi(value: unknown): Preferences {
   const sections = Array.isArray(raw.sectionsAccueil) ? raw.sectionsAccueil.flatMap((item) => {
     if (!item || typeof item !== "object") return [];
     const section = item as Record<string, unknown>;
-    const id = SECTION_FROM_FRENCH[String(section.section ?? "")];
+    const rawSection = String(section.section ?? "");
+    const id = SECTION_FROM_FRENCH[rawSection] ?? (isHomeSectionId(rawSection) ? rawSection : undefined);
     return id ? [{ id, enabled: section.activee === true }] : [];
   }) : [];
   return normalizePreferences({
@@ -95,6 +105,7 @@ function preferencesDepuisApi(value: unknown): Preferences {
     showEpisodeDetails: raw.detailsEpisodesVisibles,
     hideEpisodeImages: raw.imagesEpisodesMasquees,
     homeSections: sections,
+    homeSectionsCustomized: raw.sectionsAccueilPersonnalisees,
     playerAutoplay: (raw.lecteur as Record<string, unknown> | undefined)?.lectureAutomatique,
     playerAutoNext: (raw.lecteur as Record<string, unknown> | undefined)?.episodeSuivantAuto,
     playerStartMuted: (raw.lecteur as Record<string, unknown> | undefined)?.demarrerMuet,
@@ -178,6 +189,7 @@ export type CalendrierApi = {
 function entreeCalendrierVersApi(entry: CalendarEntry) {
   return {
     identifiant: entry.id,
+    identifiantTmdb: entry.tmdbId ?? null,
     titre: entry.titre,
     affiche: entry.affiche,
     genres: entry.genres,
@@ -188,6 +200,9 @@ function entreeCalendrierVersApi(entry: CalendarEntry) {
     imageEpisode: entry.episodeStill,
     heure: entry.time,
     minutesDebut: entry.startMinutes,
+    typeMedia: entry.mediaType ?? null,
+    typeEvenement: entry.eventType ?? null,
+    disponible: entry.disponible === true,
   };
 }
 
@@ -218,6 +233,7 @@ export function calendrierDepuisApi(value: unknown): { days: CalendarDay[]; toda
       const entry = raw as Record<string, unknown>;
       return [{
         id: String(entry.identifiant ?? ""),
+        tmdbId: typeof entry.identifiantTmdb === "string" ? entry.identifiantTmdb : null,
         titre: String(entry.titre ?? "Sans titre"),
         affiche: typeof entry.affiche === "string" ? entry.affiche : null,
         genres: Array.isArray(entry.genres) ? entry.genres.filter((genre): genre is string => typeof genre === "string") : [],
@@ -228,6 +244,9 @@ export function calendrierDepuisApi(value: unknown): { days: CalendarDay[]; toda
         episodeStill: typeof entry.imageEpisode === "string" ? entry.imageEpisode : null,
         time: typeof entry.heure === "string" ? entry.heure : null,
         startMinutes: Number(entry.minutesDebut) || Number.MAX_SAFE_INTEGER,
+        mediaType: entry.typeMedia === "anime" || entry.typeMedia === "film" || entry.typeMedia === "serie" ? entry.typeMedia : undefined,
+        eventType: entry.typeEvenement === "release" || entry.typeEvenement === "episode" || entry.typeEvenement === "added" ? entry.typeEvenement : undefined,
+        disponible: entry.disponible === true,
       }];
     }) : [];
     return [{ day: String(day.jour ?? ""), vo: toEntries(day.vo), vf: toEntries(day.vf) }];

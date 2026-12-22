@@ -389,7 +389,7 @@ export function VideoPlayer({
 
       {buffering && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
-          <span className="h-11 w-11 animate-spin rounded-full border-2 border-white/25 border-t-white" />
+          <span className="h-11 w-11 animate-spin rounded-full border-2 border-white/25 border-t-brand" />
         </div>
       )}
 
@@ -552,7 +552,7 @@ export function VideoPlayer({
               {speed}×
             </button>
             {menu === "speed" && (
-              <div className="absolute bottom-full left-1/2 z-50 mb-3 w-24 -translate-x-1/2 rounded-xl border border-white/10 bg-black/90 p-1.5 backdrop-blur">
+              <div className="absolute bottom-full left-1/2 z-50 mb-3 w-24 -translate-x-1/2 rounded-lg border border-line bg-panel p-1.5 shadow-[0_18px_45px_-15px_rgba(0,0,0,.9)]">
                 {SPEEDS.map((value) => (
                   <button
                     key={value}
@@ -562,7 +562,7 @@ export function VideoPlayer({
                       setSpeed(value);
                       setMenu(null);
                     }}
-                    className={cn("block w-full rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold transition", value === speed ? "bg-white text-black" : "text-white/80 hover:bg-white/10")}
+                    className={cn("block w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold transition", value === speed ? "bg-white/[0.10] text-white" : "text-white/75 hover:bg-white/[0.06] hover:text-white")}
                   >
                     {value}×
                   </button>
@@ -582,11 +582,11 @@ export function VideoPlayer({
               {qualityLabel}
             </button>
             {menu === "quality" && (
-              <div className="absolute bottom-full left-1/2 z-50 mb-3 w-28 -translate-x-1/2 rounded-xl border border-white/10 bg-black/90 p-1.5 backdrop-blur">
+              <div className="absolute bottom-full left-1/2 z-50 mb-3 w-28 -translate-x-1/2 rounded-lg border border-line bg-panel p-1.5 shadow-[0_18px_45px_-15px_rgba(0,0,0,.9)]">
                 <button
                   type="button"
                   onClick={() => setQuality(-1)}
-                  className={cn("block w-full rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold transition", hlsState.auto ? "bg-white text-black" : "text-white/80 hover:bg-white/10")}
+                  className={cn("block w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold transition", hlsState.auto ? "bg-white/[0.10] text-white" : "text-white/75 hover:bg-white/[0.06] hover:text-white")}
                 >
                   Auto
                 </button>
@@ -595,7 +595,7 @@ export function VideoPlayer({
                     key={level.index}
                     type="button"
                     onClick={() => setQuality(level.index)}
-                    className={cn("block w-full rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold transition", !hlsState.auto && hlsState.current === level.index ? "bg-white text-black" : "text-white/80 hover:bg-white/10")}
+                    className={cn("block w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-semibold transition", !hlsState.auto && hlsState.current === level.index ? "bg-white/[0.10] text-white" : "text-white/75 hover:bg-white/[0.06] hover:text-white")}
                   >
                     {level.height}p
                   </button>
@@ -630,7 +630,7 @@ export function VideoPlayer({
                 video.volume = Number(event.target.value);
                 video.muted = Number(event.target.value) === 0;
               }}
-              className="player-range h-1 w-0 cursor-pointer appearance-none rounded-full bg-white/30 transition-all group-hover/vol:w-20"
+              className="player-range h-1.5 w-0 cursor-pointer appearance-none rounded-full bg-white/30 transition-all duration-200 group-hover/vol:w-24"
             />
           </div>
         </div>

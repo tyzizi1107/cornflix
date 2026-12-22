@@ -1,3 +1,4 @@
+import { declaredVersion } from "../audio-language";
 /**
  * Purstream (`purstream.vc`) — films, séries et animés en VF.
  *
@@ -16,9 +17,9 @@
  * seule requête suffit, et c'est ce qui garde le provider rapide.
  */
 
-import { BASE_HEADERS, fetchText, normalizeTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+import { BASE_HEADERS, fetchText, normalizeTitle, hasCompatibleReleaseYear, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
-const API = "https://api.purstream.vc/api/v1";
+const SITE = "https://purstream.vc";
 
 type PurstreamItem = {
   id?: number;
@@ -26,16 +27,18 @@ type PurstreamItem = {
   type?: string;
   isAnime?: boolean;
   tmdbId?: number;
+  year?: string | number | null;
+  release_date?: string | null;
+  first_air_date?: string | null;
   urls?: Array<{ url?: string; name?: string }>;
 };
 
 type PurstreamResponse = { type?: string; data?: { count?: number; items?: unknown } };
 
 /** `pulse | 1080p | VF` → `{ quality, language }`. */
-function parseSourceName(name: string): { quality: string | null; language: ProviderLanguage } {
+function parseSourceName(name: string): { quality: string | null; language: ProviderLanguage | null } {
   const quality = /(\d{3,4}p)/i.exec(name)?.[1]?.toLowerCase() ?? null;
-  // `MULTI` et `VF` sont servis en français ; `VOSTFR` en version sous-titrée.
-  const language: ProviderLanguage = /vostfr|vost|sub/i.test(name) ? "vostfr" : "vf";
+  const language = declaredVersion(name);
   return { quality, language };
 }
 
@@ -78,13 +81,17 @@ async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
 
 export async function extractPurstreamStreams(context: ProviderContext): Promise<ProviderStream[]> {
   const { titles, season, episode, mediaType, tmdbId, signal } = context;
+  const site = new URL(context.providerSite ?? SITE);
+  const api = new URL("/api/v1", site);
+  if (!api.hostname.startsWith("api.")) api.hostname = `api.${api.hostname.replace(/^www\./, "")}`;
+  if (site.hostname.startsWith("api.")) site.hostname = site.hostname.slice(4);
   const query = titles[0];
   if (!query) return [];
 
   // 1. Recherche, restreinte au bon type de média.
   const type = mediaType === "tv" ? "tv" : "movie";
   const search = await getJson<PurstreamResponse>(
-    `${API}/search-bar/search/${encodeURIComponent(query)}?types=${type}`,
+    `${api.href}/search-bar/search/${encodeURIComponent(query)}?types=${type}`,
     signal,
   );
   const movies = (search?.data?.items as { movies?: { items?: PurstreamItem[] } } | undefined)?.movies?.items;
@@ -92,7 +99,9 @@ export async function extractPurstreamStreams(context: ProviderContext): Promise
 
   const ranked = movies
     .map((item) => ({ item, score: scoreTitle(item.title ?? "", titles) }))
-    .filter((entry) => entry.score > 0 && entry.item.id != null)
+    .filter((entry) => entry.score > 0 && entry.item.id != null
+      && (!Number(entry.item.tmdbId) || Number(entry.item.tmdbId) === Number(tmdbId))
+      && hasCompatibleReleaseYear(context, entry.item.first_air_date ?? entry.item.release_date ?? entry.item.year))
     .sort((a, b) => b.score - a.score);
   if (ranked.length === 0) return [];
 
@@ -100,12 +109,13 @@ export async function extractPurstreamStreams(context: ProviderContext): Promise
   const candidates = ranked.filter((entry) => entry.score === top).slice(0, 2);
 
   for (const { item } of candidates) {
-    const sheet = await getJson<PurstreamResponse>(`${API}/media/${item.id}/sheet`, signal);
+    const sheet = await getJson<PurstreamResponse>(`${api.href}/media/${item.id}/sheet`, signal);
     const detail = sheet?.data?.items as PurstreamItem | undefined;
     if (!detail || !Array.isArray(detail.urls)) continue;
 
-    // Le `tmdbId` de la fiche permet d'écarter homonymes et suites.
-    if (detail.tmdbId && detail.tmdbId !== tmdbId) continue;
+    // Le `tmdbId` de la fiche est obligatoire pour écarter les adaptations
+    // homonymes (par exemple l'anime et le live action One Piece).
+    if (Number(tmdbId) > 0 && Number(detail.tmdbId) !== Number(tmdbId)) continue;
 
     const streams: ProviderStream[] = [];
     for (const entry of detail.urls) {
@@ -120,12 +130,13 @@ export async function extractPurstreamStreams(context: ProviderContext): Promise
         url: entry.url,
         provider: "purstream",
         source: entry.name ?? "Purstream",
-        language,
+        language: language ?? "vf",
+        needsTrackProof: !language,
         title: `${detail.title ?? item.title ?? query}${position ? ` S${position.season}E${position.episode}` : ""} ${language === "vf" ? "VF" : "VOSTFR"}`,
         seasonNumber: position?.season,
         episodeNumber: position?.episode,
         // Le CDN (`free.finepulfe.xyz`) attend le Referer du site.
-        headers: { Referer: "https://purstream.vc/" },
+        headers: { Referer: `${site.origin}/` },
       });
     }
 

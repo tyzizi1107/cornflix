@@ -5,8 +5,8 @@ import { RegisterForm } from "@/components/auth/register-form";
 import { getSessionUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
-  title: "Inscription",
-  description: "Créez votre compte AnimeVision en quelques secondes.",
+  title: "CornFlix",
+  description: "Créez votre compte CornFlix en quelques secondes.",
 };
 
 export default async function RegisterPage() {

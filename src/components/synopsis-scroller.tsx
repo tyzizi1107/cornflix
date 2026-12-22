@@ -22,7 +22,7 @@ export function SynopsisScroller({ text }: { text: string }) {
     <div ref={boxRef} className="mt-5 h-14 max-w-[520px] overflow-hidden">
       <p
         ref={innerRef}
-        className="text-base leading-7 text-[#dad5e5] motion-reduce:!animate-none"
+        className="text-base leading-7 text-[#ddd6c7] motion-reduce:!animate-none"
         style={shift > 0 ? ({
           "--shift": `-${shift}px`,
           animation: `av-synopsis ${Math.max(8, shift / 12)}s ease-in-out infinite alternate`,

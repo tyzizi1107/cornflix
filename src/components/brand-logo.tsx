@@ -1,9 +1,9 @@
 import Image from "next/image";
 
 const SIZES = {
-  compact: { frame: "h-12 w-12", image: 112 },
-  header: { frame: "h-14 w-14", image: 140 },
-  large: { frame: "h-20 w-20", image: 176 },
+  compact: { frame: "h-[26px] w-[103px]", width: 103, height: 26 },
+  header: { frame: "h-[35px] w-[138px]", width: 138, height: 35 },
+  large: { frame: "h-[44px] w-[174px]", width: 174, height: 44 },
 } as const;
 
 export function BrandLogo({
@@ -16,15 +16,14 @@ export function BrandLogo({
   const dimensions = SIZES[size];
 
   return (
-    <span className={`relative block shrink-0 overflow-hidden ${dimensions.frame}`}>
+    <span className={`relative block shrink-0 ${dimensions.frame}`}>
       <Image
-        src="/images/animevision.png"
+        src="/images/cornflix-wordmark.svg"
         alt=""
-        width={dimensions.image}
-        height={dimensions.image}
+        width={dimensions.width}
+        height={dimensions.height}
         priority={priority}
-        className="absolute left-1/2 top-1/2 max-w-none -translate-x-1/2 -translate-y-1/2 object-contain"
-        style={{ width: dimensions.image, height: dimensions.image }}
+        className="h-full w-full object-contain"
       />
     </span>
   );

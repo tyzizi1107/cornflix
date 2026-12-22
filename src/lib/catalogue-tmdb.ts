@@ -10,8 +10,9 @@
  * forme que comprend `parseCatalogId()` et que construisent les liens du site.
  */
 
-import type { AnimeSummary } from "./anime-types";
+import { classifyMediaType, type AnimeSummary } from "./anime-types";
 import { tmdbLogo } from "./miaw-plan";
+import { isFrenchSynopsis, tmdbOverviews } from "./tmdb-overview";
 import {
   ANIMATION_GENRE_ID,
   JAPAN_COUNTRY,
@@ -125,15 +126,42 @@ function summaryOf(item: RawItem, mediaType: MediaType): AnimeSummary | null {
     titre: title,
     autresNoms: [...new Set([original].filter((alias) => alias && normalize(alias) !== normalize(title)))].slice(0, 10),
     // `type` sert au badge des cartes : c'est le genre de média, pas le genre.
-    type: mediaType === "movie" ? "film" : "serie",
+    type: classifyMediaType(mediaType, [
+      ...(item.genres ?? []).map((genre) => text(genre.name)),
+      ...((item.genre_ids ?? []).includes(16) ? ["Animation"] : []),
+    ]),
     synopsis: text(item.overview),
     affiche: imageUrl(item.poster_path, "w500"),
-    banniere: imageUrl(item.backdrop_path, "w1280") ?? imageUrl(item.poster_path, "w780"),
+    banniere: imageUrl(item.backdrop_path, "w1280"),
     logo: null,
     genres: [...new Set((item.genres ?? []).map((genre) => text(genre.name)).filter(Boolean))],
     score: Number(item.vote_average) > 0 ? Number(item.vote_average) : 0,
     date,
   };
+}
+
+/** Complète les champs absents des résultats de liste TMDB sans remplacer les valeurs déjà vérifiées. */
+async function completeMissingMetadata(items: AnimeSummary[]): Promise<AnimeSummary[]> {
+  const missing = items
+    .map((item, index) => ({ item, index, match: /^(tv|movie)-(\d+)$/.exec(item.id) }))
+    .filter(({ item, match }) => match && (!isFrenchSynopsis(item.synopsis) || !item.affiche || !item.banniere));
+  if (missing.length === 0) return items;
+  const metadata = await tmdbOverviews(missing.map(({ match }) => ({
+    mediaType: match![1] === "movie" ? "movie" : "tv",
+    tmdbId: Number(match![2]),
+  })));
+  for (let i = 0; i < missing.length; i += 1) {
+    const { item } = missing[i]!;
+    const extra = metadata[i];
+    if (!extra) continue;
+    if (!isFrenchSynopsis(item.synopsis) && isFrenchSynopsis(extra.synopsis)) item.synopsis = extra.synopsis;
+    if (!item.affiche && extra.affiche) item.affiche = extra.affiche;
+    if (!item.banniere && extra.banniere) item.banniere = extra.banniere;
+    if (item.genres.length === 0 && extra.genres.length > 0) item.genres = extra.genres;
+    if (!/^(film|movie)$/i.test(item.type)) item.type = classifyMediaType("tv", item.genres);
+    if (!item.score && extra.score > 0) item.score = extra.score;
+  }
+  return items;
 }
 
 /** Genres TMDB écartés du filtre : trop vagues ou redondants avec « Tout ». */
@@ -226,9 +254,9 @@ function discoverParams(mediaType: MediaType, options: { sort?: string | null; g
 
 async function discover(mediaType: MediaType, options: { sort?: string | null; genreId?: number | null; page?: number }) {
   const data = await tmdbTry<RawList>(`/discover/${mediaType}`, discoverParams(mediaType, options), LIST_TTL);
-  const items = (data?.results ?? [])
+  const items = await completeMissingMetadata((data?.results ?? [])
     .map((item) => summaryOf(item, mediaType))
-    .filter((item): item is AnimeSummary => item !== null);
+    .filter((item): item is AnimeSummary => item !== null));
   return {
     items,
     total: Number(data?.total_results) || items.length,
@@ -252,10 +280,10 @@ async function searchTmdb(query: string, page: number): Promise<{ items: AnimeSu
     { ...localeParams(), query, page: Math.min(Math.max(1, page), MAX_PAGE), include_adult: "false" },
     LIST_TTL,
   );
-  const items = (data?.results ?? [])
+  const items = await completeMissingMetadata((data?.results ?? [])
     .filter((item) => item.media_type === "tv" || item.media_type === "movie")
     .map((item) => summaryOf(item, item.media_type === "movie" ? "movie" : "tv"))
-    .filter((item): item is AnimeSummary => item !== null);
+    .filter((item): item is AnimeSummary => item !== null));
   return {
     items,
     total: Number(data?.total_results) || items.length,

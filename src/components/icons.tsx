@@ -94,6 +94,14 @@ export function EditIcon(props: IconProps) {
   );
 }
 
+export function ArrowUpIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M12 19V5M6 11l6-6 6 6" />
+    </StrokeIcon>
+  );
+}
+
 export function ChevronLeftIcon(props: IconProps) {
   return (
     <StrokeIcon {...props}>

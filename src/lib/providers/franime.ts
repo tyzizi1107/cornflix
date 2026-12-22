@@ -17,7 +17,7 @@
 
 
 import { isDeadHost } from "./resolvers";
-import { BASE_HEADERS, fetchText, normalizeTitle, slugifyTitle, titleWords, type ProviderContext, type ProviderStream } from "./types";
+import { BASE_HEADERS, fetchText, normalizeTitle, selectedReleaseYear, slugifyTitle, titleWords, type ProviderContext, type ProviderStream } from "./types";
 
 /**
  * Remakes condensés : leur épisode 1 correspond à un épisode ABSOLU précis de
@@ -172,6 +172,11 @@ async function kitsuSearch(query: string, signal: AbortSignal): Promise<KitsuCan
 function scoreCandidate(candidate: KitsuCandidate, titles: string[], wantedYear?: string): number {
   const hay = normalizeTitle(candidate.title);
   if (!hay) return 0;
+  const requestedYear = Number.parseInt(wantedYear ?? "", 10);
+  // Un titre homonyme sorti une autre année correspond souvent à une autre
+  // adaptation (par ex. Hunter × Hunter 1999 / 2011) : on l'écarte avant le
+  // score de titre au lieu de le laisser gagner sur le seul nom.
+  if (requestedYear > 0 && candidate.startYear && Math.abs(candidate.startYear - requestedYear) > 1) return 0;
   let best = 0;
   for (const title of titles) {
     const wanted = normalizeTitle(title);
@@ -683,8 +688,24 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
     // alors `anime-seasons`, sinon la fiche est abandonnée à tort. Si le
     // catalogue ne connaît que des sagas sans numéro exploitable, on garde
     // les deux et on choisit plus bas.
-    const sagas = (catalogue && catalogue.length > 0) ? catalogue : (listing ?? []);
-    const both = [catalogue ?? [], listing ?? []].filter((entry) => entry.length > 0);
+    const availableSagas = (catalogue && catalogue.length > 0) ? catalogue : (listing ?? []);
+    const requestedYear = selectedReleaseYear(ctx);
+    const matchesEdition = (saga: FranimeSeason) => {
+      // Franime regroupe le live action sous la même fiche que l'anime. Ses
+      // épisodes locaux (« Épisode 1 », « Épisode 2 ») ressemblent aux premiers
+      // épisodes absolus de l'anime : ne jamais le proposer comme flux d'anime.
+      if (/live[ -]?action/i.test(saga.title ?? "")) return false;
+      const sourceYear = Number(/\b(?:19|20)\d{2}\b/.exec(saga.title ?? "")?.[0]);
+      return !requestedYear || !sourceYear || Math.abs(sourceYear - requestedYear) <= 1;
+    };
+    const sagas = availableSagas.filter(matchesEdition);
+    const both = [catalogue ?? [], listing ?? []]
+      .map((pool) => pool.filter(matchesEdition))
+      .filter((pool) => pool.length > 0);
+    if (availableSagas.length > 0 && sagas.length === 0) {
+      if (debug) console.log("[franime] aucune saga compatible avec l'année", requestedYear, "pour", candidate.title);
+      continue;
+    }
     if (debug) console.log("[franime]", candidate.title, "catalogue", catalogue?.length ?? "null", "| anime-seasons", listing?.length ?? "null");
 
     // On retrouve la MÊME zone que la fiche : les sagas Franime sont mises

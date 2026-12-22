@@ -1,45 +1,72 @@
-import { detailHref } from "@/lib/anime-types";
+import { PosterImage } from "@/components/poster-image";
+import { ChevronRightIcon } from "@/components/icons";
 import Link from "next/link";
 import type { AnimeSummary } from "@/lib/anime-types";
 
-/** Bannière « Accédez au catalogue AnimeVision » en bas de l'accueil. */
-export function HomePromo({ animes }: { animes: AnimeSummary[] }) {
-  const posters = animes.filter((a) => a.affiche).slice(0, 3);
+export function HomePromo({
+  animes,
+  title = "Explorer par genre",
+}: {
+  animes: AnimeSummary[];
+  title?: string;
+}) {
+  const used = new Set<string>();
+  const genres = [
+    "Action",
+    "Comédie",
+    "Animation",
+    "Horreur",
+    "Romance",
+    "Science-Fiction",
+    "Drame",
+    "Aventure",
+    "Crime",
+    "Familial",
+  ];
+  const tiles = genres
+    .flatMap((genre) => {
+      const item = animes.find(
+        (a) => !used.has(a.id) && a.genres.includes(genre) && (a.banniere || a.affiche),
+      );
+      if (!item) return [];
+      used.add(item.id);
+      return [{ genre, image: item.banniere || item.affiche }];
+    })
+    .slice(0, 6);
+  if (!tiles.length) return null;
   return (
     <section>
-      <div className="relative flex min-h-[350px] flex-col justify-between gap-8 overflow-hidden rounded-xl bg-gradient-to-r from-brand to-[#180c31] p-10 lg:flex-row lg:items-stretch">
-        <div className="relative z-10 flex max-w-[500px] flex-col justify-center">
-          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#ded1f1]">
-            Accédez au catalogue AnimeVision
-          </p>
-          <h2 className="mt-5 text-4xl font-bold leading-[1.1] text-white lg:text-[43px]">
-            Découvrez un nouveau monde
-          </h2>
-          <p className="mt-5 text-[15px] leading-[23px] text-[#e1d4f3]">
-            Des créations singulières. Des émotions intenses.
-            <br />À découvrir exclusivement sur AnimeVision.
-          </p>
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-[30px]">
+          {title}
+        </h2>
+        <Link
+          href="/catalogue"
+          aria-label="Catalogue"
+          title="Catalogue"
+          className="grid size-10 shrink-0 place-items-center rounded-full bg-brand text-white"
+        >
+          <ChevronRightIcon className="size-5" />
+        </Link>
+      </div>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {tiles.map(({ genre, image }) => (
           <Link
-            href="/catalogue"
-            className="mt-8 inline-flex h-[46px] w-fit items-center rounded-[5px] bg-white px-5 text-[13px] font-semibold text-brand transition hover:brightness-95"
+            key={genre}
+            href={"/catalogue?genre=" + encodeURIComponent(genre)}
+            className="group relative isolate flex aspect-[1.65] items-end overflow-hidden rounded-2xl border border-line bg-panel p-4"
           >
-            Explorer le catalogue&nbsp; →
+            <PosterImage
+              src={image!}
+              alt=""
+              className="absolute inset-0 -z-20 size-full object-cover object-[center_30%] motion-safe:transition-transform motion-safe:duration-500 group-hover:scale-105"
+            />
+            <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black via-black/40 to-black/5" />
+            <span className="rounded-full bg-brand px-3 py-1.5 text-xs font-bold text-white transition group-hover:bg-white group-hover:text-brand sm:text-sm">
+              {genre}
+            </span>
           </Link>
-        </div>
-        <div className="relative hidden items-center justify-center gap-6 lg:flex lg:flex-1">
-          {posters.map((anime, i) => (
-            <Link
-              key={anime.id}
-              href={detailHref(anime.id)}
-              className={`relative h-[278px] w-[194px] overflow-hidden rounded-[7px] ${i === 1 ? "-mt-8" : "mt-6"}`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={anime.affiche!} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-              <div className="absolute inset-0 bg-gradient-to-t from-bg/95 via-transparent to-transparent" />
-              <span className="absolute inset-x-3 bottom-3 truncate text-base font-semibold text-white">{anime.titre}</span>
-            </Link>
-          ))}
-        </div>
+        ))}
       </div>
     </section>
   );

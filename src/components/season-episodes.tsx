@@ -1,5 +1,6 @@
 "use client";
 
+import { PosterImage } from "@/components/poster-image";
 import Link from "next/link";
 import { useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -120,22 +121,14 @@ export function SeasonEpisodes({
                           : "border-white/10 group-hover:border-white/35",
                       )}
                     >
-                      {poster ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
+                      <PosterImage
                           src={poster}
                           alt=""
-                          loading="lazy"
                           className={cn(
                             "h-full w-full object-cover transition duration-500 group-hover:scale-105",
                             !active && "brightness-75 group-hover:brightness-100",
                           )}
                         />
-                      ) : (
-                        <span className="grid h-full place-items-center bg-gradient-to-br from-brand/20 to-panel text-3xl font-black text-white/30">
-                          {item.name.slice(0, 1)}
-                        </span>
-                      )}
                     </span>
                     <span className="mt-2 block truncate text-xs font-semibold text-white/90">{item.name}</span>
                     <span className="mt-0.5 block text-[10px] text-muted">
@@ -206,26 +199,18 @@ export function SeasonEpisodes({
                     : episode.hasVo
                       ? "vostfr"
                       : "vf";
-                const image = hideEpisodeImages ? episode.still : episode.still || fallbackPoster;
+                const image = episode.still;
                 const card = (
                   <>
                     <span className="group relative block aspect-[1.5/1] overflow-hidden rounded-xl bg-panel">
-                      {image ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
+                      <PosterImage episode={episode.number}
                           src={image}
                           alt=""
-                          loading="lazy"
                           className={cn(
                             "h-full w-full object-cover transition duration-500 group-hover:scale-105",
                             hideEpisodeImages && "scale-110 blur-xl",
                           )}
                         />
-                      ) : (
-                        <span className="grid h-full place-items-center bg-gradient-to-br from-brand/20 to-panel text-4xl font-black text-white/25">
-                          {padEpisode(episode.number)}
-                        </span>
-                      )}
                       {hideEpisodeImages && image && (
                         <span className="absolute bottom-2 right-2 rounded-full border border-white/15 bg-black/70 px-2.5 py-1 text-[10px] font-medium text-white/80 backdrop-blur-sm">
                           Image floutée

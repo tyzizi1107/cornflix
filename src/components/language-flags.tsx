@@ -29,7 +29,7 @@ export function LanguageFlags({
       className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
     >
       {uniqueLanguages.map((language) => (
-        <span key={language} title={details[language].label} className="grid h-7 min-w-7 place-items-center rounded-full border border-white/20 bg-black/65 px-1.5 text-[10px] font-extrabold tracking-wide text-white shadow-lg backdrop-blur-sm">
+        <span key={language} title={details[language].label} className="grid h-7 min-w-7 place-items-center rounded-full border border-white/15 bg-black/85 px-1.5 text-[10px] font-bold tracking-wide text-white/90">
           {details[language].flag}
         </span>
       ))}

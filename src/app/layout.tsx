@@ -1,32 +1,32 @@
+import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
 import { AnnouncementToast } from "@/components/announcements/announcement-toast";
 import { AnnouncementsProvider } from "@/components/announcements/announcements-provider";
 import { AuthProvider } from "@/components/auth/auth-provider";
-import { InitialLoadingScreen } from "@/components/initial-loading-screen";
+import { RoutePreloader } from "@/components/route-preloader";
 import { LegalDialog } from "@/components/legal/legal-dialog";
-import { SPLASH_BOOT_SCRIPT } from "@/components/splash-boot";
 import { SiteChrome } from "@/components/site-chrome";
 import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL("http://localhost:3000"),
   title: {
-    default: "AnimeVision — Animés en streaming",
-    template: "%s · AnimeVision",
+    default: "CornFlix",
+    template: "%s",
   },
   description:
-    "Catalogue d'animés, lecteur HD, reprise de lecture et liste personnelle. Projet de démonstration AnimeVision.",
-  applicationName: "AnimeVision",
+    "Catalogue d'animés, lecteur HD, reprise de lecture et liste personnelle. Projet de démonstration CornFlix.",
+  applicationName: "CornFlix",
   keywords: ["anime", "streaming", "animés", "catalogue", "lecteur vidéo"],
   icons: {
-    icon: [{ url: "/images/animevision.png", type: "image/png" }],
-    apple: [{ url: "/images/animevision.png" }],
+    icon: [{ url: "/images/cornflix-wordmark.svg", type: "image/svg+xml" }],
+    apple: [{ url: "/images/cornflix-wordmark.svg", type: "image/svg+xml" }],
   },
   openGraph: {
     type: "website",
     locale: "fr_FR",
-    siteName: "AnimeVision",
-    title: "AnimeVision — Animés en streaming",
+    siteName: "CornFlix",
+    title: "CornFlix — Animés en streaming",
     description: "Catalogue d'animés, lecteur HD et reprise de lecture.",
   },
 };
@@ -34,7 +34,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#08080a",
+  themeColor: "#a51120",
   colorScheme: "dark",
 };
 
@@ -42,10 +42,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="fr" suppressHydrationWarning>
       <body suppressHydrationWarning className="min-h-dvh bg-bg text-ink antialiased">
-        {/* Décide avant le premier affichage si l'écran d'arrivée apparaît. */}
-        <script dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} />
         <AuthProvider>
-          <InitialLoadingScreen />
+          <Suspense fallback={null}><RoutePreloader /></Suspense>
           <AnnouncementsProvider>
             {/* En-tête, pied de page et navigation : masqués sur la page de
                 lecture, où le lecteur occupe tout l'écran. */}

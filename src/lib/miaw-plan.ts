@@ -17,6 +17,7 @@
  */
 
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { getAdminOverrides } from "@/lib/catalogue-db";
 import type { AnimeSummary } from "@/lib/anime-types";
 import type { MediaType } from "@/lib/providers/types";
 
@@ -44,6 +45,7 @@ export type CatalogueEntry = {
 };
 
 export type CatalogueSort = "recent" | "az" | "rating";
+export type MiawNewRelease = AnimeSummary & { sourceUpdatedAt: number | null };
 
 type MiawDoc = CatalogueEntry & {
   _id: string;
@@ -106,8 +108,9 @@ async function fetchListPage(
   sort: CatalogueSort,
   page: number,
   signal?: AbortSignal,
+  site = SITE,
 ): Promise<CatalogueEntry[]> {
-  const url = `${SITE}/${kind}?sort=${sort}&page=${page}`;
+  const url = `${site}/${kind}?sort=${sort}&page=${page}`;
   try {
     const response = await fetch(url, {
       headers: { "User-Agent": UA, Accept: "text/html" },
@@ -552,6 +555,29 @@ async function withLogos(entries: CatalogueEntry[]): Promise<AnimeSummary[]> {
       if (url) summaries[index]!.logo = url;
     }),
   );
+  // Applique les overrides admin (affiche, bannière, logo, titre…) pour que les
+  // modifications saisies dans l'administration apparaissent partout.
+  try {
+    const overrides = await getAdminOverrides(entries.map((e) => e.id));
+    for (let i = 0; i < summaries.length; i++) {
+      const o = overrides.get(entries[i]!.id);
+      if (!o) continue;
+      const s = summaries[i]!;
+      summaries[i] = {
+        ...s,
+        titre: o.titre || s.titre,
+        synopsis: o.synopsis ?? s.synopsis,
+        affiche: o.affiche || s.affiche,
+        banniere: o.banniere || s.banniere,
+        logo: o.logo || s.logo,
+        genres: o.genres ?? s.genres,
+        autresNoms: o.autresNoms ?? s.autresNoms,
+        date: o.date || s.date,
+      };
+    }
+  } catch {
+    // ignore
+  }
   return summaries;
 }
 
@@ -617,9 +643,55 @@ export async function miawCataloguePage(options: {
  * Les nouveautés de Miaw : les fiches les plus récemment ajoutées à son
  * catalogue, séries et films mêlés.
  */
-export async function miawNewReleases(limit = 24): Promise<AnimeSummary[]> {
+export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
   const plan = await miawPlan("recent");
-  return withLogos(plan.slice(0, Math.max(1, Math.min(200, limit))));
+  const entries = plan.slice(0, Math.max(1, Math.min(200, limit)));
+  const summaries = await withLogos(entries);
+  const sourceDates = new Map<string, number>();
+
+  if (entries.length > 0) {
+    const sourceKeys = entries.map((entry) => `${entry.mediaType === "movie" ? "movie" : "series"}:${entry.slug}`);
+    try {
+      const db = await getDb();
+      const collection = db.collection<{ _id: string; updated: string | null }>(COLLECTIONS.miawCatalogue);
+      let docs = await collection.find(
+        { _id: { $in: sourceKeys } },
+        { projection: { _id: 1, updated: 1 } },
+      ).toArray();
+
+      // Si la copie du sitemap ne connaît pas ces ajouts, la relire au plus
+      // une fois par heure. L'heure affichée vient de Miaw, pas du démarrage.
+      const known = new Set(docs.map((doc) => doc._id));
+      const hasMissing = sourceKeys.some((key) => !known.has(key));
+      const refreshState = globalThis as typeof globalThis & { __miawSourceDateRefreshAt?: number };
+      if (hasMissing && Date.now() - (refreshState.__miawSourceDateRefreshAt ?? 0) >= 60 * 60_000) {
+        refreshState.__miawSourceDateRefreshAt = Date.now();
+        try {
+          const { refreshMiawCatalogue } = await import("./miaw-catalogue");
+          await refreshMiawCatalogue();
+          docs = await collection.find(
+            { _id: { $in: sourceKeys } },
+            { projection: { _id: 1, updated: 1 } },
+          ).toArray();
+        } catch {
+          // La date reste absente si le site source est temporairement inaccessible.
+        }
+      }
+
+      for (const doc of docs) {
+        const timestamp = doc.updated ? Date.parse(doc.updated) : Number.NaN;
+        if (Number.isFinite(timestamp) && timestamp > 0) sourceDates.set(doc._id, timestamp);
+      }
+    } catch {
+      // Ne pas empêcher l'affichage du catalogue quand la copie de dates échoue.
+    }
+  }
+
+  return summaries.map((summary, index) => {
+    const entry = entries[index]!;
+    const key = `${entry.mediaType === "movie" ? "movie" : "series"}:${entry.slug}`;
+    return { ...summary, sourceUpdatedAt: sourceDates.get(key) ?? null };
+  });
 }
 
 /** Les mieux notées du plan (`?sort=rating` chez Miaw). */
@@ -629,3 +701,107 @@ export async function miawTopRated(limit = 12): Promise<AnimeSummary[]> {
 }
 
 export const __miawPlanInternals = { parseMiawList, SITE };
+
+/** Complète le plan avec les cartes publiées hors des listes paginées. */
+export async function syncHomeTitles() {
+  const { homeUpdates } = await import("./miaw-updates");
+  const { getProviderConfig } = await import("./providers/config");
+  const config = await getProviderConfig("miaw");
+  if (config?.enabled === false) return;
+  const site = new URL(config?.site || SITE).origin;
+  const db = await getDb();
+  const state = db.collection<{ _id: string; series: number; movies: number; turn: number; offset?: number; retrySeries?: boolean; retryMovies?: boolean }>(COLLECTIONS.freshness);
+  const cursor = await state.findOne({ _id: "catalogue-pages" });
+  const turn = cursor?.turn ?? 0;
+  // Les premières pages captent les sorties. Le curseur parcourt le reste en continu.
+  const scan = async (kind: "series" | "movies") => {
+    const page = cursor?.[kind] || 2;
+    const [first, batch] = await Promise.all([1, page].map(n => fetchListPage(kind, "recent", n, undefined, site)));
+    // En fin de catalogue, recommencer le parcours. Réessayer une page vide une fois.
+    const empty = !batch.length && first.length > 0;
+    const retry = kind === "series" ? cursor?.retrySeries : cursor?.retryMovies;
+    const next = empty ? (retry ? 2 : page) : !batch.length ? page : page >= MAX_PAGES || batch.length < 3 ? 2 : page + 1;
+    return { first, batch, next, retry: empty && !retry };
+  };
+  const [home, tv, films] = await Promise.all([homeUpdates(true), scan("series"), scan("movies")]);
+  const { episodes } = home;
+  const recentTitles = Array.from({ length: Math.max(tv.first.length, films.first.length) },
+    (_, i) => [tv.first[i], films.first[i]]).flat().filter(Boolean);
+  const titles = [...new Map([...recentTitles, ...home.titles, ...tv.batch, ...films.batch, ...tv.first, ...films.first]
+    .map(entry => [entry.id, entry])).values()];
+  if (!titles.length) throw new Error("Aucune fiche reçue");
+  const collection = await miawPlanCollection();
+  if (tv.first.length >= 20 && films.first.length >= 20) {
+    await collection.bulkWrite(recentTitles.map((entry, rank) => ({
+      updateOne: { filter: { _id: "recent:" + entry.id }, update: { $set: { ...entry,
+        sort: "recent" as const, rank: rank - 100, seen: Date.now() } }, upsert: true },
+    })), { ordered: false });
+    await collection.updateMany({ sort: "recent", rank: { $lt: 0 }, id: { $nin: recentTitles.map(e => e.id) } },
+      { $set: { rank: 1000000 } });
+    delete memory().lists.recent;
+  }
+  const result = await collection.bulkWrite(titles.map((title, index) => ({
+    updateOne: {
+      filter: { _id: "all:" + title.id },
+      update: { $setOnInsert: { ...title, sort: "all" as const, rank: Number.MAX_SAFE_INTEGER - 2000 + index,
+        seen: Date.now(), via: "home" } },
+      upsert: true,
+    },
+  })), { ordered: false });
+  if (result.upsertedCount) delete memory().lists.all;
+  const { catalogueCollection } = await import("./catalogue-db");
+  const { documentFromPlan } = await import("./miaw-fiches");
+  const catalogue = await catalogueCollection();
+  const existing = new Set((await catalogue.find({ id: { $in: titles.map(t => t.id) } },
+    { projection: { id: 1 } }).toArray()).map(t => t.id));
+  const recent = new Set(episodes.map(e => e.id));
+  const missing = titles.filter(t => !existing.has(t.id))
+    .sort((a,b) => Number(recent.has(b.id)) - Number(recent.has(a.id))).slice(0, 30);
+  let enriched = 0;
+  for (let i = 0; i < missing.length; i += 4) {
+    await Promise.all(missing.slice(i, i + 4).map(async title => {
+      const doc = await documentFromPlan(title);
+      if (!doc) return;
+      const write = await catalogue.updateOne({ id: title.id }, { $setOnInsert: doc }, { upsert: true });
+      enriched += write.upsertedCount;
+    }));
+  }
+  if (enriched || result.upsertedCount) (await import("./animes")).clearAnimeCaches();
+  const { collectSeasons } = await import("./miaw-seasons");
+  const preferred = new Map(episodes.map(e => [e.id, e.season]));
+  const batch = new Map<string, CatalogueEntry>();
+  const rotate = (items: CatalogueEntry[], limit: number) => {
+    for (let i = 0; i < Math.min(limit, items.length); i++) {
+      const entry = items[(turn * limit + i) % items.length];
+      batch.set(entry.id, entry);
+    }
+  };
+  const byId = new Map(titles.map(t => [t.id, t]));
+  const latest = [...preferred.keys()].map(id => byId.get(id)).filter((t): t is CatalogueEntry => !!t);
+  for (const entry of latest.slice(0, 3)) batch.set(entry.id, entry);
+  rotate(latest.slice(3), 6);
+  rotate(tv.first, 3);
+  // Rattrapage des séries du plan qui ne passent plus sur l’accueil.
+  const background = await collection.find({ sort: "all", mediaType: "tv", slug: { $ne: "" } })
+    .sort({ id: 1 }).skip((cursor?.offset ?? 0)).limit(4).toArray();
+  for (const entry of background) batch.set(entry.id, entry);
+  const budget = AbortSignal.timeout(60000);
+  let newEpisodes = 0, failures = 0;
+  const pending = [...batch.values()];
+  await Promise.all(Array.from({ length: 3 }, async () => {
+    while (pending.length && !budget.aborted) {
+      const entry = pending.shift()!;
+      try {
+        const count = await collectSeasons(site, entry, preferred.get(entry.id), budget);
+        newEpisodes += count;
+      }
+      catch { failures++; }
+    }
+  }));
+  const stats = { inserted: result.upsertedCount, enriched, newEpisodes, failures: failures + pending.length };
+  await state.updateOne({ _id: "catalogue-pages" }, { $set: {
+    series: tv.next, movies: films.next, retrySeries: tv.retry, retryMovies: films.retry, turn: turn + 1,
+    offset: background.length < 4 ? 0 : (cursor?.offset ?? 0) + 4, lastRun: new Date(), stats,
+  } }, { upsert: true });
+  return stats;
+}

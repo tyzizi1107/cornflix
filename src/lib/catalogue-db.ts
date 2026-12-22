@@ -9,8 +9,10 @@
  */
 
 import type { AnimeSummary } from "@/lib/anime-types";
+import { classifyMediaType } from "@/lib/anime-types";
 import type { Db } from "mongodb";
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { TMDB_OVERVIEW_FALLBACK } from "@/lib/tmdb-overview";
 
 /** Document tel qu'écrit par `scripts/sync-catalogue.mjs`. */
 /** Corrections saisies dans l'administration, appliquées par-dessus TMDB. */
@@ -43,6 +45,7 @@ export type AdminOverride = {
 };
 
 export type CatalogueDocument = {
+  miawSeasons?: Record<string, import("./miaw-seasons").SeasonCopy>;
   adminOverride?: AdminOverride | null;
   /**
    * Fiche créée depuis le plan Miaw (`src/lib/miaw-fiches.ts`) : ni saisons ni
@@ -184,8 +187,11 @@ export function summaryFromDocument(document: CatalogueDocument): AnimeSummary {
     autresNoms: [...new Set(autresNoms)].filter((name) => name.toLowerCase() !== document.title.toLowerCase()),
     // `format` arrive de plusieurs imports ("Film", "movie", "FILM") : on
     // normalise, sinon un film gardait le badge « Série animée ».
-    type: /^film$/i.test(String(document.format ?? "").trim()) || /^movie$/i.test(String(document.format ?? "").trim()) ? "movie" : "tv",
-    synopsis: document.synopsis ?? "",
+    type: classifyMediaType(
+      /^film$|^movie$/i.test(String(document.format ?? "").trim()) || /^movie-/i.test(document.id) ? "movie" : "tv",
+      document.genres ?? [],
+    ),
+    synopsis: document.synopsis?.trim() || TMDB_OVERVIEW_FALLBACK,
     affiche: document.affiche ?? document.afficheSmall ?? null,
     banniere: document.banniere ?? document.affiche ?? null,
     logo: null,
@@ -355,6 +361,22 @@ export async function listCatalogue(options: {
 export async function getCatalogueDocument(id: string): Promise<CatalogueDocument | null> {
   const col = await collection();
   return col.findOne({ id: id.trim() });
+}
+
+/** Lit les overrides admin pour une liste d'ids (pour appliquer dans les listes Miaw). */
+export async function getAdminOverrides(ids: string[]): Promise<Map<string, AdminOverride>> {
+  const result = new Map<string, AdminOverride>();
+  if (ids.length === 0) return result;
+  try {
+    const col = await collection();
+    const docs = await col.find({ id: { $in: ids } }, { projection: { id: 1, adminOverride: 1 } }).toArray();
+    for (const doc of docs) {
+      if (doc.adminOverride) result.set(doc.id, doc.adminOverride);
+    }
+  } catch {
+    // ignore
+  }
+  return result;
 }
 
 export async function getCatalogueDocuments(ids: string[]): Promise<CatalogueDocument[]> {

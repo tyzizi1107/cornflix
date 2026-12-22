@@ -254,7 +254,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
       {formOpen && (
         <form
           onSubmit={submit}
-          className="rounded-2xl border border-brand/25 bg-panel/70 p-5 shadow-[0_30px_80px_-40px_rgba(124,92,255,0.6)] sm:p-6"
+          className="rounded-2xl border border-brand/25 bg-panel/70 p-5 shadow-lg sm:p-6"
         >
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-white">
@@ -336,7 +336,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
                   type="checkbox"
                   checked={form.active}
                   onChange={(event) => setField("active", event.target.checked)}
-                  className="h-4 w-4 accent-[#7c5cff]"
+                  className="h-4 w-4 accent-brand"
                 />
                 Active
               </label>
@@ -345,7 +345,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
                   type="checkbox"
                   checked={form.pinned}
                   onChange={(event) => setField("pinned", event.target.checked)}
-                  className="h-4 w-4 accent-[#7c5cff]"
+                  className="h-4 w-4 accent-brand"
                 />
                 Épinglée
               </label>

@@ -1,27 +1,20 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap");
 @import "tailwindcss";
 
 @theme {
-  /* ---------------------------------------------------------------------
-     Palette « encre et violet ».
-     Fond presque noir à reflet violet, surfaces en dégradé de gris froids,
-     un seul accent violet réservé aux actions. Le rose sert de repère
-     secondaire (notes, nouveautés), jamais de fond de bouton.
-     --------------------------------------------------------------------- */
-  --color-bg: #090511;
-  --color-bg-soft: #0e0c16;
-  --color-panel: #14111f;
-  --color-panel-2: #1b1729;
-  --color-line: #ffffff14;
-  --color-ink: #f6f4fb;
-  --color-muted: #a79db7;
-  --color-brand: #41009a;
-  --color-brand-2: #a463ff;
-  --color-accent: #e879c7;
+  --color-bg: #100e0f;
+  --color-bg-soft: #171415;
+  --color-panel: #201b1c;
+  --color-panel-2: #302728;
+  --color-line: #ffdede24;
+  --color-ink: #fffafa;
+  --color-muted: #c9bfc0;
+  --color-brand: #a51120;
+  --color-brand-2: #ff9797;
+  --color-accent: #ffabab;
 
-  --font-sans: "Inter", "Segoe UI Variable Text", ui-sans-serif, system-ui, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  --font-display: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", "Segoe UI Variable Text", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Outfit", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
 
   /* Une seule échelle d'espacement, jamais improvisée. */
   --space-1: 4px;
@@ -43,13 +36,15 @@
 
 html[data-theme="light"] {
   color-scheme: light;
-  --color-bg: #faf8fd;
-  --color-bg-soft: #f2eefb;
-  --color-panel: #ffffff;
-  --color-panel-2: #f0eafb;
-  --color-line: #2a1a4a1f;
-  --color-ink: #1d1630;
-  --color-muted: #6b6280;
+  --color-bg: #fbf8f8;
+  --color-bg-soft: #f5eeee;
+  --color-panel: #fff;
+  --color-panel-2: #f1e5e6;
+  --color-line: #46161c29;
+  --color-ink: #251719;
+  --color-muted: #665356;
+  --color-brand-2: #95111c;
+  --color-accent: #891521;
 }
 
 html[data-text-size="large"] {
@@ -63,7 +58,7 @@ html[data-contrast="high"] {
 
 html[data-theme="light"][data-contrast="high"] {
   --color-muted: #514a5d;
-  --color-line: #21152f45;
+  --color-line: #392f1d45;
 }
 
 
@@ -114,7 +109,23 @@ html[data-theme="light"] button[class*="bg-gradient"][class*="text-white"] {
 }
 
 html[data-theme="light"] [class*="border-white/"] {
-  border-color: #21152f20;
+  border-color: #392f1d20;
+}
+
+/* Les choix actifs et les interrupteurs conservent leur contraste dans les deux thèmes. */
+.account-view button[aria-pressed][data-choice] {
+  border-radius: 0.875rem;
+  font-size: 0.875rem;
+  min-height: 2.75rem;
+  text-align: center;
+}
+.account-view button[aria-pressed][data-choice]:hover {
+  background: white;
+  border-color: white;
+  color: var(--color-brand);
+}
+.account-view button[role="switch"]:focus-visible {
+  outline-offset: 3px;
 }
 
 @keyframes av-fade-up {
@@ -177,7 +188,7 @@ html[data-theme="light"] [class*="border-white/"] {
 
   ::selection {
     background-color: color-mix(in srgb, var(--color-brand) 70%, transparent);
-    color: #0a0a0a;
+    color: #fff;
   }
 
   :focus-visible {
@@ -229,11 +240,6 @@ html[data-theme="light"] [class*="border-white/"] {
   }
 }
 
-@utility glow-brand {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-brand) 35%, transparent),
-    0 18px 44px -24px color-mix(in srgb, var(--color-brand) 70%, transparent);
-}
-
 @utility eyebrow {
   font-size: 11px;
   font-weight: 600;
@@ -262,7 +268,7 @@ html[data-theme="light"] [class*="border-white/"] {
   }
 
   select.av-select option {
-    background-color: #17131f;
+    background-color: var(--color-panel-2);
     color: #f5f5f4;
   }
 }
@@ -367,7 +373,7 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-range::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
+  background: linear-gradient(to right, var(--color-brand) var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
 }
 .player-range::-moz-range-track {
   height: 6px;
@@ -377,7 +383,7 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-range::-moz-range-progress {
   height: 6px;
   border-radius: 9999px;
-  background: #7c3aed;
+  background: var(--color-brand);
 }
 .player-range::-webkit-slider-thumb {
   appearance: none;
@@ -400,7 +406,7 @@ html[data-theme="light"] [class*="border-white/"] {
   background: #fff;
 }
 .player-range:focus-visible {
-  outline: 2px solid #a855f7;
+  outline: 2px solid var(--color-brand);
   outline-offset: 3px;
 }
 
@@ -447,7 +453,7 @@ html[data-theme="light"] [class*="border-white/"] {
 
 /* ---------------------------------------------------------------------------
    Lecteur : jauge de volume — mêmes couleurs que la barre de progression
-   (piste #D9D9D9, remplissage #41009A), à l'horizontale dans son panneau.
+   (piste #D9D9D9, remplissage var(--color-brand)), à l'horizontale dans son panneau.
 --------------------------------------------------------------------------- */
 .player-volume {
   -webkit-appearance: none;
@@ -462,10 +468,10 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-volume::-webkit-slider-runnable-track {
   height: 10px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #41009a var(--level, 100%), #3f3f46 var(--level, 100%));
+  background: linear-gradient(to right, var(--color-brand) var(--level, 100%), #3f3f46 var(--level, 100%));
 }
 .player-volume::-moz-range-track { height: 10px; border-radius: 9999px; background: #3f3f46; }
-.player-volume::-moz-range-progress { height: 10px; border-radius: 9999px; background: #41009a; }
+.player-volume::-moz-range-progress { height: 10px; border-radius: 9999px; background: var(--color-brand); }
 .player-volume::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -473,7 +479,7 @@ html[data-theme="light"] [class*="border-white/"] {
   width: 10px;
   margin-top: 0;
   border-radius: 9999px;
-  background: #41009a;
+  background: var(--color-brand);
   border: 0;
   box-shadow: none;
 }
@@ -482,9 +488,9 @@ html[data-theme="light"] [class*="border-white/"] {
   width: 14px;
   border: 0;
   border-radius: 9999px;
-  background: #41009a;
+  background: var(--color-brand);
 }
-.player-volume:focus-visible { outline: 2px solid #a978f5; outline-offset: 2px; }
+.player-volume:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
 
 /* ---------------------------------------------------------------------------
    Lecteur : barre de progression (remplissage violet de la marque, piste
@@ -498,14 +504,14 @@ html[data-theme="light"] [class*="border-white/"] {
   background: transparent;
   cursor: pointer;
 }
-/* Piste 8 px GRISE (pas blanche) sous le violet, jouée #41009A, pastille 20 px. */
+/* Piste 8 px GRISE (pas blanche) sous le violet, jouée var(--color-brand), pastille 20 px. */
 .player-progress::-webkit-slider-runnable-track {
   height: 8px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #41009a var(--played, 0%), #4a4a52 var(--played, 0%));
+  background: linear-gradient(to right, var(--color-brand) var(--played, 0%), #4a4a52 var(--played, 0%));
 }
 .player-progress::-moz-range-track { height: 8px; border-radius: 9999px; background: #4a4a52; }
-.player-progress::-moz-range-progress { height: 8px; border-radius: 9999px; background: #41009a; }
+.player-progress::-moz-range-progress { height: 8px; border-radius: 9999px; background: var(--color-brand); }
 .player-progress::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -513,7 +519,7 @@ html[data-theme="light"] [class*="border-white/"] {
   width: 20px;
   margin-top: -6px;
   border-radius: 9999px;
-  background: #41009a;
+  background: var(--color-brand);
   border: 0;
   box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);
 }
@@ -522,11 +528,11 @@ html[data-theme="light"] [class*="border-white/"] {
   width: 20px;
   border: 0;
   border-radius: 9999px;
-  background: #41009a;
+  background: var(--color-brand);
   box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);
 }
 .player-progress:focus-visible {
-  outline: 2px solid #a978f5;
+  outline: 2px solid var(--color-brand);
   outline-offset: 4px;
 }
 
@@ -541,7 +547,7 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-slider::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 9999px;
-  background: linear-gradient(to right, #7c3aed var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
+  background: linear-gradient(to right, var(--color-brand) var(--played, 0%), rgba(200, 200, 210, 0.35) var(--played, 0%));
 }
 .player-slider::-moz-range-track {
   height: 5px;
@@ -551,7 +557,7 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-slider::-moz-range-progress {
   height: 5px;
   border-radius: 9999px;
-  background: #7c3aed;
+  background: var(--color-brand);
 }
 .player-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -560,15 +566,15 @@ html[data-theme="light"] [class*="border-white/"] {
   width: 14px;
   margin-top: -4.5px;
   border-radius: 9999px;
-  background: #7c3aed;
-  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.25);
+  background: var(--color-brand);
+  box-shadow: 0 0 0 3px var(--color-line);
 }
 .player-slider::-moz-range-thumb {
   height: 14px;
   width: 14px;
   border: 0;
   border-radius: 9999px;
-  background: #7c3aed;
+  background: var(--color-brand);
 }
 .player-slider--thin::-webkit-slider-runnable-track {
   height: 3px;
@@ -579,7 +585,7 @@ html[data-theme="light"] [class*="border-white/"] {
   margin-top: -3.5px;
 }
 .player-slider:focus-visible {
-  outline: 2px solid #a978f5;
+  outline: 2px solid var(--color-brand);
   outline-offset: 4px;
 }
 
@@ -588,9 +594,107 @@ html[data-theme="light"] [class*="border-white/"] {
   85%, 100% { transform: translateY(var(--shift)); }
 }
 
-/* Écran d'arrivée : caché tant que le script d'amorçage ne l'a pas demandé,
-   pour ne jamais voir le site clignoter derrière lui. */
-html:not([data-splash]) .av-splash { display: none; }
+/* Volet des épisodes du lecteur : glissement doux depuis la droite. */
+@keyframes av-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes av-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.player-episode-panel {
+  animation: av-panel-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.player-episode-backdrop {
+  animation: av-backdrop-in 220ms ease both;
+}
+
+/* Accueil : rythme de plateforme, classement et cartes éditoriales. */
+#accueil-sections {
+  padding-bottom: 2rem;
+}
+#accueil-sections > div > section {
+  margin-block: 0.25rem;
+}
+.home-top-ten .no-scrollbar {
+  gap: 0.25rem;
+  align-items: flex-end;
+}
+.home-ranked-card {
+  display: block;
+  width: 148px;
+  flex: 0 0 148px;
+  scroll-snap-align: start;
+}
+.home-top-ten .no-scrollbar { gap: 1.25rem; }
+.home-rank-number {
+  position: absolute;
+  z-index: 2;
+  top: 0.45rem;
+  left: 0.5rem;
+  color: #f4f4f4;
+  font-size: 2.7rem;
+  font-weight: 900;
+  line-height: 0.78;
+  letter-spacing: -0.08em;
+  -webkit-text-stroke: 1px #111;
+  text-shadow: 0 2px 12px #000;
+  pointer-events: none;
+}
+.home-rank-poster {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 0.74;
+  overflow: hidden;
+  border: 1px solid #ffffff20;
+  border-radius: 1.15rem;
+  background: var(--color-panel);
+  box-shadow: 0 12px 30px #0006;
+}
+.home-rank-title {
+  display: block;
+  margin-top: 0.65rem;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-rank-meta {
+  display: block;
+  margin-top: 0.2rem;
+  overflow: hidden;
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-ranked-card * { transition-duration: 0.01ms !important; }
+}
+@media (max-width: 640px) {
+  .home-top-ten .no-scrollbar { gap: 0.75rem; }
+  .home-ranked-card { width: 148px; flex-basis: 148px; }
+  .home-rank-number { top: 0.4rem; left: 0.4rem; font-size: 2.25rem; }
+  .home-rank-title { font-size: 0.8rem; }
+}
+@media (min-width: 641px) {
+  .home-ranked-card { width: 190px; flex-basis: 190px; }
+}
+@media (min-width: 1024px) {
+  .home-ranked-card { width: calc((100% - 80px) / 5); flex-basis: calc((100% - 80px) / 5); }
+}
 
 /* Sous-titres du lecteur.
    Les VTT de Vidzy enveloppent chaque réplique dans <b><i>, et Chrome rend
@@ -618,4 +722,57 @@ video::cue, video::cue(*), video::cue(b), video::cue(i) {
   text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 4px #000 !important;
 }
 
+/* Aspect commun des listes et sélecteurs ouverts : reprend le menu des saisons
+   du lecteur, y compris pour les menus natifs du navigateur. */
+select option, [role="listbox"] {
+  background-color: var(--color-panel);
+  border-color: var(--color-line);
+  color: var(--color-ink);
+}
+
+select option:checked, [role="option"][aria-selected="true"], .cf-tag {
+  background-color: var(--color-brand);
+  color: white;
+}
+
+:is(button, a).bg-brand,
+button[aria-pressed="true"][class~="aria-pressed:bg-brand"],
+.cf-tag {
+  transition: background-color 160ms, color 160ms, border-color 160ms;
+}
+
+@media (hover: hover) {
+  html :is(button:enabled, a).bg-brand:hover,
+  html button:enabled[class~="aria-pressed:bg-brand"]:hover,
+  html button:enabled[class~="aria-checked:bg-brand"]:hover,
+  html [role="option"]:hover,
+  html a:hover .cf-tag,
+  html .cf-tag:hover {
+    background-color: white;
+    background-image: none;
+    color: var(--color-brand);
+    filter: none;
+  }
+}
+
+/* Le texte incrusté sur les affiches garde son contraste en mode clair. */
+html[data-theme="light"] .hero-canvas {
+  --color-muted: #c8cbd8;
+  --color-ink: #fffafa;
+  --color-brand-2: #ff9797;
+}
+
+html[data-theme="light"] .hero-canvas :is(h1, [class~="text-white"]) {
+  color: #fff;
+}
+
+/* La taille de la carte reste stable pendant le chargement de chaque vignette. */
+:has(> img[data-thumbnail="pending"]) { background-color: #000; }
+img[data-thumbnail="pending"] { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  img[data-thumbnail="ready"] { animation: thumbnail-in 200ms ease-out; }
+  @keyframes thumbnail-in { from { opacity: 0; } to { opacity: 1; } }
+}
+
+body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display: none; }
 

@@ -1,24 +1,46 @@
 "use client";
 
 import Link from "next/link";
+import { PendingPage } from "./pending-page";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AnnouncementBell } from "@/components/announcements/announcement-bell";
 import { AccountMenu } from "@/components/auth/account-menu";
 import { BrandLogo } from "@/components/brand-logo";
+import { MobileNav } from "@/components/mobile-nav";
 import { SearchPopup } from "@/components/search-popup";
+import { ActorDialog } from "@/components/actor-popup";
 import { cn } from "@/lib/utils";
 
 export function SiteHeader() {
   const pathname = usePathname();
   // La recherche est une fenêtre par-dessus la page, pas une page à part.
-  const [searchOpen, setSearchOpen] = useState(false);
-  // Arrivée par l'adresse `/recherche` : la fenêtre s'ouvre puis l'adresse
-  // revient à l'accueil (voir `search-open.tsx`).
+  const [searchQuery, setSearchQuery] = useState<string | null>(null);
+  // Fiche acteur ouverte comme la recherche : en fenêtre par-dessus la page.
+  // Arrivée par l'adresse `/acteur/<id>`, elle s'ouvre puis l'adresse revient à
+  // l'accueil (voir `actor-open.tsx`).
+  const [actor, setActor] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
-    const onSearch = () => setSearchOpen(true);
+    const onSearch = (event: Event) => setSearchQuery((event as CustomEvent).detail?.query ?? "");
+    const onActor = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { id?: string; name?: string } | undefined;
+      if (detail?.id) setActor({ id: detail.id, name: detail.name ?? "" });
+    };
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchQuery(current => current === null ? "" : null);
+      }
+    };
+    window.addEventListener("keydown", shortcut);
     window.addEventListener("animevision:search", onSearch);
-    return () => window.removeEventListener("animevision:search", onSearch);
+    window.addEventListener("animevision:actor", onActor);
+    return () => {
+      window.removeEventListener("animevision:search", onSearch);
+      window.removeEventListener("animevision:actor", onActor);
+      window.removeEventListener("keydown", shortcut);
+    };
   }, []);
   const [scrolled, setScrolled] = useState(false);
 
@@ -39,21 +61,30 @@ export function SiteHeader() {
   return (
     <header
       className={cn(
-        "fixed inset-x-0 top-0 z-40 transition-all duration-300",
+        "fixed inset-x-0 top-0 z-40 border-b border-line backdrop-blur-xl transition-colors duration-300",
         scrolled
-          ? "bg-bg/85 backdrop-blur-xl"
-          : "bg-bg/85",
+          ? "bg-bg/95"
+          : "bg-bg/70",
       )}
     >
-      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:pl-6 lg:pr-3">
+      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-10">
         <div className="flex items-center gap-8">
-          <Link href="/" className="group flex items-center" aria-label="AnimeVision, accueil">
-            <span className="transition duration-300 group-hover:scale-105">
+          <Link href="/" prefetch={false} className="group flex items-center" aria-label="CornFlix, accueil">
+            <PendingPage href="/" />
+            <span className="transition duration-300 group-hover:scale-105 lg:hidden">
               <BrandLogo size="compact" priority />
             </span>
+            <Image
+              src="/images/cornflix-wordmark.svg"
+              alt=""
+              width={172}
+              height={44}
+              priority
+              className="hidden h-9 w-[140px] transition duration-300 group-hover:scale-[1.03] lg:block"
+            />
           </Link>
 
-          <nav aria-label="Navigation du site" className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-12 lg:flex">
+          <nav aria-label="Navigation du site" className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-panel/75 p-1.5 lg:flex">
             {NAV_ITEMS.map((item) => {
               const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
               // « Recherche » ouvre la fenêtre de recherche (maquette 257:183),
@@ -63,12 +94,12 @@ export function SiteHeader() {
                   <button
                     key={item.href}
                     type="button"
-                    onClick={() => setSearchOpen(true)}
+                    aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearchQuery("")}
                     className={cn(
-                      "relative py-2 text-sm transition",
+                      "rounded-full px-4 py-2 text-sm transition-colors",
                       active
-                        ? "font-semibold text-white after:absolute after:inset-x-0 after:-bottom-1 after:h-[3px] after:rounded-sm after:bg-[#7b38d4]"
-                        : "font-medium text-[#bdb6cb] hover:text-white",
+                        ? "bg-brand font-semibold text-white"
+                        : "font-medium text-muted hover:bg-white hover:text-brand",
                     )}
                   >
                     {item.label}
@@ -79,33 +110,33 @@ export function SiteHeader() {
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={false}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "relative py-2 text-sm transition",
+                    "rounded-full px-4 py-2 text-sm transition-colors",
                     active
-                      ? "font-semibold text-white after:absolute after:inset-x-0 after:-bottom-1 after:h-[3px] after:rounded-sm after:bg-[#7b38d4]"
-                      : "font-medium text-[#bdb6cb] hover:text-white",
+                      ? "bg-brand font-semibold text-white"
+                      : "font-medium text-muted hover:bg-white hover:text-brand",
                   )}
                 >
                   {item.label}
+                  <PendingPage href={item.href} />
                 </Link>
               );
             })}
           </nav>
         </div>
 
-        <div className="flex items-center gap-1.5 -mr-1">
-          <Link
-            href="/ma-liste"
-            className="mr-6 hidden text-sm font-medium text-[#bdb6cb] transition hover:text-white sm:block"
-          >
-            Ma liste
-          </Link>
+        <div className="flex items-center gap-2 sm:gap-3">
+          {/* Sous `lg`, les liens du centre sont masqués : ce bouton les
+              remplace, sinon le site n'a plus aucune navigation sur mobile. */}
+          <MobileNav />
           <AnnouncementBell />
-          <div className="translate-x-3"><AccountMenu /></div>
+          <AccountMenu />
         </div>
       </div>
-      <SearchPopup open={searchOpen} onClose={() => setSearchOpen(false)} />
+      {searchQuery !== null && <SearchPopup initialQuery={searchQuery} onClose={() => setSearchQuery(null)} />}
+      {actor && <ActorDialog id={actor.id} name={actor.name} close={() => setActor(null)} />}
     </header>
   );
 }

@@ -4,14 +4,13 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import {
-  BookmarkIcon,
   GridIcon,
   LogoutIcon,
   SettingsIcon,
   ShieldIcon,
   UserIcon,
 } from "@/components/icons";
-import { FigChevronDownIcon, FigUserIcon } from "@/components/figma-icons";
+import { FigChevronDownIcon, FigListPlusIcon, FigUserIcon } from "@/components/figma-icons";
 import { avatarImageSrc } from "@/lib/avatar";
 import { cn } from "@/lib/utils";
 
@@ -46,7 +45,7 @@ export function AccountMenu() {
         href="/connexion"
         aria-label="Se connecter"
         title="Se connecter"
-        className="flex items-center text-[#bdb6cb] transition hover:text-white"
+        className="flex items-center text-muted transition hover:text-white"
       >
         <FigUserIcon className="h-[25px] w-[25px]" />
       </Link>
@@ -61,7 +60,7 @@ export function AccountMenu() {
         aria-label="Ouvrir le menu du compte"
         aria-expanded={open}
         aria-haspopup="menu"
-        className="inline-flex items-center text-[#bdb6cb] transition hover:text-white"
+        className="inline-flex items-center text-muted transition hover:text-white"
       >
         <img
           src={avatarImageSrc(user.avatar)}
@@ -80,7 +79,7 @@ export function AccountMenu() {
             <p className="truncate text-sm font-semibold text-white">{user.name}</p>
             <p className="truncate text-[11px] text-muted">{user.email}</p>
             {user.role === "admin" && (
-              <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-brand/40 bg-brand/15 px-2 py-0.5 text-[10px] font-semibold text-brand-2">
+              <span className="mt-2 inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-white/70">
                 <ShieldIcon className="h-3 w-3" />
                 Administrateur
               </span>
@@ -95,7 +94,7 @@ export function AccountMenu() {
           <MenuLink
             href="/ma-liste"
             onSelect={() => setOpen(false)}
-            icon={<BookmarkIcon className="h-4 w-4" />}
+            icon={<FigListPlusIcon className="size-5" />}
           >
             Ma liste
           </MenuLink>
@@ -112,7 +111,7 @@ export function AccountMenu() {
               onSelect={() => setOpen(false)}
               icon={<GridIcon className="h-4 w-4" />}
             >
-              Gérer AnimeVision
+              Gérer CornFlix
             </MenuLink>
           )}
 

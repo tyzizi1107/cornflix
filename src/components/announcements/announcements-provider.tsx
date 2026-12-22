@@ -33,10 +33,10 @@ export type SiteNotice = {
 
 const AnnouncementsContext = createContext<AnnouncementsState | null>(null);
 
-function readDismissed(): string[] {
+function readDismissed(key: string): string[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(DISMISSED_KEY);
+    const raw = window.localStorage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
   } catch {
@@ -45,7 +45,10 @@ function readDismissed(): string[] {
 }
 
 export function AnnouncementsProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  const key = DISMISSED_KEY + "." + (user?.id ?? "guest");
+  const [loadedKey, setLoadedKey] = useState("");
+  const generation = useRef(0);
   const { watchlist } = useLibrary();
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [episodes, setEpisodes] = useState<RecentEpisode[]>([]);
@@ -56,10 +59,12 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   const testTimer = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
+    const run = ++generation.current;
     const tasks: Promise<void>[] = [fetch("/api/annonces", { cache: "no-store" })
       .then(async (response) => {
         if (response.ok) {
           const data = await response.json() as { announcements?: Announcement[] };
+          if (run !== generation.current) return;
           setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
         }
       })
@@ -76,6 +81,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
         .then(async (response) => {
           if (!response.ok) return;
           const data = await response.json() as { episodes?: RecentEpisode[]; animes?: AnimeSummary[] };
+          if (run !== generation.current) return;
           setEpisodes(Array.isArray(data.episodes) ? data.episodes : []);
           setRecentAnime(Array.isArray(data.animes) ? data.animes : []);
         })
@@ -85,20 +91,22 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
       setRecentAnime([]);
     }
     await Promise.all(tasks);
-    setReady(true);
-  }, [user?.id, user?.preferences.notifications.newEpisodes, user?.preferences.notifications.newsletter, watchlist]);
+    if (run === generation.current) { setReady(true); setLoadedKey(key); }
+  }, [key, user?.id, user?.preferences.notifications.newEpisodes, user?.preferences.notifications.newsletter, watchlist]);
 
   useEffect(() => {
-    setDismissed(readDismissed());
+    if (loading) return;
+    setDismissed([...new Set([...readDismissed(DISMISSED_KEY), ...readDismissed(key)])]);
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5 * 60_000);
     const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
     return () => {
+      generation.current++;
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [refresh]);
+  }, [refresh, loading, key]);
 
   useEffect(() => () => {
     if (testTimer.current !== null) window.clearInterval(testTimer.current);
@@ -112,19 +120,19 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
       return;
     }
     setDismissed((current) => {
-      const next = Array.from(new Set([...current, id])).slice(-50);
+      const next = Array.from(new Set([...readDismissed(key), ...current, id]));
       try {
-        window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
+        window.localStorage.setItem(key, JSON.stringify(next));
       } catch {
         /* mode privé */
       }
       return next;
     });
-  }, []);
+  }, [key]);
 
   const testNotifications = useCallback(() => {
     const samples: SiteNotice[] = [
-      { id: "test-announcement", kind: "test", title: "Test · Annonce du site", body: "Les annonces actives apparaissent ici. Un administrateur publie leur contenu sur AnimeVision.", href: "/annonces" },
+      { id: "test-announcement", kind: "test", title: "Test · Annonce du site", body: "Les annonces actives apparaissent ici. Un administrateur publie leur contenu sur CornFlix.", href: "/annonces" },
       { id: "test-episode", kind: "test", title: "Test · Nouvel épisode", body: "One Piece · Épisode 1 vient d’être ajouté à ta liste suivie.", href: "/catalogue" },
       { id: "test-monthly", kind: "test", title: "Test · Sélection mensuelle", body: "Ta sélection du mois est prête : de nouveaux animés à découvrir dans le catalogue.", href: "/catalogue" },
     ];
@@ -183,7 +191,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
       if (!dismissed.includes(id)) result.push({
         id,
         kind: "monthly",
-        title: "Sélection mensuelle AnimeVision",
+        title: "Sélection mensuelle CornFlix",
         body: `${recentAnime.length} nouveautés sont à découvrir ce mois-ci.`,
         href: "/catalogue?sort=recent",
       });
@@ -192,8 +200,8 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   }, [announcements, dismissed, episodes, recentAnime, user, watchlist]);
 
   const value = useMemo<AnnouncementsState>(
-    () => ({ announcements, notices, testNotice, ready, dismissed, dismiss, refresh, testNotifications }),
-    [announcements, notices, testNotice, ready, dismissed, dismiss, refresh, testNotifications],
+    () => ({ announcements, notices, testNotice, ready: ready && !loading && loadedKey === key, dismissed, dismiss, refresh, testNotifications }),
+    [key, loadedKey, loading, announcements, notices, testNotice, ready, dismissed, dismiss, refresh, testNotifications],
   );
 
   return (

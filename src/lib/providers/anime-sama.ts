@@ -33,7 +33,8 @@ const BASE_URL = "https://animes-sama.fr";
 const BASE_ALTERNATE = "https://anime-sama.to";
 const alternatePaths = new Map<string, boolean>();
 
-async function resolveSeasonBase(path: string, signal: AbortSignal): Promise<string> {
+async function resolveSeasonBase(path: string, signal: AbortSignal, site?: string): Promise<string> {
+  if (site) return site;
   const known = alternatePaths.get(path);
   if (known === true) return BASE_ALTERNATE;
   if (known === false) return BASE_URL;
@@ -240,7 +241,7 @@ async function editionZone(slug: string, ctx: ProviderContext, signal: AbortSign
   const date = (ctx.firstAirDate ?? ctx.year ?? "").slice(0, 7);
   // La longueur de la fiche fait partie de la clé : 2016 a 2 saisons de 12,
   // 1997 une seule de 25.
-  const key = `${slug}:${date}:${(ctx.seasonLengths ?? []).join("-")}`;
+  const key = `${ctx.providerSite ?? BASE_URL}:${slug}:${date}:${(ctx.seasonLengths ?? []).join("-")}`;
   if (editionSeasonCache.has(key)) return editionSeasonCache.get(key) ?? null;
   // Nombre d'épisodes de l'édition demandée (fiche TMDB) : Berserk 1997 en a
   // 25 sur le site, la série de 2016 en a 24 et le Memorial 13.
@@ -249,10 +250,10 @@ async function editionZone(slug: string, ctx: ProviderContext, signal: AbortSign
     ?? ctx.totalEpisodes
     ?? 0;
   if (!wantedLength) return null;
-  const zones = await siteZones(slug, signal);
+  const zones = await siteZones(slug, signal, ctx.providerSite);
   const lengths = await Promise.all(zones.map(async (zone) => ({
     number: zone.number,
-    length: await seasonStartYear(slug, zone.number, signal),
+    length: await seasonStartYear(slug, zone.number, signal, ctx.providerSite),
   })));
   // Les saisons du site sont mises bout à bout pour former les SAISONS de la
   // fiche TMDB : Berserk 2016 = saison 1 (12 ép.) + saison 2 (12 ép.), soit
@@ -286,13 +287,13 @@ async function editionZone(slug: string, ctx: ProviderContext, signal: AbortSign
 }
 
 /** Année du premier épisode d'une saison du site (date de diffusion si publiée). */
-async function seasonStartYear(slug: string, season: number, signal: AbortSignal): Promise<number | null> {
+async function seasonStartYear(slug: string, season: number, signal: AbortSignal, site?: string): Promise<number | null> {
   // Les pages de saison ne portent ni date ni nom d'édition : on se rabat sur
   // la longueur de la saison, qui distingue les adaptations.
   // Le domaine principal ne publie pas toujours les saisons (Berserk :
   // 404 sur `animes-sama.fr`, 200 sur `anime-sama.to`) : sans la sonde, aucune
   // longueur n'était lue et l'édition était déclarée absente.
-  const base = await resolveSeasonBase(`${slug}/saison${season}/vostfr`, signal);
+  const base = await resolveSeasonBase(`${slug}/saison${season}/vostfr`, signal, site);
   const page = await fetchText(`${base}/catalogue/${slug}/saison${season}/vostfr/`, { signal, timeoutMs: 4_000 });
   if (!page?.ok) return null;
   const count = (page.text.match(/window\.__EPISODE_NUMBERS\s*=\s*\[([^\]]*)\]/)?.[1] ?? "")
@@ -334,9 +335,9 @@ function scoreTitle(candidate: string, titles: string[], slug = ""): number {
   return best;
 }
 
-async function searchSlugs(query: string, signal: AbortSignal): Promise<Array<{ slug: string; score: number; label: string }>> {
+async function searchSlugs(query: string, signal: AbortSignal, site = BASE_URL): Promise<Array<{ slug: string; score: number; label: string }>> {
   const body = new URLSearchParams({ query });
-  const page = await fetchText(`${BASE_URL}/ajax/search.php`, {
+  const page = await fetchText(`${site}/ajax/search.php`, {
     method: "POST",
     signal,
     timeoutMs: 7_000,
@@ -344,8 +345,8 @@ async function searchSlugs(query: string, signal: AbortSignal): Promise<Array<{ 
       ...BASE_HEADERS,
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With": "XMLHttpRequest",
-      Origin: BASE_URL,
-      Referer: `${BASE_URL}/`,
+      Origin: new URL(site).origin,
+      Referer: `${site}/`,
     },
     body: body.toString(),
   });
@@ -386,13 +387,13 @@ function generationShift(slug: string, ctx: ProviderContext, wantedEpisode: numb
  * découpage du site diffère de celui de TMDB (« Iles des Hommes-Poissons »
  * est la saison 7 sur le site, la S7 de TMDB est G-8 / Long Ring Long Land).
  */
-async function siteZones(slug: string, signal: AbortSignal): Promise<Array<{ number: number; length: number }>> {
+async function siteZones(slug: string, signal: AbortSignal, site?: string): Promise<Array<{ number: number; length: number }>> {
   // La liste des saisons n'est PAS sur le même domaine que les pages : sur
   // Berserk, l'index est sur `animes-sama.fr` alors que les saisons ne vivent
   // que sur `anime-sama.to`. On essaie donc les deux domaines pour l'index.
   // `redirect: "follow"` est indispensable : sans barre oblique finale, le
   // site répond 301 et `fetchText` (mode manuel) rendait un corps VIDE.
-  const indexes = await Promise.all([BASE_URL, BASE_ALTERNATE].map((base) => (
+  const indexes = await Promise.all((site ? [site] : [BASE_URL, BASE_ALTERNATE]).map((base) => (
     fetchText(`${base}/catalogue/${slug}`, { signal, timeoutMs: 5_000, redirect: "follow" })
   )));
   const pages = indexes.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry?.ok));
@@ -420,9 +421,9 @@ async function siteZones(slug: string, signal: AbortSignal): Promise<Array<{ num
     // l'édition est déclarée absente à tort (Berserk 1997).
     // `redirect: "follow"` : les deux domaines répondent 301 sans barre
     // oblique finale, et le mode manuel rendait un corps vide (longueur null).
-    const seasonBase = await resolveSeasonBase(`${slug}/saison${number}/vostfr`, signal);
+    const seasonBase = await resolveSeasonBase(`${slug}/saison${number}/vostfr`, signal, site);
     let season = await fetchText(`${seasonBase}/catalogue/${slug}/saison${number}/vostfr`, { signal, timeoutMs: 4_000, redirect: "follow" });
-    if (!season?.ok) {
+    if (!site && !season?.ok) {
       const other = seasonBase === BASE_URL ? BASE_ALTERNATE : BASE_URL;
       season = await fetchText(`${other}/catalogue/${slug}/saison${number}/vostfr`, { signal, timeoutMs: 4_000, redirect: "follow" });
     }
@@ -477,7 +478,7 @@ function filmNameMatches(siteName: string, wanted: string): boolean {
 }
 
 async function seasonPaths(slug: string, ctx: ProviderContext, signal: AbortSignal): Promise<Array<{ path: string; language: SiteLanguage }>> {
-  const page = await fetchText(`${BASE_URL}/catalogue/${slug}`, { signal, timeoutMs: 5_000, redirect: "follow" });
+  const page = await fetchText(`${ctx.providerSite ?? BASE_URL}/catalogue/${slug}`, { signal, timeoutMs: 5_000, redirect: "follow" });
   // Jamais null : l'appelant fait `for (… of …)` et planterait sur null.
   if (!page?.ok) return [];
   const links = [...page.text.matchAll(/href="\/catalogue\/([^"']+)"/g)].map((match) => match[1]!);
@@ -553,11 +554,11 @@ function parseSeasonPage(html: string): SeasonPage | null {
   };
 }
 
-async function resolveSignedEmbed(signedPath: string, signal: AbortSignal): Promise<string | null> {
-  const page = await fetchText(`${BASE_URL}${signedPath}`, {
+async function resolveSignedEmbed(signedPath: string, signal: AbortSignal, base: string): Promise<string | null> {
+  const page = await fetchText(`${base}${signedPath}`, {
     signal,
     timeoutMs: 5_000,
-    headers: { Referer: `${BASE_URL}/` },
+    headers: { Referer: `${base}/` },
   });
   if (!page) return null;
   if (page.status >= 300 && page.status < 400) {
@@ -566,10 +567,10 @@ async function resolveSignedEmbed(signedPath: string, signal: AbortSignal): Prom
   if (!page.ok) return null;
   const fallback = /data-fallback-url="([^"]+)"/i.exec(page.text)?.[1];
   if (!fallback) return null;
-  const embed = await fetchText(fallback.startsWith("http") ? fallback : `${BASE_URL}${fallback}`, {
+  const embed = await fetchText(fallback.startsWith("http") ? fallback : `${base}${fallback}`, {
     signal,
     timeoutMs: 5_000,
-    headers: { Referer: `${BASE_URL}/player/` },
+    headers: { Referer: `${base}/player/` },
   });
   if (!embed) return null;
   if (embed.status >= 300 && embed.status < 400) {
@@ -585,7 +586,20 @@ function playerLabel(url: string): string {
   return host.split(".")[0] ?? host;
 }
 
+/** Écarte les lecteurs vérifiés comme incorrects pour la fiche demandée. */
+function isWrongEpisodeReader(url: string, ctx: ProviderContext): boolean {
+  if (/caseyseemavoid/i.test(url)) return true;
+
+  // Anime-Sama associe parfois ansembed à la fiche de l'anime One Piece,
+  // même lorsque la demande porte sur l'adaptation Netflix (2023). Le lecteur
+  // ouvre alors l'anime de 1999. Ne pas désactiver ansembed pour l'anime.
+  const onePieceLiveAction = /one[\s-]+piece/i.test([ctx.exactTitle, ...ctx.titles].filter(Boolean).join(" "))
+    && Number.parseInt(ctx.year ?? ctx.firstAirDate?.slice(0, 4) ?? "0", 10) >= 2023;
+  return onePieceLiveAction && /ansembed|uqload/i.test(url);
+}
+
 export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<ProviderStream[]> {
+  if (ctx.providerSite) ctx = { ...ctx, providerSite: ctx.providerSite.replace(/\/+$/, "") };
   const queries: string[] = [];
   for (const title of ctx.titles) {
     const cleaned = title.replace(/\s*\(?(?:saison|season)\s*\d+\)?\s*$/i, "").trim();
@@ -612,7 +626,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
   const candidates: string[] = [];
   for (const query of queries) {
     if (ctx.signal.aborted) break;
-    const results = await searchSlugs(query, ctx.signal);
+    const results = await searchSlugs(query, ctx.signal, ctx.providerSite);
     if (process.env.PROVIDER_DEBUG === "1") {
       console.log("[anime-sama] recherche", JSON.stringify(query), "| exact:", JSON.stringify(exact),
         "| résultats:", results.slice(0, 6).map((r) => `${r.slug}(${r.score})`).join(" ") || "aucun");
@@ -714,7 +728,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
     // l'épisode demandé (S7 TMDB = G-8 / Foxy → saga du site 3, pas la 7).
     // Pas pour une saison de remake dédiée : son épisode est déjà relatif.
     if (ctx.mediaType !== "movie" && !remakeTarget && ((ctx.totalEpisodes ?? 0) >= 100 || remakeStart)) {
-      const zones = await siteZones(slug, ctx.signal);
+      const zones = await siteZones(slug, ctx.signal, ctx.providerSite);
       let cursor = 1;
       const zone = zones.find((entry) => {
         const inside = wantedAbsolute >= cursor && wantedAbsolute < cursor + entry.length;
@@ -777,7 +791,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
       }
       if (debug) console.log("[anime-sama]", slug, "remake →", `${remakeSeason.page} épisode`, wantedEpisode);
     } else if (editionIndex !== null) {
-      const zones = await siteZones(slug, ctx.signal);
+      const zones = await siteZones(slug, ctx.signal, ctx.providerSite);
       // Index illisible (aucune saison listée) : on vise la page de la saison
       // choisie par la date de diffusion, sans passer par les zones.
       if (zones.length === 0) {
@@ -806,7 +820,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
     for (const target of targets) {
     if (ctx.signal.aborted) break;
     // La page saison pose le cookie de session indispensable à la signature.
-    const base = await resolveSeasonBase(target.path, ctx.signal);
+    const base = await resolveSeasonBase(target.path, ctx.signal, ctx.providerSite);
     if (debug) console.log("[anime-sama] base pour", target.path, "→", base ?? "aucune");
     if (!base) continue;
     // Barre oblique finale : le domaine officiel redirige (301) sinon, et
@@ -884,6 +898,10 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
         }
         if (debug) console.log("[anime-sama] lecteur", reader, "→", embedUrl ?? "échec");
         if (!embedUrl) continue;
+        if (isWrongEpisodeReader(embedUrl, ctx)) {
+          if (debug) console.log("[anime-sama] lecteur ignoré pour cette fiche (mauvais épisode)", embedUrl);
+          continue;
+        }
         const language = target.language === "vf" ? "vf" : "vostfr";
         streams.push({
           url: embedUrl,
@@ -926,9 +944,13 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
         continue;
       }
       if (!signedPath) continue;
-      const embed = await resolveSignedEmbed(signedPath, ctx.signal);
+      const embed = await resolveSignedEmbed(signedPath, ctx.signal, base);
       if (debug) console.log("[anime-sama] lecteur", reader, "→", embed ?? "échec");
       if (!embed) continue;
+      if (isWrongEpisodeReader(embed, ctx)) {
+        if (debug) console.log("[anime-sama] lecteur ignoré pour cette fiche (mauvais épisode)", embed);
+        continue;
+      }
       const language = target.language === "vf" ? "vf" : "vostfr";
       streams.push({
         url: embed,

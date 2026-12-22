@@ -1,33 +1,13 @@
 "use client";
 
-/**
- * Fenêtre de recherche — une fenêtre superposée, dans le langage visuel de la
- * maquette « Trouvez votre prochaine histoire » (centre de recherche) et sur le
- * fond de la fenêtre légale du site.
- *
- * De la maquette on garde la structure :
- * - un en-tête en trois temps : petit label en majuscules et couleur de marque,
- *   grand titre, sous-titre ;
- * - une barre de saisie haute, bordée, dont le bord s'allume en violet ;
- * - une rangée « Populaires » de suggestions cliquables ;
- * - un compteur de résultats (« 1 résultat pour … ») ;
- * - des lignes en carte : affiche, titre, année · type · nombre d'épisodes,
- *   étiquettes de genres, note avec étoile, flèche au bout ;
- * - une séparation nette entre le haut et la liste.
- *
- * De la fenêtre légale, le cadre : fond `#0f0b16`, `rounded-2xl`, bord
- * `border-line`, ombre haute.
- *
- * À quoi s'ajoute ce qui était demandé : les **tendances du moment**, chargées
- * d'avance (préparées au chargement du site), et un **sélecteur de genre**
- * (Tout / Films / Séries / Animes) qui filtre les résultats comme le champ.
- */
-
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { CloseIcon, SearchIcon, StarIcon } from "@/components/icons";
+import { SearchSelect } from "@/components/search-select";
+import { ChevronRightIcon, CalendarIcon, GridIcon, CloseIcon, SearchIcon } from "@/components/icons";
+import { TitlePoster } from "@/components/title-poster";
 import { PosterImage } from "@/components/poster-image";
+import { detailHref, typeLabel } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
 import { cn } from "@/lib/utils";
 
@@ -35,7 +15,7 @@ type Hit = {
   id: string;
   title: string;
   poster: string | null;
-  type: "film" | "serie";
+  type: "film" | "serie" | "anime";
   year: number | null;
   score: number | null;
   genres: string[];
@@ -49,11 +29,8 @@ const FILTERS: Array<{ value: Filter; label: string }> = [
   { value: "tout", label: "Tout" },
   { value: "film", label: "Films" },
   { value: "serie", label: "Séries" },
-  { value: "anime", label: "Animes" },
+  { value: "anime", label: "Animés" },
 ];
-
-/** Suggestions de la rangée « Populaires ». */
-const SUGGESTIONS = ["One Piece", "Naruto", "Mecha", "Isekai", "Film", "Shonen"];
 
 /** Recherches récentes, gardées dans le navigateur (jamais envoyées). */
 const RECENT_KEY = "animevision.recherches";
@@ -63,7 +40,16 @@ function readRecent(): string[] {
   try {
     const raw = window.localStorage.getItem(RECENT_KEY);
     const list = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+    return Array.isArray(list)
+      ? [
+          ...new Set(
+            list
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ].slice(0, RECENT_MAX)
+      : [];
   } catch {
     return [];
   }
@@ -77,446 +63,442 @@ function writeRecent(list: string[]) {
   }
 }
 
-function isAnimated(hit: Hit) {
-  return hit.genres.some((genre) => /animation|anime|animé/i.test(genre));
+type Results = { hits: Hit[]; total: number; genres: string[]; years: string[] };
+const cache = new Map<string, { at: number; data: Results }>();
+function thumbnail(src: string | null, size: number) {
+  return (
+    src?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w\d+)\//, `https://image.tmdb.org/t/p/w${size}/`) ??
+    null
+  );
 }
 
-export function SearchPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; onClose: () => void }) {
   const router = useRouter();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("tout");
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [total, setTotal] = useState(0);
-  const [trending, setTrending] = useState<Hit[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [recent, setRecent] = useState<string[]>([]);
-  const [cursor, setCursor] = useState(-1);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const { progress } = useLibrary();
+  const [query, setQuery] = useState(initialQuery);
+  const [kind, setKind] = useState<Filter>("tout");
+  const [genre, setGenre] = useState("");
+  const [year, setYear] = useState("");
+  const [sort, setSort] = useState("populaire");
+  const [expanded, setExpanded] = useState(false);
+  const [recent, setRecent] = useState(readRecent);
+  const [trends, setTrends] = useState<Hit[] | null>(null);
+  const [tracked, setTracked] = useState(false);
+  const [cursor, setCursor] = useState(-1);
+  const [response, setResponse] = useState<{ key: string; data?: Results }>();
+  const [retry, setRetry] = useState(0);
+  const value = query.trim();
+  const searching = value.length >= 2;
+  const params = new URLSearchParams({ q: value, type: kind, sort });
+  if (genre) params.set("genre", genre);
+  if (year) params.set("year", year);
+  const key = searching ? params.toString() : "";
+  const result = response?.key === key ? response.data : undefined;
+  const hits = searching ? (result?.hits ?? []) : (trends ?? []);
+  const filtered = Boolean(genre || year || kind !== "tout" || sort !== "populaire");
 
-  // À l'ouverture : champ vidé, curseur dedans, page derrière figée.
   useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setHits([]);
-    setTotal(0);
-    setCursor(-1);
-    setRecent(readRecent());
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 60);
+    const node = dialog.current!;
     const previous = document.body.style.overflow;
+    node.showModal();
     document.body.style.overflow = "hidden";
+    input.current?.focus();
     return () => {
-      window.clearTimeout(timer);
+      node.close();
       document.body.style.overflow = previous;
     };
-  }, [open]);
+  }, []);
 
-  // Tendances : lues tout de suite si elles sont déjà préparées, sinon
-  // chargées sans bloquer l'affichage.
   useEffect(() => {
-    if (!open || trending.length > 0) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const response = await fetch("/api/recherche/tendances", { cache: "force-cache" });
-        if (!response.ok) return;
-        const payload = (await response.json()) as { hits?: Hit[] };
-        if (!cancelled && (payload.hits ?? []).length > 0) setTrending(payload.hits ?? []);
-      } catch {
-        /* pas de tendances : la fenêtre reste utilisable */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, trending.length]);
+    const abort = new AbortController();
+    fetch("/api/recherche/tendances", { signal: abort.signal, cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (abort.signal.aborted) return;
+        setTrends(data?.hits?.slice(0, 10) ?? []);
+        setTracked(Boolean(data?.tracked));
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setTrends([]);
+      });
+    return () => abort.abort();
+  }, []);
 
-  // Recherche au fil de la frappe.
   useEffect(() => {
-    if (!open) return;
-    const value = query.trim();
-    if (value.length < 2) {
-      setHits([]);
-      setTotal(0);
-      setLoading(false);
+    setCursor(-1);
+    list.current?.scrollTo(0, 0);
+    if (!key) return;
+    const saved = cache.get(key);
+    if (saved && Date.now() - saved.at < 120000) {
+      setResponse({ key, data: saved.data });
       return;
     }
-    setLoading(true);
-    setCursor(-1);
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const abort = new AbortController();
+    const timer = setTimeout(async () => {
       try {
-        const response = await fetch(`/api/recherche?q=${encodeURIComponent(value)}&limit=12`, {
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error(String(response.status));
-        const payload = (await response.json()) as { total: number; hits: Hit[] };
-        setHits(payload.hits ?? []);
-        setTotal(payload.total ?? 0);
-      } catch (error) {
-        if ((error as Error).name !== "AbortError") {
-          setHits([]);
-          setTotal(0);
-        }
-      } finally {
-        setLoading(false);
+        const res = await fetch("/api/recherche?limit=16&" + key, { signal: abort.signal });
+        if (!res.ok) throw new Error();
+        const data: Results = await res.json();
+        if (abort.signal.aborted) return;
+        if (cache.size >= 24) cache.delete(cache.keys().next().value!);
+        cache.set(key, { data, at: Date.now() });
+        setResponse({ key, data });
+      } catch {
+        if (!abort.signal.aborted) setResponse({ key });
       }
-    }, 220);
+    }, 180);
     return () => {
-      controller.abort();
-      window.clearTimeout(timer);
+      clearTimeout(timer);
+      abort.abort();
     };
-  }, [query, open]);
+  }, [key, retry]);
 
-  /** Retient la recherche et ouvre la fiche. */
-  const openHit = useCallback(
-    (hit: Hit, text?: string) => {
-      const value = (text ?? query).trim();
-      if (value.length >= 2) {
-        const next = [value, ...readRecent().filter((item) => item !== value)];
-        writeRecent(next);
-        setRecent(next);
-      }
-      onClose();
-      router.push(`/anime/${hit.id}`);
-    },
-    [query, onClose, router],
-  );
-
-  const goToCatalog = useCallback(
-    (value?: string) => {
-      const text = (value ?? query).trim();
-      if (!text) return;
-      const next = [text, ...readRecent().filter((item) => item !== text)];
-      writeRecent(next);
-      onClose();
-      router.push(`/catalogue?q=${encodeURIComponent(text)}`);
-    },
-    [query, onClose, router],
-  );
-
-  const forget = (value: string) => {
-    const next = readRecent().filter((item) => item !== value);
-    writeRecent(next);
-    setRecent(next);
-  };
-
-  const clearRecent = () => {
-    writeRecent([]);
-    setRecent([]);
-  };
-
-  const matchesFilter = useCallback(
-    (hit: Hit) => {
-      if (filter === "tout") return true;
-      if (filter === "anime") return hit.type === "serie" && isAnimated(hit);
-      return hit.type === filter;
-    },
-    [filter],
-  );
-
-  const visible = hits.filter(matchesFilter);
-  const showResults = query.trim().length >= 2;
-
-  // ↑ ↓ pour parcourir, Entrée pour valider, Échap pour fermer.
   useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (!showResults || visible.length === 0) return;
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        setCursor((current) => (current + 1) % visible.length);
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        setCursor((current) => (current <= 0 ? visible.length - 1 : current - 1));
-      } else if (event.key === "Enter" && cursor >= 0) {
-        event.preventDefault();
-        openHit(visible[cursor]);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, showResults, visible, cursor, openHit]);
+    if (cursor >= 0) list.current?.querySelectorAll("[data-result]")[cursor]?.scrollIntoView({ block: "nearest" });
+  }, [cursor]);
 
-  if (!open) return null;
-  const value = query.trim();
+  function history(next: string[]) {
+    setRecent(next);
+    writeRecent(next);
+  }
+  function remember() {
+    if (searching)
+      history(
+        [value, ...recent.filter((item) => item.toLowerCase() !== value.toLowerCase())].slice(0, RECENT_MAX),
+      );
+  }
+  function reset() {
+    setKind("tout");
+    setGenre("");
+    setYear("");
+    setSort("populaire");
+  }
+  function change(text: string) {
+    setQuery(text);
+    setCursor(-1);
+    setGenre("");
+    setYear("");
+    if (text.trim().length < 2) {
+      reset();
+      setExpanded(false);
+    }
+    input.current?.focus();
+  }
+  function open(hit: Hit) {
+    remember();
+    if (searching) {
+      void fetch("/api/recherche/tendances", {
+        method: "POST",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...hit, synopsis: undefined }),
+      }).catch(() => undefined);
+    }
+    onClose();
+    router.push(detailHref(hit.id));
+  }
+  function catalogue() {
+    remember();
+    onClose();
+    router.push("/catalogue?" + params.toString());
+  }
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto px-3 py-[7vh] sm:px-6">
-      <button
-        type="button"
-        aria-label="Fermer la recherche"
-        onClick={onClose}
-        className="fixed inset-0 cursor-default bg-black/70 backdrop-blur-[2px]"
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Recherche"
-        className="relative w-full max-w-[760px] overflow-hidden rounded-2xl border border-line bg-[#0f0b16] shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
-      >
-        {/* En-tête : label, titre, sous-titre */}
-        <div className="relative px-6 pt-6 sm:px-7">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-[200px] bg-[radial-gradient(ellipse_at_15%_-30%,rgba(65,0,154,0.55),transparent_60%)]"
+    <dialog
+      ref={dialog}
+      aria-label="Recherche"
+      onCancel={onClose}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+      onClick={(event) => {
+        if (event.target === dialog.current) onClose();
+      }}
+      className="fixed inset-x-0 top-[max(4dvh,calc(50dvh-395px))] bottom-auto mx-auto my-0 max-h-none w-[min(900px,calc(100%-1.5rem))] max-w-none overflow-hidden rounded-3xl border border-line bg-bg-soft p-0 text-ink shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+    >
+      <div className="flex max-h-[min(790px,92dvh)] flex-col">
+        <form
+          role="search"
+          className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-4 sm:px-7 sm:py-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (hits[cursor]) open(hits[cursor]);
+            else if (searching && hits.length) open(hits[0]);
+            else if (searching) catalogue();
+          }}
+        >
+          <SearchIcon className="size-6 shrink-0 text-brand-2" />
+          <input
+            ref={input}
+            value={query}
+            type="search"
+            maxLength={120}
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="Rechercher un film, une série ou un animé"
+            placeholder="Rechercher un titre…"
+            onChange={(event) => change(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || !hits.length) return;
+              const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+              if (horizontal && cursor < 0) return;
+              if (!horizontal && event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+                setCursor(-1);
+                return;
+              }
+              event.preventDefault();
+              const grid = list.current?.querySelector("[data-result]")?.closest("ul");
+              const columns = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 1;
+              const step = horizontal ? 1 : columns;
+              const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+              if (cursor < 0) setCursor(forward ? 0 : hits.length - 1);
+              else if (forward) setCursor(cursor + step < hits.length ? cursor + step : 0);
+              else setCursor(cursor >= step ? cursor - step : hits.length - 1);
+            }}
+            className="h-10 min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none placeholder:text-muted/70 sm:text-2xl [&::-webkit-search-cancel-button]:hidden"
           />
+          {query && (
+            <button type="button" onClick={() => change("")} className="text-xs font-semibold text-brand-2">
+              Effacer
+            </button>
+          )}
           <button
             type="button"
-            onClick={onClose}
             aria-label="Fermer la recherche"
-            className="absolute right-5 top-5 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-white/5 text-white/70 transition hover:bg-white/10 hover:text-white"
+            onClick={onClose}
+            className="grid size-9 shrink-0 place-items-center rounded-full bg-panel hover:bg-panel-2"
           >
-            <CloseIcon className="h-4 w-4" />
+            <CloseIcon className="size-5" />
           </button>
-          <p className="relative text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-2">
-            Centre de recherche
-          </p>
-          <h2 className="relative mt-1.5 text-[26px] font-black tracking-tight text-white sm:text-[30px]">
-            Trouvez votre prochaine histoire
-          </h2>
-          <p className="relative mt-1 text-[13px] text-muted">
-            Explorez les mondes AnimeVision par titre, genre ou ambiance.
-          </p>
-
-          {/* Barre de saisie */}
-          <form
-            role="search"
-            className="relative mt-5"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (cursor >= 0 && visible[cursor]) openHit(visible[cursor]);
-              else goToCatalog();
-            }}
-          >
-            <SearchIcon className="pointer-events-none absolute left-4 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-white" />
-            <input
-              ref={inputRef}
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Un titre, un genre, une ambiance…"
-              aria-label="Rechercher un film, une série, un anime"
-              className="h-[46px] w-full appearance-none rounded-xl border border-brand/60 bg-[#17121f] pl-11 pr-11 text-[15px] text-ink placeholder:text-muted/70 focus:border-brand-2 focus:outline-none focus:ring-2 focus:ring-brand/40 [&::-webkit-search-cancel-button]:hidden"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label="Effacer la saisie"
-                className="absolute right-3 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-muted transition hover:bg-white/10 hover:text-white"
-              >
-                <CloseIcon className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </form>
-
-          {/* Genre affiché : Tout, Films, Séries, Animes */}
-          <div className="relative mt-3 flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Afficher
-            </span>
-            {FILTERS.map((entry) => (
-              <button
-                key={entry.value}
-                type="button"
-                onClick={() => {
-                  setFilter(entry.value);
-                  setCursor(-1);
-                }}
-                className={cn(
-                  "rounded-full border px-3 py-1 text-[12px] font-medium transition",
-                  filter === entry.value
-                    ? "border-brand-2/70 bg-brand text-white"
-                    : "border-line bg-white/5 text-muted hover:border-brand/50 hover:text-white",
-                )}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Suggestions */}
-          <div className="mt-3 flex flex-wrap items-center gap-2 pb-5">
-            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Populaires
-            </span>
-            {SUGGESTIONS.map((suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                onClick={() => {
-                  setQuery(suggestion);
-                  inputRef.current?.focus();
-                }}
-                className="rounded-full border border-line bg-white/10 px-3 py-1 text-[12px] text-ink/90 transition hover:border-brand/60 hover:text-white"
-              >
-                {suggestion}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="border-t border-line" />
-
-        <div className="max-h-[46vh] overflow-y-auto px-6 pb-6 pt-4 sm:px-7">
-          {showResults ? (
+        </form>
+        <div ref={list} className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-7">
+          {!searching ? (
             <>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-                {loading
-                  ? "Recherche…"
-                  : `${total} résultat${total > 1 ? "s" : ""} pour « ${value.toUpperCase()} »`}
-              </p>
-              {visible.length === 0 && !loading ? (
-                <p className="py-8 text-sm text-muted">
-                  Rien ne correspond à « {value} » avec ce filtre.
-                </p>
-              ) : (
-                <ul className="mt-3 space-y-2">
-                  {visible.map((hit, index) => (
-                    <li key={hit.id}>
+              {value && <p className="pt-4 text-sm text-muted">Saisissez au moins deux caractères.</p>}
+              {recent.length > 0 && (
+                <section className="pt-5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-semibold">Recherches récentes</h2>
+                    <button onClick={() => history([])} className="text-xs text-muted hover:text-brand-2">
+                      Tout effacer
+                    </button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {recent.map((item) => (
+                      <div key={item} className="flex max-w-full items-center rounded-full bg-panel text-sm">
+                        <button className="truncate py-2 pl-4 hover:text-brand-2" onClick={() => change(item)}>
+                          {item}
+                        </button>
+                        <button
+                          aria-label={`Supprimer ${item}`}
+                          onClick={() => history(recent.filter((term) => term !== item))}
+                          className="px-3 py-2 text-muted"
+                        >
+                          <CloseIcon className="size-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+              <section className="pt-6" aria-label="Suggestions">
+                <h2 className="mb-4 font-display text-xl font-bold">
+                  {tracked ? "Les plus recherchés" : "À découvrir"}
+                </h2>
+                {trends && !hits.length && (
+                  <button onClick={catalogue} aria-label="Explorer le catalogue" title="Explorer le catalogue" className="grid size-10 place-items-center rounded-full bg-brand text-white">
+                    <ChevronRightIcon className="size-5" />
+                  </button>
+                )}
+                <ul className="grid grid-cols-2 gap-3 sm:grid-cols-5 sm:gap-4">
+                  {!trends &&
+                    Array.from({ length: 5 }, (_, i) => (
+                      <li key={i} className="aspect-[2/3] rounded-xl bg-black" />
+                    ))}
+                  {hits.map((hit, i) => (
+                    <li key={hit.id} className="min-w-0">
                       <button
-                        type="button"
-                        onMouseEnter={() => setCursor(index)}
-                        onClick={() => openHit(hit)}
-                        className={cn(
-                          "flex w-full items-center gap-4 rounded-xl border px-3 py-3 text-left transition",
-                          cursor === index
-                            ? "border-brand/60 bg-white/[0.07]"
-                            : "border-line bg-white/[0.03] hover:border-brand/40 hover:bg-white/[0.06]",
-                        )}
+                        data-result
+                        data-prefetch-href={detailHref(hit.id)} onClick={() => open(hit)}
+                        className={cn("group w-full rounded-xl text-left", cursor === i && "ring-2 ring-brand")}
                       >
-                        <div className="relative h-[68px] w-[46px] shrink-0 overflow-hidden rounded-md border border-line bg-panel-2">
-                          <PosterImage src={hit.poster} alt={hit.title} className="object-cover" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[15px] font-semibold text-white">{hit.title}</p>
-                          <p className="mt-0.5 truncate text-[12px] text-muted">
-                            {hit.year ?? "—"} · {hit.type === "film" ? "Film" : "Série"}
-                            {hit.episodes ? ` · ${hit.episodes} épisodes` : ""}
-                          </p>
-                          {hit.genres.length > 0 && (
-                            <div className="mt-1.5 flex flex-wrap gap-1.5">
-                              {hit.genres.slice(0, 3).map((genre) => (
-                                <span
-                                  key={genre}
-                                  className="rounded-[4px] border border-brand/40 bg-brand/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-2"
-                                >
-                                  {genre}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        {hit.score ? (
-                          <span className="ml-2 flex shrink-0 items-center gap-1 rounded-full border border-line bg-black/40 px-2 py-1 text-[11px] font-semibold text-white">
-                            <StarIcon className="h-3 w-3 text-[#f0c24b]" />
-                            {hit.score.toFixed(1)}
+                        <div className="relative aspect-[2/3] overflow-hidden rounded-xl">
+                          <PosterImage
+                            src={thumbnail(hit.poster, 342)}
+                            alt={hit.title}
+                            className="transition group-hover:scale-105"
+                          />
+                          <span className="home-rank-number" aria-hidden="true">
+                            {i + 1}
                           </span>
-                        ) : null}
-                        <span className="ml-1 shrink-0 text-muted">→</span>
+                        </div>
+                        <p className="mt-2 truncate text-sm font-bold group-hover:text-brand-2">{hit.title}</p>
+                        <p className="mt-1 text-xs text-muted">
+                          {typeLabel(hit.type)}
+                          {hit.year ? " · " + hit.year : ""}
+                        </p>
                       </button>
                     </li>
                   ))}
                 </ul>
-              )}
-              <button
-                type="button"
-                onClick={() => goToCatalog()}
-                className="mt-3 w-full rounded-xl border border-line px-3 py-2 text-[13px] font-medium text-brand-2 transition hover:bg-white/5 hover:text-white"
-              >
-                Tout voir&nbsp;&nbsp;→
-              </button>
+              </section>
             </>
           ) : (
             <>
-              {recent.length > 0 && (
-                <section className="mb-4">
-                  <div className="flex items-center justify-between">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-                      Recherches récentes
-                    </p>
+              <div className="flex flex-wrap items-center gap-2 py-4">
+                <div className="flex rounded-full bg-panel p-1">
+                  {FILTERS.map((f) => (
                     <button
-                      type="button"
-                      onClick={clearRecent}
-                      className="text-[12px] font-medium text-muted transition hover:text-white"
+                      key={f.value}
+                      aria-pressed={kind === f.value}
+                      onClick={() => {
+                        setKind(f.value);
+                        setGenre("");
+                        setYear("");
+                      }}
+                      className="rounded-full px-3 py-2 text-xs font-semibold text-muted aria-pressed:bg-brand aria-pressed:text-white sm:px-5 sm:text-sm"
                     >
-                      Effacer
+                      {f.label}
                     </button>
-                  </div>
-                  <ul className="mt-2 flex flex-wrap gap-2">
-                    {recent.map((item) => (
-                      <li key={item} className="group flex items-center rounded-full border border-line bg-white/5">
+                  ))}
+                </div>
+                <button
+                  onClick={() => setExpanded(!expanded)}
+                  aria-expanded={expanded}
+                  className="ml-auto rounded-full border border-line px-3 py-2 text-xs font-semibold hover:bg-panel"
+                >
+                  Filtres{genre || year || sort !== "populaire" ? " •" : ""}
+                </button>
+              </div>
+              {expanded && (
+                <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                  <SearchSelect
+                    label="Genre"
+                    icon={<GridIcon className="size-4" />}
+                    value={genre}
+                    onChange={setGenre}
+                    options={[
+                      { value: "", label: "Tous les genres" },
+                      ...((result ?? response?.data)?.genres ?? []).map((g) => ({ value: g, label: g })),
+                    ]}
+                  />
+                  <SearchSelect
+                    label="Année"
+                    icon={<CalendarIcon className="size-4" />}
+                    value={year}
+                    onChange={setYear}
+                    options={[
+                      { value: "", label: "Toutes les années" },
+                      ...((result ?? response?.data)?.years ?? []).map((y) => ({ value: y, label: y })),
+                    ]}
+                  />
+                  <SearchSelect
+                    label="Trier par"
+                    value={sort}
+                    onChange={setSort}
+                    icon={
+                      <svg
+                        className="size-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4" />
+                      </svg>
+                    }
+                    options={[
+                      { value: "populaire", label: "Pertinence" },
+                      { value: "note", label: "Meilleures notes" },
+                      { value: "recent", label: "Plus récents" },
+                    ]}
+                  />
+                  <button
+                    onClick={reset}
+                    className="rounded-xl px-3 text-xs font-semibold text-brand-2 transition hover:bg-brand/10"
+                  >
+                    Réinitialiser
+                  </button>
+                </div>
+              )}
+              <section aria-label="Résultats de recherche">
+                <div role="status" className="mb-3 text-sm text-muted">
+                  {result
+                    ? `${result.total} résultat${result.total > 1 ? "s" : ""}`
+                    : response?.key === key
+                      ? "Recherche indisponible"
+                      : "Recherche en cours…"}
+                </div>
+                {result ? (
+                  <ul className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-x-5">
+                    {hits.map((hit, i) => (
+                      <li key={hit.id} className="min-w-0">
                         <button
-                          type="button"
-                          onClick={() => {
-                            setQuery(item);
-                            inputRef.current?.focus();
-                          }}
-                          className="max-w-[180px] truncate px-3 py-1 text-[12px] text-ink/90"
+                          data-result
+                          aria-label={hit.title}
+                          data-prefetch-href={detailHref(hit.id)} onClick={() => open(hit)}
+                          className={cn(
+                            "group block w-full rounded-2xl text-left focus-visible:ring-2 focus-visible:ring-brand",
+                            cursor === i && "ring-2 ring-brand ring-offset-4 ring-offset-bg-soft",
+                          )}
                         >
-                          {item}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => forget(item)}
-                          aria-label={`Retirer « ${item} »`}
-                          className="mr-1.5 grid h-4 w-4 place-items-center rounded-full text-muted opacity-60 transition hover:bg-white/10 hover:text-white group-hover:opacity-100"
-                        >
-                          <CloseIcon className="h-2.5 w-2.5" />
+                          <TitlePoster
+                            {...hit}
+                            poster={thumbnail(hit.poster, 342)}
+                            started={Boolean(progress[hit.id])}
+                          />
                         </button>
                       </li>
                     ))}
                   </ul>
-                </section>
-              )}
-
-              <section>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-                  Tendances du moment
-                </p>
-                <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-                  {trending.map((hit) => (
-                    <li key={hit.id}>
-                      <button
-                        type="button"
-                        onClick={() => openHit(hit)}
-                        className="flex w-full items-center gap-4 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left transition hover:border-brand/40 hover:bg-white/[0.06]"
-                      >
-                        <div className="relative h-[62px] w-[42px] shrink-0 overflow-hidden rounded-md border border-line bg-panel-2">
-                          <PosterImage src={hit.poster} alt={hit.title} className="object-cover" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14px] font-semibold text-white">{hit.title}</p>
-                          <p className="mt-0.5 truncate text-[12px] text-muted">
-                            {hit.year ?? "—"} · {hit.type === "film" ? "Film" : "Série"}
-                            {hit.genres.length > 0 ? ` · ${hit.genres.slice(0, 2).join(", ")}` : ""}
-                          </p>
-                        </div>
-                        {progress[hit.id] && (
-                          <span className="shrink-0 rounded-md bg-brand/25 px-2 py-1 text-[10px] font-semibold text-brand-2">
-                            Repris
-                          </span>
-                        )}
+                ) : response?.key === key ? (
+                  <button
+                    className="py-5 text-brand-2"
+                    onClick={() => {
+                      setResponse(undefined);
+                      setRetry(retry + 1);
+                    }}
+                  >
+                    Réessayer
+                  </button>
+                ) : (
+                  <div aria-hidden="true" className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-5">
+                    {Array.from({ length: 8 }, (_, i) => <div key={i} className="aspect-[2/3] rounded-xl bg-black" />)}
+                  </div>
+                )}
+                {result?.total === 0 && (
+                  <div className="py-8 text-center">
+                    <p className="break-words font-semibold">Aucun titre trouvé pour « {value} ».</p>
+                    {filtered ? (
+                      <button className="mt-2 text-sm text-brand-2" onClick={reset}>
+                        Retirer les filtres
                       </button>
-                    </li>
-                  ))}
-                  {trending.length === 0 && (
-                    <li className="py-6 text-center text-sm text-muted sm:col-span-2">
-                      Chargement des tendances…
-                    </li>
-                  )}
-                </ul>
+                    ) : (
+                      <p className="mt-2 text-sm text-muted">Essayez un autre titre ou moins de mots.</p>
+                    )}
+                  </div>
+                )}
+                <button
+                  onClick={catalogue}
+                  aria-label="Continuer dans le catalogue" title="Continuer dans le catalogue"
+                  className="ml-auto mt-4 grid size-10 place-items-center rounded-full bg-brand text-white"
+                >
+                  <ChevronRightIcon className="size-5" />
+                </button>
               </section>
             </>
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

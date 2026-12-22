@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { PartyIcon } from "./party-icon";
+import { PartyStartLink } from "@/components/party-start-link";
 import { useState } from "react";
 import { HeroBackdrop } from "@/components/hero-backdrop";
-import { FigPlayIcon } from "@/components/figma-icons";
-import { HeroPreviewContext } from "@/components/hero-preview";
+import { FigInfoIcon, FigPlayIcon } from "@/components/figma-icons";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLibrary } from "@/lib/library";
 import { watchHref, type SeasonIndex } from "@/lib/anime-types";
-import { SynopsisScroller } from "@/components/synopsis-scroller";
+import { EpisodeCarousel } from "@/components/episode-carousel";
 import { WatchlistButton } from "@/components/watchlist-button";
 import { cn } from "@/lib/utils";
 
@@ -26,14 +27,10 @@ type Props = {
   hasVostfr: boolean;
   hasVf: boolean;
   seasons: SeasonIndex[];
-  children?: React.ReactNode;
+  score: number;
+  featuredHref?: string;
 };
 
-/**
- * Hero de la fiche anime, aux dimensions exactes de celui de l'accueil
- * (min-h 520 px, 600 px à partir de lg) : même grille, mêmes dégradés, même
- * typographie. L'image de fond suit l'épisode survolé dans la liste.
- */
 export function AnimeDetailHero({
   animeId,
   titre,
@@ -48,113 +45,210 @@ export function AnimeDetailHero({
   hasVostfr,
   hasVf,
   seasons,
-  children,
+  score,
+  featuredHref,
 }: Props) {
-  const [preview, setPreview] = useState<string | null>(null);
   const { progress } = useLibrary();
   const { user } = useAuth();
   const entry = progress[animeId];
 
-  // Reprise : l'épisode déjà commencé sur CET anime, s'il y en a un. Le bouton
-  // devient « Reprendre », et la saison + l'épisode exacts s'affichent juste
-  // à côté, en légende grise.
-  const resume = (() => {
-    if (!user || !entry) return null;
-    const season = seasons.find((item) => item.slug === entry.season);
-    const episode = season?.episodes.find((item) => item.number === entry.episode);
-    if (!season || !episode) return null;
-    const position = typeof entry.position === "number" ? entry.position : 0;
-    const remaining = entry.duration && position
-      ? Math.max(1, Math.round((entry.duration - position) / 60))
-      : null;
-    return {
-      href: watchHref(animeId, season.slug, episode.number, entry.language),
-      label: `${season.name} · Épisode ${episode.number}`,
-      remaining,
-    };
-  })();
-  const target = resume?.href ?? playHref;
+  const [expanded, setExpanded] = useState(false);
+  const [shareStatus, setShareStatus] = useState("");
+  const season = user && entry ? seasons.find((item) => item.slug === entry.season) : null;
+  const resume = season?.episodes.find((item) => item.number === entry.episode);
+  const preferred = (resume && entry.language) ?? user?.preferences.preferredLanguage;
+  const language = hasVf && (!hasVostfr || preferred === "vf") ? "vf" : "vostfr";
+  const path = resume ? watchHref(animeId, season.slug, resume.number) : playHref;
+  const target = path && (hasVf || hasVostfr ? `${path}?lang=${language}` : path);
+  const count = seasons.reduce((sum, item) => sum + item.episodes.length, 0);
+
+  const heading = logo ? (
+    <img
+      src={logo}
+      alt={titre}
+      referrerPolicy="no-referrer"
+      className={
+        featuredHref
+          ? "h-28 w-[min(100%,460px)] object-contain object-left-bottom drop-shadow-xl sm:h-40"
+          : "max-h-40 max-w-[min(100%,460px)] drop-shadow-xl"
+      }
+    />
+  ) : (
+    titre
+  );
+
+  async function share() {
+    try {
+      if (navigator.share) await navigator.share({ title: titre, url: location.href });
+      else {
+        await navigator.clipboard.writeText(location.href);
+        setShareStatus("Lien copié");
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      setShareStatus("Copie impossible");
+    }
+    setTimeout(() => setShareStatus(""), 2500);
+  }
 
   return (
-    <section className="relative min-h-[520px] w-full overflow-hidden lg:min-h-[600px]" onMouseLeave={() => setPreview(null)}>
-      <HeroBackdrop image={preview ?? image} />
-      <div className="absolute inset-0 bg-gradient-to-r from-bg via-bg/90 via-[38%] to-bg/0" />
-      <div className="absolute inset-0 bg-gradient-to-b from-transparent via-bg/[0.02] via-[68%] to-bg" />
-
-      <div className="relative mx-auto flex min-h-[520px] max-w-[1440px] flex-col justify-center px-4 pb-20 pt-24 sm:px-6 lg:min-h-[600px] lg:px-16">
-        <HeroPreviewContext.Provider value={setPreview}>
-          <div className="max-w-[650px]">
-            {logo ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={logo}
-                alt={titre}
-                referrerPolicy="no-referrer"
-                className="max-h-32 w-auto max-w-[min(100%,440px)] object-contain object-left drop-shadow-[0_12px_40px_rgba(0,0,0,0.9)]"
-              />
-            ) : (
-              <h1 className="text-3xl font-extrabold uppercase leading-[1.05] tracking-[-0.01em] text-white sm:text-4xl lg:text-[44px] lg:leading-[46px]">
-                {titre}
-              </h1>
-            )}
-            {logo && <p className="sr-only">{titre}</p>}
-
-            <SynopsisScroller text={synopsis || "Synopsis indisponible pour le moment."} />
-
-            <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm font-medium text-[#c2b9cf]">
-              {year && <span className="text-[#e2dcea]">{year}</span>}
-              <span className="rounded bg-[#271d36] px-[7px] py-[5px] text-xs text-white">{typeLabel}</span>
-              {genres.length > 0 && (
-                <>
-                  <span aria-hidden="true">•</span>
-                  <span className="truncate">{genres.slice(0, 2).join("  •  ")}</span>
-                </>
+    <>
+      <section className="hero-canvas relative isolate text-white">
+        <div className="absolute inset-x-0 top-0 -bottom-40 -z-10 overflow-hidden">
+          <HeroBackdrop image={image} />
+          <div className="absolute inset-0 max-lg:bg-black/30 bg-[linear-gradient(90deg,rgba(15,9,10,.9),rgba(15,9,10,.55)_44%,rgba(15,9,10,.25))]" />
+          <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(15,9,10,.72),transparent_25%,rgba(15,9,10,.12)_45%,rgba(15,9,10,.68)_75%,var(--color-bg)_100%)]" />
+        </div>
+        <div className="mx-auto flex min-h-[clamp(580px,67svh,810px)] max-w-[1480px] flex-col justify-end gap-7 px-4 pt-48 pb-10 sm:px-6 lg:flex-row lg:items-end lg:justify-between lg:px-10 lg:pb-14">
+          <div className={cn("min-w-0 max-w-[620px]", featuredHref && "w-full")}>
+            <h1 className="font-display text-4xl font-bold tracking-tight sm:text-6xl">
+              {featuredHref ? (
+                <Link href={featuredHref} className="flex h-28 items-end sm:h-40">
+                  {logo ? heading : <span className="line-clamp-2 break-words">{titre}</span>}
+                </Link>
+              ) : (
+                heading
+              )}
+            </h1>
+            <div
+              className={cn(
+                "mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm font-semibold text-white/80",
+                featuredHref && "h-12 content-start sm:h-5",
+              )}
+            >
+              {score > 0 && (
+                <span className="text-amber-300" title="Note TMDB">
+                  ★ {score.toFixed(1)}
+                </span>
+              )}
+              {year && <span>{year}</span>}
+              <span>{typeLabel}</span>
+              {!isMovie && count > 0 && (
+                <span>
+                  {seasons.length} saison{seasons.length > 1 && "s"} · {count} ép.
+                </span>
               )}
             </div>
-
-            <div className="mt-8 flex flex-wrap items-center gap-3">
+            <p
+              className={cn(
+                "mt-4 leading-7 text-white/85",
+                !expanded && "line-clamp-3",
+                featuredHref && "h-[5.25rem] break-words",
+              )}
+            >
+              {synopsis || "Synopsis indisponible pour le moment."}
+            </p>
+            {featuredHref ? (
+              <Link href={featuredHref} className="mt-1 inline-block text-sm font-semibold hover:underline">
+                Voir la fiche →
+              </Link>
+            ) : (
+              synopsis &&
+              synopsis.length > 100 && (
+                <button
+                  aria-expanded={expanded}
+                  className="mt-1 text-sm font-semibold hover:underline"
+                  onClick={() => setExpanded(!expanded)}
+                >
+                  {expanded ? "Réduire" : "Lire la suite"}
+                </button>
+              )
+            )}
+            <div
+              className={
+                featuredHref
+                  ? "no-scrollbar mt-5 flex h-8 gap-2 overflow-x-auto whitespace-nowrap"
+                  : "mt-5 flex flex-wrap gap-2"
+              }
+            >
+              {(featuredHref ? genres.slice(0, 4) : genres).map((genre) => (
+                <Link
+                  key={genre}
+                  href={`/catalogue?genre=${encodeURIComponent(genre)}`}
+                  className="rounded-full bg-brand text-white px-3.5 py-2 text-xs font-semibold"
+                >
+                  {genre}
+                </Link>
+              ))}
+            </div>
+          </div>
+          <div className={cn("flex shrink-0 flex-col items-center gap-3", featuredHref && "w-full lg:w-[330px]")}>
+            <div className="flex flex-wrap items-center gap-2">
               {target ? (
                 <Link
                   href={target}
-                  className="inline-flex h-11 items-center gap-2.5 rounded-md bg-brand px-4 pr-6 text-sm font-semibold text-white transition hover:brightness-110 active:scale-[0.98]"
+                  className={cn(
+                    "inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white transition",
+                    featuredHref && "w-56",
+                  )}
                 >
-                  <FigPlayIcon className="h-5 w-5" />
+                  <FigPlayIcon className="size-5" />
                   {resume ? "Reprendre" : "Regarder"}
+                  {resume && !isMovie && (
+                    <span className="rounded-lg bg-black/10 px-2 py-1 text-xs">
+                      S{seasons.indexOf(season) + 1} E{resume.number}
+                    </span>
+                  )}
+                </Link>
+              ) : featuredHref ? (
+                <Link
+                  href={featuredHref}
+                  className="grid h-13 w-56 place-items-center rounded-2xl bg-brand text-sm font-bold text-white"
+                >
+                  Découvrir
                 </Link>
               ) : (
-                <span className="inline-flex h-11 items-center rounded-md border border-white/15 bg-black/30 px-4 text-sm text-white/55">
-                  Aucun lecteur disponible
-                </span>
+                <span>Aucun lecteur disponible</span>
               )}
-              <WatchlistButton
-                animeId={animeId}
-                showLabel={false}
-                className="!h-11 !w-11 !rounded-md !border-0 !bg-white/[0.12] hover:!bg-white/20"
-              />
-              {/* Langues disponibles : un simple texte, rien à cliquer. */}
-              <span className="ml-1 flex items-center gap-2 text-sm font-semibold">
-                <span className={hasVostfr ? "text-white" : "text-white/35"}>VOSTFR</span>
-                <span aria-hidden="true" className="text-white/25">
-                  /
-                </span>
-                <span className={hasVf ? "text-white" : "text-white/35"}>VF</span>
-              </span>
             </div>
-
-            {/* Où reprendre : la saison et l'épisode exacts, sous les boutons. */}
-            {resume && (
-              <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#c2b9cf]">
-                <span className="font-semibold text-white">{resume.label}</span>
-                {resume.remaining !== null && (
-                  <span className="text-[#a79db7]">· il reste {resume.remaining} min</span>
-                )}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <WatchlistButton animeId={animeId} />
+              {target && (
+                <PartyStartLink
+                  animeId={animeId}
+                  href={target + (target.includes("?") ? "&" : "?") + "partyCreate=1"}
+                  label="Démarrer une Watch Party"
+                  className="grid size-11 place-items-center rounded-full bg-brand text-white"
+                >
+                  <PartyIcon />
+                </PartyStartLink>
+              )}
+              {featuredHref ? (
+                <Link
+                  href={featuredHref}
+                  aria-label="Plus d’infos"
+                  title="Plus d’infos"
+                  className="grid size-11 place-items-center rounded-full bg-brand text-white"
+                >
+                  <FigInfoIcon className="size-5" />
+                </Link>
+              ) : (
+                <button
+                  onClick={share}
+                  aria-label="Partager"
+                  title="Partager"
+                  className="grid size-11 place-items-center rounded-full bg-brand text-white"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="18" cy="5" r="4" />
+                    <circle cx="18" cy="19" r="4" />
+                    <circle cx="5" cy="12" r="4" />
+                    <path stroke="currentColor" strokeWidth="2" d="M5 12 18 5M5 12l13 7" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            <span role="status" className="empty:hidden text-sm">
+              {shareStatus}
+            </span>
           </div>
-
-          {children}
-        </HeroPreviewContext.Provider>
-      </div>
-    </section>
+        </div>
+      </section>
+      {!featuredHref && !isMovie && (
+        <div className="relative mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-10">
+          <EpisodeCarousel animeId={animeId} seasons={seasons} language={language} />
+        </div>
+      )}
+    </>
   );
 }

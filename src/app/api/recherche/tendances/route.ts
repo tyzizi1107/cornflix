@@ -21,8 +21,9 @@
 
 import { NextResponse } from "next/server";
 
+import { COLLECTIONS, getDb } from "@/lib/mongodb";
 import { miawCataloguePage } from "@/lib/miaw-plan";
-import { isFilm } from "@/lib/anime-types";
+import { classifyMediaType } from "@/lib/anime-types";
 import { cachedOverview, primeOverviews } from "@/lib/tmdb-overview";
 import type { MediaType } from "@/lib/tmdb";
 
@@ -33,7 +34,7 @@ export type TrendHit = {
   id: string;
   title: string;
   poster: string | null;
-  type: "film" | "serie";
+  type: "film" | "serie" | "anime";
   year: number | null;
   score: number | null;
   genres: string[];
@@ -84,7 +85,7 @@ async function buildTrends(): Promise<TrendHit[]> {
       id: item.id,
       title: item.titre,
       poster: item.affiche ?? null,
-      type: isFilm(item.type) ? "film" : "serie",
+      type: parsed ? classifyMediaType(parsed.mediaType, overview?.genres) : "serie",
       year: /^\d{4}/.test(item.date ?? "") ? Number(item.date.slice(0, 4)) : null,
       score: Number(item.score) > 0 ? Number(item.score) : null,
       genres: overview?.genres ?? [],
@@ -113,7 +114,7 @@ async function fastTrends(): Promise<TrendHit[]> {
       id: item.id,
       title: item.titre,
       poster: item.affiche ?? null,
-      type: isFilm(item.type) ? "film" : "serie",
+      type: parsed ? classifyMediaType(parsed.mediaType, overview?.genres) : "serie",
       year: /^\d{4}/.test(item.date ?? "") ? Number(item.date.slice(0, 4)) : null,
       score: Number(item.score) > 0 ? Number(item.score) : null,
       genres: overview.genres,
@@ -129,6 +130,51 @@ async function fastTrends(): Promise<TrendHit[]> {
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
+
+  // Le catalogue peut récupérer les compteurs afin que son tri « Popularité »
+  // reflète les fiches réellement ouvertes depuis une recherche.
+  if (url.searchParams.get("mode") === "counts") {
+    try {
+      const docs = await (await getDb()).collection(COLLECTIONS.searchPopularity)
+        .find({}, { projection: { _id: 0, id: 1, count: 1 } })
+        .sort({ count: -1 })
+        .limit(500)
+        .toArray();
+      return NextResponse.json({ counts: Object.fromEntries(docs.map((doc) => [String(doc.id), Number(doc.count) || 0])) });
+    } catch {
+      return NextResponse.json({ counts: {} });
+    }
+  }
+
+  // Les clics sur des résultats de recherche fournissent les vraies tendances.
+  // Au premier lancement, on conserve le remplissage éditorial de secours.
+  if (url.searchParams.get("prewarm") !== "1") {
+    try {
+      const docs = await (await getDb()).collection(COLLECTIONS.searchPopularity)
+        .find({}, { projection: { _id: 0, id: 1, title: 1, poster: 1, type: 1, year: 1, genres: 1, count: 1 } })
+        .sort({ count: -1, updatedAt: -1 })
+        .limit(TRENDING)
+        .toArray();
+      const tracked: TrendHit[] = docs.flatMap((doc) => {
+        if (typeof doc.id !== "string" || typeof doc.title !== "string") return [];
+        const type = doc.type === "film" || doc.type === "anime" ? doc.type : "serie";
+        return [{
+          id: doc.id,
+          title: doc.title,
+          poster: typeof doc.poster === "string" ? doc.poster : null,
+          type,
+          year: Number.isFinite(Number(doc.year)) ? Number(doc.year) : null,
+          score: null,
+          genres: Array.isArray(doc.genres) ? doc.genres.filter((value): value is string => typeof value === "string") : [],
+          synopsis: "",
+          episodes: null,
+        }];
+      });
+      if (tracked.length > 0) return NextResponse.json({ hits: tracked, tracked: true });
+    } catch {
+      // La base peut être indisponible en développement : repli sur le catalogue.
+    }
+  }
 
   // Préparation en tâche de fond, demandée au chargement du site : la fenêtre
   // de recherche trouve la liste prête au lieu de l'attendre.
@@ -172,4 +218,33 @@ export async function GET(request: Request) {
     });
   const hits = await pendingNow;
   return NextResponse.json({ hits: hits.length > 0 ? hits : quick });
+}
+
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => null) as Partial<TrendHit> | null;
+  if (!body || typeof body.id !== "string" || !/^(tv|movie)-\d+$/.test(body.id) || typeof body.title !== "string") {
+    return NextResponse.json({ error: "Résultat de recherche invalide." }, { status: 400 });
+  }
+  try {
+    await (await getDb()).collection(COLLECTIONS.searchPopularity).updateOne(
+      { id: body.id },
+      {
+        $set: {
+          title: body.title.slice(0, 180),
+          poster: typeof body.poster === "string" ? body.poster.slice(0, 500) : null,
+          type: body.type === "film" || body.type === "anime" ? body.type : "serie",
+          year: Number.isFinite(Number(body.year)) ? Number(body.year) : null,
+          genres: Array.isArray(body.genres) ? body.genres.filter((value): value is string => typeof value === "string").slice(0, 8) : [],
+          updatedAt: new Date(),
+        },
+        $inc: { count: 1 },
+        $setOnInsert: { createdAt: new Date() },
+      },
+      { upsert: true },
+    );
+    cached = null;
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: "Compteur indisponible." }, { status: 503 });
+  }
 }

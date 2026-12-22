@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/components/auth/auth-provider";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CloseIcon } from "@/components/icons";
@@ -11,12 +13,63 @@ export function AnnouncementToast() {
   const { notices, testNotice, dismiss, ready } = useAnnouncements();
   const pathname = usePathname();
 
-  if (!ready) return null;
-  if (pathname.startsWith("/regarder") || pathname.startsWith("/connexion") || pathname.startsWith("/inscription")) {
-    return null;
-  }
+  const { user } = useAuth();
+  const account = user?.id;
+  const seen = useRef(new Set<string>());
+  const [shown, setShown] = useState<{ account?: string; id: string } | null>(null);
+  const [foreground, setForeground] = useState(false);
+  useEffect(() => {
+    const update = () => setForeground(!document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const allowed = ready && !/^\/(regarder|watch|connexion|inscription)(\/|$)/.test(pathname);
+  const current = shown && account === shown.account ? notices.find(n => n.id === shown.id) : null;
+  const ids = JSON.stringify(notices.map(n => n.id));
 
-  const visible = testNotice ?? notices[0] ?? null;
+  useEffect(() => {
+    if (!allowed || !foreground || testNotice || current) return;
+    let cancelled = false;
+    async function next() {
+      for (const id of JSON.parse(ids) as string[]) {
+        if (cancelled || document.hidden) return;
+        const key = "cornflix.popup." + (account ?? "guest") + ":" + id;
+        if (seen.current.has(key)) continue;
+        try { if (localStorage.getItem(key)) continue; } catch {}
+        let show = true;
+        if (account) {
+          try {
+            const response = await fetch("/api/notifications/seen", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ account, id }), keepalive: true,
+            });
+            if (!response.ok) return;
+            show = (await response.json()).show === true;
+          } catch { return; }
+        }
+        seen.current.add(key);
+        try { localStorage.setItem(key, "1"); } catch {}
+        if (show && !cancelled) {
+          setShown({ account, id });
+          return;
+        }
+      }
+    }
+    const timer = window.setTimeout(next, 150);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [account, allowed, foreground, ids, !!current, !!testNotice]);
+
+  useEffect(() => {
+    if (!current || !allowed || testNotice) {
+      if (!allowed || testNotice) setShown(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setShown(null), 8500);
+    return () => window.clearTimeout(timer);
+  }, [current?.id, allowed, !!testNotice]);
+
+  const visible = allowed ? testNotice ?? current : null;
   if (!visible) return null;
 
   return (
@@ -43,7 +96,7 @@ export function AnnouncementToast() {
                 </p>
                 {visible.kind === "announcement" && visible.body.length > 220 && (
                   <Link
-                    href="/annonces"
+                    href="/annonces" onClick={() => setShown(null)}
                     className="mt-1.5 inline-block text-[11px] font-medium text-white/70 underline underline-offset-2 hover:text-white"
                   >
                     Lire l'annonce complète
@@ -51,7 +104,7 @@ export function AnnouncementToast() {
                 )}
                 {visible.href && (
                   <Link
-                    href={visible.href}
+                    href={visible.href} onClick={() => setShown(null)}
                     className="mt-2 inline-block text-[11px] font-semibold text-white underline underline-offset-2 hover:text-brand-2"
                   >
                     {visible.linkLabel ?? (visible.kind === "monthly" ? "Découvrir la sélection" : visible.kind === "episode" ? "Voir l’animé" : "En savoir plus")}

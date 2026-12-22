@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 type FreshnessState = {
   franimeFetchedAt?: string | null;
   animeSamaFetchedAt?: string | null;
+  miawCatalogueFetchedAt?: string | null;
+  miawCatalogueCount?: number;
   lastRunAt?: string | null;
   lastRunMs?: number | null;
   lastError?: string | null;
@@ -20,6 +22,7 @@ type Status = {
 };
 
 type RunResult = {
+  miawCatalogueCount: number;
   refreshed: Array<{ id: string; titre: string }>;
   newAnimeSama: Array<{ title: string; episode: number; language: string; saison: string; airsAt: string; url: string }>;
   errors: string[];
@@ -57,7 +60,7 @@ export function WatchPanel() {
 
   const runNow = async () => {
     setRunning(true);
-    setMessage("Vérification de Franime et Anime-Sama…");
+    setMessage("Vérification de Miaw, Franime et Anime-Sama…");
     try {
       const response = await fetch("/api/administration/veille", { method: "POST" });
       const data = await response.json();
@@ -65,6 +68,7 @@ export function WatchPanel() {
       setResult(data as RunResult);
       setMessage(
         `Terminé en ${Math.round((data.durationMs ?? 0) / 1000)} s : `
+        + `${data.miawCatalogueCount ?? 0} fiche(s) Miaw vérifiée(s), `
         + `${data.refreshed?.length ?? 0} fiche(s) réécrite(s), ${data.newAnimeSama?.length ?? 0} nouveauté(s) Anime-Sama.`,
       );
       await load();
@@ -81,13 +85,13 @@ export function WatchPanel() {
 
   return (
     <div className="grid gap-5">
-      <section className="rounded-2xl border border-line bg-[#0c0b10] p-5">
+      <section className="rounded-2xl border border-line bg-bg p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-white">Veille des nouveautés</h2>
             <p className="mt-1 max-w-2xl text-sm text-white/55">
-              Toutes les {minutes} minutes, le site relit le catalogue Franime et le planning Anime-Sama,
-              réécrit les épisodes des séries qui ont bougé et met à jour la rubrique « Derniers épisodes ».
+              Toutes les {minutes} minutes, le site relit le catalogue complet Miaw (films et séries), le catalogue Franime et le planning Anime-Sama.
+              Il actualise les fiches touchées et la rubrique « Derniers épisodes ».
             </p>
           </div>
           <button
@@ -100,12 +104,13 @@ export function WatchPanel() {
           </button>
         </div>
 
-        <dl className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <dl className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[
             { label: "Automatique", value: auto ? `Toutes les ${minutes} min` : "Désactivée (VEILLE_AUTO=0)" },
             { label: "Dernière passe", value: when(state?.lastRunAt) },
             { label: "Catalogue Franime lu", value: when(state?.franimeFetchedAt) },
             { label: "Planning Anime-Sama lu", value: when(state?.animeSamaFetchedAt) },
+            { label: "Catalogue Miaw lu", value: state?.miawCatalogueFetchedAt ? `${when(state.miawCatalogueFetchedAt)} · ${state.miawCatalogueCount ?? 0} fiches` : "jamais" },
           ].map((item) => (
             <div key={item.label} className="rounded-xl border border-line/70 bg-white/[0.02] px-4 py-3">
               <dt className="text-[11px] font-semibold uppercase tracking-wide text-white/40">{item.label}</dt>
@@ -123,7 +128,7 @@ export function WatchPanel() {
       </section>
 
       {(result?.refreshed?.length ?? 0) > 0 || (state?.lastRefreshedTitles?.length ?? 0) > 0 ? (
-        <section className="rounded-2xl border border-line bg-[#0c0b10] p-5">
+        <section className="rounded-2xl border border-line bg-bg p-5">
           <h3 className="text-sm font-bold uppercase tracking-wide text-white/60">Fiches mises à jour</h3>
           <ul className="mt-3 flex flex-wrap gap-2">
             {(result?.refreshed?.map((entry) => entry.titre) ?? state?.lastRefreshedTitles ?? []).map((titre) => (
@@ -134,7 +139,7 @@ export function WatchPanel() {
       ) : null}
 
       {result && result.newAnimeSama.length > 0 ? (
-        <section className="rounded-2xl border border-line bg-[#0c0b10] p-5">
+        <section className="rounded-2xl border border-line bg-bg p-5">
           <h3 className="text-sm font-bold uppercase tracking-wide text-white/60">Nouveautés Anime-Sama</h3>
           <ul className="mt-3 grid gap-2">
             {result.newAnimeSama.map((entry) => (

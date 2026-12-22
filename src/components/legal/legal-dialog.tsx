@@ -108,7 +108,7 @@ export function LegalDialog() {
         role="dialog"
         aria-modal="true"
         aria-label={legalDocument.label}
-        className="relative flex max-h-[85vh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line bg-[#0f0b16] shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
+        className="relative flex max-h-[85vh] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-line bg-bg shadow-[0_40px_120px_-40px_rgba(0,0,0,0.95)]"
       >
         <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4 sm:px-7">
           <h2 className="text-xl font-black tracking-tight text-white sm:text-2xl">{legalDocument.title}</h2>

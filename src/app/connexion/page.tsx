@@ -5,14 +5,14 @@ import { LoginForm } from "@/components/auth/login-form";
 import { getSessionUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
-  title: "Connexion",
-  description: "Connectez-vous à votre compte AnimeVision.",
+  title: "CornFlix",
+  description: "Connectez-vous à votre compte CornFlix.",
 };
 
-export default async function LoginPage() {
-  const nextPath = "/";
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  const nextPath = (await searchParams).next === "/watch-party" ? "/watch-party" : "/";
   const user = await getSessionUser();
-  if (user) redirect("/");
+  if (user) redirect(nextPath);
 
   return (
     <AuthShell

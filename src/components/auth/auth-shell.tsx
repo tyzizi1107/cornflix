@@ -4,12 +4,12 @@ import { BrandLogo } from "@/components/brand-logo";
 import { getAllAnimesSnapshot } from "@/lib/animes";
 
 const COLLAGE = [
-  { slug: "astral-swordsman", palette: ["#41009a", "#a978f5"] },
-  { slug: "moonlit-academy", palette: ["#18265e", "#7654c8"] },
+  { slug: "astral-swordsman", palette: ["#a51120", "#a51120"] },
+  { slug: "moonlit-academy", palette: ["#18265e", "#a51120"] },
   { slug: "crimson-ronin", palette: ["#721344", "#ee7d6a"] },
   { slug: "neon-tokyo", palette: ["#183e62", "#20a9b7"] },
   { slug: "spirit-garden", palette: ["#315a49", "#a7b85d"] },
-  { slug: "starlight-journey", palette: ["#493174", "#e27c9f"] },
+  { slug: "starlight-journey", palette: ["#a51120", "#e27c9f"] },
 ] as const;
 
 export async function AuthShell({
@@ -26,16 +26,16 @@ export async function AuthShell({
   const catalog = (await getAllAnimesSnapshot()).filter((anime) => anime.banniere || anime.affiche).slice(0, COLLAGE.length);
 
   return (
-    <div className="auth-experience relative min-h-dvh overflow-hidden bg-[#09080c]">
+    <div className="auth-experience relative min-h-dvh overflow-hidden bg-bg">
       <div className="grid min-h-dvh lg:grid-cols-[minmax(480px,0.92fr)_1.08fr]">
         <section className="relative z-10 flex min-h-dvh items-center justify-center px-5 py-8 sm:px-10 lg:px-14 xl:px-20">
           <div className="w-full max-w-[440px]">
-            <Link href="/" className="mb-9 inline-flex" aria-label="AnimeVision, accueil">
+            <Link href="/" className="mb-9 inline-flex" aria-label="CornFlix, accueil">
               <BrandLogo size="header" priority />
             </Link>
 
             <div className="mb-7">
-              <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl">{title}</h1>
+              <h1 className="page-title text-4xl text-ink sm:text-5xl">{title}</h1>
               <p className="mt-2 text-sm leading-relaxed text-white/55">{subtitle}</p>
             </div>
 
@@ -46,7 +46,7 @@ export async function AuthShell({
         </section>
 
         <aside className="relative min-h-[300px] overflow-hidden border-t border-white/10 lg:min-h-dvh lg:border-l lg:border-t-0">
-          <div className="absolute inset-0 grid grid-cols-3 grid-rows-2 gap-1.5 bg-[#0d0b12] p-1.5 sm:gap-2 sm:p-2">
+          <div className="absolute inset-0 grid grid-cols-3 grid-rows-2 gap-1.5 bg-bg-soft p-1.5 sm:gap-2 sm:p-2">
             {COLLAGE.map((art, index) => {
               const anime = catalog[index % Math.max(1, catalog.length)];
               // Utilise l’affiche verticale de l’anime dans le collage du compte.

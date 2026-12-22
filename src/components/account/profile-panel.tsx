@@ -11,11 +11,11 @@ import {
   SaveButton,
   type StatusMessage,
 } from "@/components/account/ui";
-import { CheckIcon, PlusIcon } from "@/components/icons";
+import { CheckIcon, PlusIcon, ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
 import { AVATAR_OPTIONS, avatarImageSrc, normalizeAvatar } from "@/lib/avatar";
 import { cn } from "@/lib/utils";
 
-export function ProfilePanel() {
+export function ProfilePanel({ onPreview }: { onPreview: (value: {name: string; avatar: string}) => void }) {
   const { user, setUser } = useAuth();
   const avatarCarousel = useRef<HTMLDivElement>(null);
   const touchStartX = useRef<number | null>(null);
@@ -26,6 +26,8 @@ export function ProfilePanel() {
   const [visibleAvatarCount, setVisibleAvatarCount] = useState(4);
   const [status, setStatus] = useState<StatusMessage>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => { onPreview({ name, avatar }); }, [name, avatar, onPreview]);
 
   const uploadAvatar = async (file: File | undefined) => {
     if (!file) return;
@@ -54,15 +56,16 @@ export function ProfilePanel() {
     const container = avatarCarousel.current;
     if (!container) return;
     const updateVisibleCount = () => {
-      const count = Math.min(10, AVATAR_OPTIONS.length, Math.max(1, Math.floor((container.clientWidth + 12) / 68)));
+      const count = Math.min(10, AVATAR_OPTIONS.length, Math.max(1, Math.floor((container.clientWidth + 4) / 68)));
       setVisibleAvatarCount(count);
-      setAvatarStart((start) => Math.min(start, Math.max(0, AVATAR_OPTIONS.length - count)));
+      const selected = Math.max(0, AVATAR_OPTIONS.findIndex(option => option === user?.avatar));
+      setAvatarStart(Math.min(Math.floor(selected / count) * count, AVATAR_OPTIONS.length - count));
     };
     updateVisibleCount();
     const observer = new ResizeObserver(updateVisibleCount);
     observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [user?.avatar]);
 
   if (!user) return null;
 
@@ -106,15 +109,15 @@ export function ProfilePanel() {
     <form onSubmit={submit} className="space-y-4">
       <Panel>
         <PanelHeader
-          title="Identité"
-          description="Choisissez l’image qui apparaîtra dans la barre de navigation et sur votre compte."
+          title="Mon profil"
+          action={dirty ? <span className="hidden rounded-full border border-line bg-bg px-3 py-1.5 text-xs font-medium text-muted sm:inline-flex">Modifications en attente</span> : undefined}
         />
 
-        <div className="mt-6 flex flex-col gap-6 sm:flex-row sm:items-center">
+        <div className="mt-6 flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-8">
           <img
             src={avatarImageSrc(avatar)}
             alt="Aperçu de l’avatar"
-            className="h-20 w-20 shrink-0 rounded-2xl object-cover shadow-[0_20px_45px_-20px_rgba(0,0,0,0.9)]"
+            className="size-24 shrink-0 self-center rounded-full object-cover ring-2 ring-brand ring-offset-4 ring-offset-panel sm:size-32"
           />
 
           <div className="grid min-w-0 flex-1 gap-4">
@@ -131,23 +134,22 @@ export function ProfilePanel() {
                 autoComplete="nickname"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <FieldLabel>Adresse e-mail</FieldLabel>
-              <div className="flex h-11 items-center justify-between gap-3 rounded-xl border border-line bg-white/[0.02] px-4">
-                <span className="truncate text-sm text-white/70">{user.email}</span>
-                <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted">
-                  Vérifiée
-                </span>
+              <div className="flex h-12 items-center justify-between gap-3 rounded-xl border border-line bg-bg px-4">
+                <span className="truncate text-sm text-muted" title={user.email}>{user.email}</span>
+                <span className="hidden shrink-0 rounded-full bg-panel px-3 py-1 text-xs text-muted sm:block">Lecture seule</span>
               </div>
-              <p className="mt-1.5 text-[11px] text-muted/80">
-                L'adresse e-mail ne peut pas être modifiée pour le moment.
-              </p>
+
             </div>
           </div>
         </div>
 
-        <div className="mt-6">
-          <FieldLabel>Avatar du compte</FieldLabel>
+        <div className="mt-7 border-t border-line pt-5">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink">Choisir un avatar</h3>
+            <span aria-live="polite" className="text-xs tabular-nums text-muted">{avatarStart+1}–{Math.min(avatarStart+visibleAvatarCount, AVATAR_OPTIONS.length)} sur {AVATAR_OPTIONS.length}</span>
+          </div>
           {user.role === "admin" && (
             <div className="mb-4 mt-2">
               <FieldLabel>Importer une image ou un GIF (administrateur)</FieldLabel>
@@ -179,9 +181,9 @@ export function ProfilePanel() {
               onClick={() => setAvatarStart((start) => Math.max(0, start - visibleAvatarCount))}
               disabled={avatarStart === 0}
               aria-label="Avatars précédents"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line bg-white/[0.03] text-xl text-white/75 transition hover:border-brand/60 hover:bg-brand/20 hover:text-white disabled:cursor-default disabled:opacity-30"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand text-xl text-white transition disabled:cursor-default disabled:opacity-30"
             >
-              ‹
+              <ChevronLeftIcon className="size-4" />
             </button>
             <div
               ref={avatarCarousel}
@@ -200,7 +202,7 @@ export function ProfilePanel() {
               }}
               className="min-w-0 flex-1 overflow-hidden px-1 py-2"
             >
-              <div className="flex gap-3">
+              <div className="flex justify-evenly gap-3">
               {AVATAR_OPTIONS.slice(avatarStart, avatarStart + visibleAvatarCount).map((option) => {
                 const selected = avatar === option;
                 const label = option === "default.jpg" ? "Avatar par défaut" : `Avatar ${option.replace(".jpg", "")}`;
@@ -215,14 +217,14 @@ export function ProfilePanel() {
                     aria-label={label}
                     aria-pressed={selected}
                     className={cn(
-                      "relative h-14 w-14 shrink-0 snap-start overflow-hidden rounded-xl ring-offset-2 ring-offset-panel transition",
-                      selected ? "ring-2 ring-brand" : "ring-1 ring-white/10 hover:ring-white/40",
+                      "relative h-14 w-14 shrink-0 snap-start overflow-hidden rounded-full ring-offset-2 ring-offset-panel transition",
+                      selected ? "ring-2 ring-brand" : "ring-1 ring-line hover:ring-brand",
                     )}
                   >
                     <img src={avatarImageSrc(option)} alt="" className="h-full w-full object-cover" />
                     {selected && (
-                      <span className="absolute inset-0 grid place-items-center bg-black/25">
-                        <CheckIcon className="h-4 w-4 text-white drop-shadow" />
+                      <span className="absolute inset-x-0 bottom-0 grid place-items-center bg-brand/90 py-0.5">
+                        <CheckIcon className="size-3 text-white" />
                       </span>
                     )}
                   </button>
@@ -235,22 +237,23 @@ export function ProfilePanel() {
               onClick={() => setAvatarStart((start) => Math.min(AVATAR_OPTIONS.length - visibleAvatarCount, start + visibleAvatarCount))}
               disabled={avatarStart + visibleAvatarCount >= AVATAR_OPTIONS.length}
               aria-label="Avatars suivants"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line bg-white/[0.03] text-xl text-white/75 transition hover:border-brand/60 hover:bg-brand/20 hover:text-white disabled:cursor-default disabled:opacity-30"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand text-xl text-white transition disabled:cursor-default disabled:opacity-30"
             >
-              ›
+              <ChevronRightIcon className="size-4" />
             </button>
           </div>
         </div>
 
-      </Panel>
-
       <Alert status={status} />
 
-      <div className="flex justify-end">
+      <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-line pt-5">
+        {dirty && <button type="button" disabled={busy} className="rounded-full px-4 py-2 text-sm font-semibold text-muted hover:text-ink"
+          onClick={() => {setAvatar(normalizeAvatar(user.avatar)); setName(user.name); setStatus(null);}}>Annuler</button>}
         <SaveButton busy={busy} disabled={!dirty}>
           Enregistrer le profil
         </SaveButton>
       </div>
+      </Panel>
     </form>
   );
 }

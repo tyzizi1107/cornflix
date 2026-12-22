@@ -40,7 +40,7 @@ async function fetchCalendar() {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const response = await fetch(API_URL, {
-        headers: { Accept: "application/json", "User-Agent": "AnimeVision calendar sync/1.0" },
+        headers: { Accept: "application/json", "User-Agent": "CornFlix calendar sync/1.0" },
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) throw new Error(`FrAnime HTTP ${response.status}.`);

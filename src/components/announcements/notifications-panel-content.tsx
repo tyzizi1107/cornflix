@@ -12,8 +12,10 @@ export function NotificationsPanelContent() {
 
   if (loading || !ready) {
     return (
-      <div className="rounded-2xl border border-line bg-panel/50 p-6 text-sm text-muted">
-        Chargement des notifications…
+      <div role="status" aria-label="Chargement des notifications" className="space-y-3">
+        {[1,2,3].map(i => <div key={i} className="flex gap-3 rounded-2xl border border-line bg-panel p-4">
+          <div className="size-10 rounded-xl bg-black"/><div className="flex-1 space-y-3"><div className="h-4 w-2/3 rounded-full bg-black"/><div className="h-3 rounded-full bg-black"/></div>
+        </div>)}
       </div>
     );
   }

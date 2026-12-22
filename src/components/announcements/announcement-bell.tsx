@@ -19,11 +19,11 @@ export function AnnouncementBell() {
         aria-label={count > 0 ? `${count} notification${count > 1 ? "s" : ""}` : "Notifications"}
         aria-haspopup="dialog"
         title="Notifications"
-        className="relative grid h-[25px] w-[25px] place-items-center text-[#bdb6cb] transition hover:text-white"
+        className="relative grid h-[25px] w-[25px] place-items-center text-muted transition hover:text-white"
       >
         <FigBellIcon className="h-[25px] w-[25px]" />
         {count > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#41009a] px-1 text-[9px] font-bold text-white">
+          <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand px-1 text-[9px] font-bold text-white">
             {count}
           </span>
         )}

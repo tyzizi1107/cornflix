@@ -223,7 +223,8 @@ export async function fetchFrenchSubtitles(lookup: Lookup): Promise<string | nul
     : `movie/${lookup.tmdbId}`;
   const key = `${path}|${lookup.title ?? ""}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL) return hit.vtt;
+  if (hit && Date.now() - hit.at < (hit.vtt ? TTL : 60_000)) return hit.vtt;
+  if (cache.size >= 160) cache.delete(cache.keys().next().value!);
 
   try {
     const url = `${PROVIDER}/v1/by-tmdb/${path}?lang=fr&format=srt&limit=50`;

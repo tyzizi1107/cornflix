@@ -1,10 +1,11 @@
 /**
- * Remplit les fiches détaillées des entrées du plan Miaw qui n'en ont pas.
+ * Complète les affiches et synopsis manquants des entrées Miaw et des anciennes
+ * fiches catalogue qui possèdent un identifiant TMDB.
  *
  *   node fill-plan-documents.mjs [limite] [décalage]
  *
- * Sans limite, tout le plan est traité (2 504 fiches au départ). Chaque fiche
- * coûte une recherche Miaw et une requête TMDB.
+ * Sans limite, le plan et les fiches TMDB hors plan sont parcourus par lots.
+ * Les fiches complètes sont ignorées ; les autres sont enrichies depuis TMDB.
  *
  * Passer par le serveur du site (`/api/admin/fiches`) plutôt que par un import
  * direct : `src/lib/miaw-fiches.ts` est en TypeScript avec des alias `@/`, que

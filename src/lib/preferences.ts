@@ -1,13 +1,13 @@
-export type HomeSectionId = "trending" | "recentAnime" | "continueWatching" | "promo" | "calendar" | "recentEpisodes";
+import {
+  DISCOVER_HOME_SECTION_OPTIONS,
+  HOME_SECTION_OPTIONS,
+  isHomeSectionId,
+  type HomeSectionId,
+} from "./home-sections";
+
+export { HOME_SECTION_OPTIONS, type HomeSectionId };
+
 export type HomeSectionPreference = { id: HomeSectionId; enabled: boolean };
-export const HOME_SECTION_OPTIONS: Array<{ id: HomeSectionId; label: string; description: string; defaultEnabled: boolean }> = [
-  { id: "trending", label: "Tendances du moment", description: "Le meilleur du moment, à découvrir maintenant.", defaultEnabled: true },
-  { id: "recentAnime", label: "Derniers ajouts", description: "Les nouvelles fiches ajoutées sur AnimeVision.", defaultEnabled: true },
-  { id: "continueWatching", label: "Reprendre la lecture", description: "Retrouver les épisodes commencés.", defaultEnabled: true },
-  { id: "promo", label: "Bannière du catalogue", description: "La grande bannière « Découvrez un nouveau monde ».", defaultEnabled: true },
-  { id: "calendar", label: "Calendrier du jour", description: "Les épisodes prévus pour aujourd’hui.", defaultEnabled: false },
-  { id: "recentEpisodes", label: "Derniers épisodes", description: "Les derniers épisodes ajoutés au catalogue.", defaultEnabled: false },
-];
 
 export type Preferences = {
   appearance: "dark" | "light";
@@ -27,6 +27,8 @@ export type Preferences = {
   showEpisodeDetails: boolean;
   hideEpisodeImages: boolean;
   homeSections: HomeSectionPreference[];
+  /** L'utilisateur a personnalisé l'ordre ou la visibilité de l'accueil. */
+  homeSectionsCustomized: boolean;
   /** Personnalisation du lecteur. */
   playerAutoplay: boolean;
   playerAutoNext: boolean;
@@ -59,6 +61,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   showEpisodeDetails: true,
   hideEpisodeImages: false,
   homeSections: HOME_SECTION_OPTIONS.map(({ id, defaultEnabled }) => ({ id, enabled: defaultEnabled })),
+  homeSectionsCustomized: false,
   playerAutoplay: true,
   playerAutoNext: true,
   playerStartMuted: true,
@@ -79,6 +82,27 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
+const LEGACY_DEFAULT_ORDER = [
+  "continueWatching",
+  "trending",
+  "collections",
+  "recentAnime",
+  "promo",
+  "calendar",
+  "recentEpisodes",
+  "discover",
+];
+const LEGACY_DEFAULT_ENABLED: Record<string, boolean> = {
+  continueWatching: true,
+  trending: true,
+  collections: true,
+  recentAnime: true,
+  promo: true,
+  calendar: false,
+  recentEpisodes: true,
+  discover: true,
+};
+
 export function normalizePreferences(input: unknown): Preferences {
   const raw = (input ?? {}) as Partial<Preferences> & Record<string, unknown>;
   const notifications = (raw.notifications ?? {}) as Partial<Preferences["notifications"]>;
@@ -86,23 +110,44 @@ export function normalizePreferences(input: unknown): Preferences {
   // Ancien format (sans « trending ») : on repart sur la nouvelle disposition.
   const isLegacy = storedSections.length > 0 && !storedSections.some((s) => (s as { id?: unknown })?.id === "trending");
   const rawSections = isLegacy ? [] : storedSections;
-  const sectionMap = new Map<HomeSectionId, boolean>();
+
+  const seenSections = new Set<HomeSectionId>();
+  const homeSections: HomeSectionPreference[] = [];
+  function addSection(id: HomeSectionId, enabled: unknown) {
+    if (seenSections.has(id)) return;
+    seenSections.add(id);
+    homeSections.push({ id, enabled: asBoolean(enabled, true) });
+  }
   for (const item of rawSections) {
     if (!item || typeof item !== "object") continue;
     const section = item as Record<string, unknown>;
-    if (HOME_SECTION_OPTIONS.some((option) => option.id === section.id) && !sectionMap.has(section.id as HomeSectionId)) {
-      sectionMap.set(section.id as HomeSectionId, asBoolean(section.enabled, true));
+    // Ancienne rubrique groupée « À découvrir » : éclatée en catégories distinctes.
+    if (section.id === "discover") {
+      for (const option of DISCOVER_HOME_SECTION_OPTIONS) addSection(option.id, section.enabled);
+    } else if (isHomeSectionId(section.id)) {
+      addSection(section.id, section.enabled);
     }
   }
-  const homeSections = [
-    ...rawSections.flatMap((item) => {
-      if (!item || typeof item !== "object") return [];
-      const section = item as Record<string, unknown>;
-      const option = HOME_SECTION_OPTIONS.find((entry) => entry.id === section.id);
-      return option ? [{ id: option.id, enabled: sectionMap.get(option.id) ?? true }] : [];
-    }).filter((section, index, all) => all.findIndex((item) => item.id === section.id) === index),
-    ...HOME_SECTION_OPTIONS.filter(({ id }) => !sectionMap.has(id)).map(({ id, defaultEnabled }) => ({ id, enabled: defaultEnabled })),
-  ];
+  for (const option of HOME_SECTION_OPTIONS) {
+    if (!seenSections.has(option.id)) addSection(option.id, option.defaultEnabled);
+  }
+
+  const rawIds = rawSections.map((item) =>
+    item && typeof item === "object" ? (item as { id?: unknown }).id : undefined,
+  );
+  const matchesLegacyDefault =
+    rawIds.length === LEGACY_DEFAULT_ORDER.length &&
+    rawIds.every((id, index) => id === LEGACY_DEFAULT_ORDER[index]) &&
+    rawSections.every((item) => {
+      if (!item || typeof item !== "object") return false;
+      const section = item as { id?: unknown; enabled?: unknown };
+      if (typeof section.id !== "string") return false;
+      return asBoolean(section.enabled, true) === LEGACY_DEFAULT_ENABLED[section.id];
+    });
+  const homeSectionsCustomized =
+    typeof raw.homeSectionsCustomized === "boolean"
+      ? raw.homeSectionsCustomized
+      : rawSections.length > 0 && !matchesLegacyDefault;
 
   return {
     appearance: raw.appearance === "light" ? "light" : "dark",
@@ -116,6 +161,7 @@ export function normalizePreferences(input: unknown): Preferences {
     showEpisodeDetails: asBoolean(raw.showEpisodeDetails, DEFAULT_PREFERENCES.showEpisodeDetails),
     hideEpisodeImages: asBoolean(raw.hideEpisodeImages, DEFAULT_PREFERENCES.hideEpisodeImages),
     homeSections,
+    homeSectionsCustomized,
     playerAutoplay: asBoolean(raw.playerAutoplay, DEFAULT_PREFERENCES.playerAutoplay),
     playerAutoNext: asBoolean(raw.playerAutoNext, DEFAULT_PREFERENCES.playerAutoNext),
     playerStartMuted: asBoolean(raw.playerStartMuted, DEFAULT_PREFERENCES.playerStartMuted),

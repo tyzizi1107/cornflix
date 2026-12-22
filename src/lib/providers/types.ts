@@ -19,6 +19,10 @@ export type ProviderStream = {
   /** Libellé lisible de la source (hébergeur). */
   source: string;
   language: ProviderLanguage;
+  /** Version demandée au serveur, sans confirmation pour cet épisode. */
+  needsTrackProof?: boolean;
+  /** Version dédiée avec sous-titres dans l’image, sans piste WebVTT. */
+  burnedInFrench?: boolean;
   /** Titre complet côté provider (affiche/diagnostic). */
   title?: string;
   /** En-têtes requis pour lire le flux (Referer, Origin…). */
@@ -79,6 +83,10 @@ export type ProviderTracks = {
 };
 
 export type ProviderContext = {
+  /** Publier un lecteur prêt sans attendre les autres hébergeurs. */
+  onStream?: (stream: ProviderStream) => void;
+  /** Domaine enregistré pour ce fournisseur dans l’administration. */
+  providerSite?: string;
   tmdbId: number;
   mediaType: MediaType;
   season: number | null;
@@ -121,6 +129,29 @@ export type ProviderContext = {
    */
   layout?: import("@/lib/media-layout").MediaLayout | null;
 };
+
+/** Année de sortie de la fiche sélectionnée (date TMDB prioritaire). */
+export function selectedReleaseYear(context: Pick<ProviderContext, "firstAirDate" | "year">): number | null {
+  const raw = context.firstAirDate || context.year || "";
+  const year = Number.parseInt(String(raw).slice(0, 4), 10);
+  return Number.isFinite(year) && year >= 1870 ? year : null;
+}
+
+/** Compare une année publiée par la source à l'année de la fiche sélectionnée.
+ * Les deux sites peuvent différer d'un an selon le fuseau ou la date de sortie ;
+ * si l'un des sites ne publie aucune année, l'identifiant TMDB/titre reste le
+ * contrôle disponible et la comparaison ne rejette pas le résultat.
+ */
+export function hasCompatibleReleaseYear(
+  context: Pick<ProviderContext, "firstAirDate" | "year">,
+  sourceDate: string | number | null | undefined,
+  tolerance = 1,
+): boolean {
+  const expected = selectedReleaseYear(context);
+  const actual = Number.parseInt(String(sourceDate ?? "").slice(0, 4), 10);
+  if (expected === null || !Number.isFinite(actual) || actual < 1870) return true;
+  return Math.abs(actual - expected) <= tolerance;
+}
 
 export type ProviderResult = {
   provider: string;

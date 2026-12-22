@@ -2,7 +2,7 @@
  * Anime-Sama → catalogue.
  *
  * Anime-Sama publie des animés que FrAnime n'a pas : sans cette synchro, une
- * série qui sort chez Anime-Sama n'existe pas dans le catalogue AnimeVision
+ * série qui sort chez Anime-Sama n'existe pas dans le catalogue CornFlix
  * (elle apparaît au calendrier sans fiche, sans affiche et sans lecteur).
  *
  * Ce script :

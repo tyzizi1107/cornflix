@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 
-import { CatalogueBrowser } from "@/components/catalogue-browser";
+import { CatalogueBrowser, type CatalogueBrowserItem } from "@/components/catalogue-browser";
 import { catalogueBrowserData } from "@/lib/animes";
 
 export const metadata: Metadata = {
-  title: "Catalogue",
-  description: "Parcourez les films et séries disponibles sur Miaw : recherche, genres, tri et pagination.",
+  title: "CornFlix",
+  description: "Parcourez les films et séries disponibles sur CornFlix : recherche, genres, tri et pagination.",
 };
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,8 @@ export const dynamic = "force-dynamic";
 type SearchParams = {
   q?: string;
   genre?: string;
+  year?: string;
+  rating?: string;
   sort?: string;
   page?: string;
   type?: string;
@@ -26,30 +28,30 @@ type SearchParams = {
  * instantanément, et l'adresse garde les filtres (`?q=`, `?genre=`, `?sort=`,
  * `?page=`) sans rechargement.
  */
-export default async function CataloguePage({
-  searchParams,
-}: {
-  searchParams: Promise<SearchParams>;
-}) {
+export default async function CataloguePage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;
-  const { items, genres, languages } = await catalogueBrowserData(params.q ?? "");
+  const { items } = await catalogueBrowserData(params.q ?? "");
   // `?type=` garde le filtre de type dans l'adresse (liens partagés).
-  const initialKind = (["tout", "film", "serie", "anime"] as const).includes(
-    (params.type ?? "tout") as "tout",
-  )
+  const initialKind = (["tout", "film", "serie", "anime"] as const).includes((params.type ?? "tout") as "tout")
     ? ((params.type ?? "tout") as "tout" | "film" | "serie" | "anime")
     : "tout";
 
   return (
-    <main className="relative isolate min-h-screen bg-[#0d0b12]">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[420px] bg-[radial-gradient(ellipse_at_20%_-10%,rgba(65,0,154,0.35),transparent_55%)]"
-      />
+    <main className="relative isolate min-h-screen">
       <CatalogueBrowser
-        items={items}
-        genres={genres}
-        languages={languages}
+        key={JSON.stringify([params.q, params.genre, params.year, params.type, params.sort, params.rating])}
+        initialYear={/^\d{4}$/.test(params.year ?? "") ? params.year : ""}
+        items={items.map((item): CatalogueBrowserItem => ({
+          id: item.id,
+          titre: item.titre,
+          autresNoms: item.autresNoms,
+          type: item.type,
+          affiche: item.affiche,
+          genres: item.genres,
+          date: item.date,
+          score: item.score,
+        }))}
+        initialRating={["5", "6", "7", "8", "9"].includes(params.rating ?? "") ? params.rating : ""}
         initialQuery={params.q ?? ""}
         initialGenre={params.genre ?? ""}
         initialKind={initialKind}

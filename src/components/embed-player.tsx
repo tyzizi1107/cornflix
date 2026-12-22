@@ -1,5 +1,8 @@
 "use client";
 
+import { EpisodeCard } from "./episode-card";
+import { audioCode, audioIndex, contradictsFrenchAudio, singleVersion } from "@/lib/audio-language";
+
 /**
  * Lecteur plein écran, sans habillage de page : dès l'arrivée, la vidéo occupe
  * tout l'écran, avec ses contrôles superposés (titre + sous-titre en bas à
@@ -11,15 +14,19 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-types";
+import { bestQualityPixels, orderStreams } from "@/lib/providers/stream-order";
+import { episodeKey, resumeTarget } from "@/lib/resume";
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
-import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { PlayerSettings, type SettingsChoice } from "@/components/player-settings";
 import { useLibrary } from "@/lib/library";
 
-import { CheckIcon, ChevronDownIcon } from "@/components/icons";
+import { SearchSelect } from "@/components/search-select";
 import { DEFAULT_PREFERENCES } from "@/lib/preferences";
 import { useAuth } from "@/components/auth/auth-provider";
+import { partyItemFromHref } from "@/lib/watch-party";
+import { useWatchParty } from "@/components/use-watch-party";
+import { WatchPartyPanel } from "@/components/watch-party-panel";
 import { cn } from "@/lib/utils";
 import { BROWSER_UA as BROWSER_UA_CLIENT } from "@/lib/providers/types";
 
@@ -31,10 +38,14 @@ type StreamItem = {
   source: string;
   /** Provider d'origine (`vidzy`, `franime`…), s'il est connu. */
   provider?: string;
+  providerName?: string;
+  providerSite?: string;
+  readerName?: string;
+  readerHost?: string;
   language: "vf" | "vostfr";
   languageLabel: string;
-  quality: string | null;
-  qualities: string[];
+  quality?: string | null;
+  qualities?: string[];
   type: "hls" | "mp4" | "dash";
   title: string;
   /** Master HLS du provider (déclare les pistes audio) au lieu des segments. */
@@ -53,6 +64,28 @@ type StreamsPayload = {
   error?: string;
 };
 
+const recentStreams = new Map<string, { at: number; streams: StreamItem[] }>();
+
+async function readStreams(url: string, signal: AbortSignal, receive: (data: StreamsPayload & { partial?: boolean }) => void) {
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("Sources indisponibles");
+  if (!response.body || !response.headers.get("content-type")?.includes("ndjson")) {
+    receive(await response.json());
+    return;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    pending += value ?? "";
+    const lines = pending.split("\n");
+    pending = done ? "" : lines.pop()!;
+    for (const line of lines) if (line.trim()) receive(JSON.parse(line));
+    if (done) return;
+  }
+}
+
+
 type EpisodeItem = {
   number: number;
   title: string | null;
@@ -62,11 +95,14 @@ type EpisodeItem = {
   /** Langues réellement proposées, et numéro absolu de la série (coche). */
   hasVf?: boolean;
   hasVo?: boolean;
+  airDate?: string;
   absolute?: number | null;
 };
 type SeasonItem = { slug: string; name: string; number: number; episodes: EpisodeItem[] };
 
 type Props = {
+  initialPartyId?: string;
+  openParty?: boolean;
   animeId: string;
   /** Identifiant TMDB : c'est lui qui retrouve les sous-titres français. */
   tmdbId?: number | null;
@@ -76,6 +112,10 @@ type Props = {
   seasonSlug: string;
   seasonName: string;
   episodeNumber: number;
+  /** Numéro de l’épisode dans sa saison (TMDB), distinct du numéro absolu anime. */
+  seasonEpisodeNumber?: number;
+  /** Durée TMDB en minutes, disponible avant les métadonnées du lecteur vidéo. */
+  episodeRuntimeMinutes?: number | null;
   seasonNumber: number;
   episodeTitle?: string;
   language: AnimeLanguage;
@@ -97,6 +137,17 @@ const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 const HIDE_CONTROLS_MS = 3_000;
 
+function streamQualityLabel(stream: StreamItem): string {
+  const pixels = bestQualityPixels(stream);
+  if (pixels >= 2160) return "UHD · 4K";
+  if (pixels >= 1440) return "QHD · 1440p";
+  if (pixels >= 1080) return "FHD · 1080p";
+  if (pixels >= 720) return "HD · 720p";
+  if (pixels >= 480) return "SD · 480p";
+  if (pixels > 0) return `${pixels}p`;
+  return "Qualité non précisée";
+}
+
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00:00";
   const total = Math.floor(seconds);
@@ -108,6 +159,8 @@ function formatTime(seconds: number): string {
 }
 
 export function EmbedPlayer({
+  initialPartyId,
+  openParty = false,
   animeId,
   tmdbId,
   imdbId,
@@ -115,6 +168,8 @@ export function EmbedPlayer({
   seasonSlug,
   seasonName,
   episodeNumber,
+  seasonEpisodeNumber = episodeNumber,
+  episodeRuntimeMinutes,
   seasonNumber,
   episodeTitle,
   language,
@@ -128,7 +183,7 @@ export function EmbedPlayer({
   episodes,
   isMovie = false,
 }: Props) {
-  const { saveEpisode, savePosition, progress } = useLibrary();
+  const { saveEpisode, savePosition, progress, positions } = useLibrary();
 
   /* ------------------------------ sources ------------------------------ */
   const [streams, setStreams] = useState<StreamItem[]>([]);
@@ -137,9 +192,19 @@ export function EmbedPlayer({
    * source ne répond pas, le lecteur bascule sur l'autre langue et l'interface
    * doit suivre, sinon le panneau annonce une langue et joue l'autre.
    */
-  const [activeLanguage, setActiveLanguage] = useState<AnimeLanguage>(language);
+  // Le sélecteur du lecteur doit afficher la langue de la PRÉFÉRENCE dès
+  // l'ouverture : elle n'était déduite que plus bas, donc l'état partait du
+  // « vostfr » par défaut de l'URL et la liste paraissait figée sur VOSTFR.
+  const accountLanguage = useAuth().user?.preferences?.preferredLanguage;
+  const initialLanguage: AnimeLanguage = initialPartyId ? language : accountLanguage === "vf"
+    ? "vf"
+    : accountLanguage === "vostfr"
+      ? "vostfr"
+      // « auto » (ou aucun compte) : la langue de l'URL, VOSTFR par défaut.
+      : language;
+  const [activeLanguage, setActiveLanguage] = useState<AnimeLanguage>(initialLanguage);
   /** Langue du flux réellement retenu : c'est elle qui décide audio + sous-titres. */
-  const [playedLanguage, setPlayedLanguage] = useState<AnimeLanguage>(language);
+  const [playedLanguage, setPlayedLanguage] = useState<AnimeLanguage>(initialLanguage);
   const [status, setStatus] = useState<"loading" | "ready" | "empty" | "error">("loading");
   // Sous-titres : état courant et verrou de choix, lisibles depuis l'effet du
   // flux (l'état React d'origine est déclaré plus bas).
@@ -150,8 +215,10 @@ export function EmbedPlayer({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Préférence du compte lue au rendu : sans `lang` dans l'URL, elle décide de
-  // l'ordre des sources (la VF d'abord si elle existe).
-  const preferredLanguage = useAuth().user?.preferences?.preferredLanguage;
+  // l'ordre des sources (la VF d'abord si elle existe) ET de la langue que le
+  // sélecteur du lecteur affiche comme active.
+  const authUser = useAuth().user;
+  const preferredLanguage = initialPartyId ? language : authUser?.preferences?.preferredLanguage;
   const accountPrefersVf = preferredLanguage === "vf";
   // `auto` (ou aucune préférence) = VO sous-titrée d'abord, VF en repli.
   const wantedLanguage = language === "vf" || (language !== "vostfr" && accountPrefersVf) ? "vf" : "vostfr";
@@ -162,57 +229,89 @@ export function EmbedPlayer({
    * épisode à l'autre par les préférences du compte.
    */
   const [languageOverride, setLanguageOverride] = useState<AnimeLanguage | null>(null);
-  // L'URL n'est qu'un point de départ ; le choix du lecteur prime ensuite.
+  // L'URL n'est qu'un point de départ ; le choix du lecteur prime ensuite, puis
+  // la préférence du compte, puis la langue de l'URL.
+  //
+  // Ordre corrigé : `language` vaut toujours `vostfr` par défaut (la page de
+  // lecture n'écrit jamais `?lang=`), il passait donc AVANT la préférence et un
+  // compte réglé sur VF se retrouvait en VOSTFR. Désormais « VF » enregistré
+  // dans les préférences donne la VF, sauf si l'adresse demande explicitement
+  // l'autre langue (`?lang=vostfr`).
   const requestedLanguage: AnimeLanguage = languageOverride
-    ?? (language === "vf" || language === "vostfr"
-      ? language
-      : accountPrefersVf
-        ? "vf"
-        : "vostfr");
+    ?? (accountPrefersVf ? "vf" : language);
+
+  const recoveryLanguage = useRef<AnimeLanguage | null>(null);
+  const retryUsed = useRef(false);
+  const resumePlaying = useRef<boolean | null>(null);
+  useEffect(() => {
+    recoveryLanguage.current = null;
+    retryUsed.current = false;
+  }, [animeId, seasonNumber, episodeNumber, requestedLanguage]);
 
   useEffect(() => {
     const controller = new AbortController();
     setStatus("loading");
+    setBuffering(false);
     setStreams([]);
     setIndex(0);
     setNotice(null);
-    setActiveLanguage(requestedLanguage);
-    const params = new URLSearchParams({ id: animeId, season: String(seasonNumber), episode: String(episodeNumber) });
+    const required = recoveryLanguage.current;
+    setActiveLanguage(required ?? requestedLanguage);
+    const params = new URLSearchParams({ id: animeId, season: String(seasonNumber), episode: String(seasonEpisodeNumber), absoluteEpisode: String(episodeNumber) });
     // Après une première recherche vide, on redemande directement aux sources.
     if (attempt > 0) params.set("force", "1");
     // La langue voulue part avec la demande : l'ordre des flux en dépend.
-    params.set("prefer", requestedLanguage);
-    fetch(`/api/streams?${params.toString()}`, { signal: controller.signal, cache: "no-store" })
-      .then(async (response) => {
-        const payload = await response.json() as StreamsPayload;
-        if (!response.ok && !payload.streams?.length) throw new Error(payload.error ?? "Erreur des sources.");
-        return payload;
-      })
-      .then((payload) => {
-        if (controller.signal.aborted) return;
-        const ordered = [...(payload.streams ?? [])].sort((a, b) => {
-          // Le classement suit la langue DEMANDÉE (préférence du compte
-          // comprise) : un fichier à deux pistes est annoncé « VF », et il doit
-          // passer devant quand c'est la VF qui est voulue.
-          const languageRank = (stream: StreamItem) => (stream.language === requestedLanguage ? 0 : 1);
-          const qualityRank = (stream: StreamItem) => Number.parseInt(stream.quality ?? "0", 10) || 0;
-          return languageRank(a) - languageRank(b) || qualityRank(b) - qualityRank(a);
+    const key = params.toString();
+    params.set("prefer", required ?? requestedLanguage);
+    let started = false;
+    let cachedHit = false;
+    const accept = (payload: StreamsPayload & { partial?: boolean }) => {
+      if (controller.signal.aborted) return;
+      if (payload.error) {
+        if (!started) setStatus("error");
+        return;
+      }
+      const ordered = orderStreams(payload.streams ?? [], { preferLanguage: required ?? requestedLanguage });
+      if (ordered.length && !attempt && !cachedHit) {
+        recentStreams.set(key, { at: Date.now(), streams: ordered });
+        if (recentStreams.size > 12) recentStreams.delete(recentStreams.keys().next().value!);
+      }
+      if (started) {
+        // Les lecteurs tardifs complètent les secours sans redémarrer la vidéo.
+        setStreams(list => {
+          if (!list.length) return list;
+          const seen = new Set(list.map(item => item.language + item.proxyUrl));
+          return [...list, ...ordered.filter(item => !seen.has(item.language + item.proxyUrl))];
         });
-        setStreams(ordered);
-        setStatus(ordered.length > 0 ? "ready" : "empty");
-        // Changement de langue : la liste arrive classée, on démarre sur un
-        // flux de la langue demandée (sinon la bascule resterait sans effet).
-        const wanted = ordered.findIndex((item) => item.language === requestedLanguage);
-        setIndex(wanted >= 0 ? wanted : 0);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
-        setStatus("error");
-      });
+        return;
+      }
+      const wanted = ordered.findIndex(item => item.language === (required ?? requestedLanguage));
+      if (required && wanted < 0) { setStatus("error"); return; }
+      started = ordered.length > 0;
+      setStreams(ordered);
+      setStatus(started ? "ready" : "empty");
+      setIndex(wanted >= 0 ? wanted : 0);
+    };
+    const cached = recentStreams.get(key);
+    if (!attempt && cached && Date.now() - cached.at < 60_000 && cached.streams.some(item => item.language === requestedLanguage)) {
+      cachedHit = true;
+      accept({ streams: cached.streams });
+    } else {
+      void readStreams(`/api/streams?${params.toString()}&progressive=1`, controller.signal, accept)
+        .catch(() => { if (!controller.signal.aborted && !started) setStatus("error"); });
+    }
     return () => controller.abort();
-  }, [animeId, seasonNumber, episodeNumber, requestedLanguage, attempt]);
+  }, [animeId, seasonNumber, seasonEpisodeNumber, episodeNumber, requestedLanguage, attempt]);
 
   const source = streams[index] ?? streams[0] ?? null;
+
+  /** Numéro de la source dans l'ordre de qualité de la langue sélectionnée. */
+  const sourceLabel = useMemo(() => {
+    if (!source) return "Chargement…";
+    const sameLanguage = streams.filter((item) => item.language === source.language);
+    const rank = sameLanguage.findIndex((item) => item.proxyUrl === source.proxyUrl && item.url === source.url);
+    return `Source ${rank >= 0 ? rank + 1 : 1}`;
+  }, [source, streams]);
 
   // Repère de génération : quand un nouveau flux remplace la balise <video>,
   // les effets ne se relancent pas (mêmes dépendances) et les sous-titres
@@ -245,7 +344,7 @@ export function EmbedPlayer({
     // on nettoie seulement un ancien `?lang=` pour que le partage ne réimpose
     // pas une langue à quelqu'un d'autre.
     const url = new URL(window.location.href);
-    if (url.searchParams.has("lang")) {
+    if (!url.searchParams.has("party") && url.searchParams.has("lang")) {
       url.searchParams.delete("lang");
       window.history.replaceState(window.history.state, "", url.toString());
     }
@@ -275,6 +374,33 @@ export function EmbedPlayer({
 
   /* ------------------------------ lecteur ------------------------------ */
   const videoRef = useRef<HTMLVideoElement>(null);
+  const party = useWatchParty(videoRef, {
+    media: JSON.stringify([animeId, seasonSlug, seasonEpisodeNumber]),
+    title: isMovie ? title : `${title} · ${seasonName} · Épisode ${seasonEpisodeNumber}`,
+    language: playedLanguage,
+  }, initialPartyId, authUser?.name);
+  useEffect(() => {
+    if (!openParty || initialPartyId || !authUser || party.active || party.pending) return;
+    const key = "party-start:" + animeId;
+    try {
+      const started = Number(sessionStorage.getItem(key));
+      sessionStorage.removeItem(key);
+      if (Date.now() - started < 60_000) void party.create();
+    } catch { /* Création manuelle si le stockage est indisponible. */ }
+  }, [openParty, initialPartyId, authUser, animeId, party.active, party.pending, party.create]);
+  const partyFollowing = party.following;
+  const syncParty = party.sync;
+  const changeEpisode = (href: string) => {
+    if (partyFollowing || party.pending) return;
+    if (!party.room) {
+      window.location.href = withLanguage(href);
+      return;
+    }
+    const label = href.split("?")[0].split("/").at(-1);
+    const next = partyItemFromHref(withLanguage(href), `${title} · Épisode ${label}`, playedLanguage);
+    if (!next || next.media === party.room.media) return;
+    void party.action({ action: "switch", from: party.room.media, ...next });
+  };
   const hlsRef = useRef<Hls | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -292,6 +418,11 @@ export function EmbedPlayer({
   const liveDuration = useRef(0);
   /** Position à réappliquer après un changement de source (même épisode). */
   const carryPosition = useRef(0);
+  useEffect(() => {
+    liveTime.current = 0;
+    carryPosition.current = 0;
+    resumePlaying.current = null;
+  }, [animeId, seasonNumber, episodeNumber]);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   /** Panneau de volume : ouvert au survol de l'icône du son. */
@@ -309,10 +440,11 @@ export function EmbedPlayer({
   const autoplayRef = useRef(true);
   const autoNextRef = useRef(true);
   const startMutedRef = useRef(true);
-  autoplayRef.current = autoplayOn;
-  autoNextRef.current = autoNextOn;
+  autoplayRef.current = autoplayOn && !partyFollowing && !initialPartyId && !openParty;
+  autoNextRef.current = autoNextOn && !party.active && !partyFollowing;
   startMutedRef.current = startMutedOn;
   const changeSpeed = (value: number) => {
+    if (partyFollowing) return;
     speedRef.current = value;
     setSpeed(value);
     const video = videoRef.current;
@@ -366,14 +498,6 @@ export function EmbedPlayer({
   const cueTextRef = useRef("");
   /** Pistes audio annoncées par le flux HLS en cours (vide = piste unique). */
   const [hlsAudio, setHlsAudio] = useState<Array<{ name: string; lang: string }>>([]);
-  /**
-   * Qualités réellement encodées dans le flux, de la meilleure à la moins
-   * bonne. Elles ne viennent plus d'une « autre source » : un seul fichier Miaw
-   * porte 360p, 480p, 720p… et le lecteur choisit la variante.
-   */
-  const [levels, setLevels] = useState<Array<{ index: number; height: number; label: string }>>([]);
-  /** Qualité choisie : `-1` = automatique (le lecteur suit la bande passante). */
-  const [levelChoice, setLevelChoice] = useState<number>(-1);
   /** Cadrage de l'image : le lecteur garde ses bandes noires, remplit ou couvre. */
   const [fit, setFit] = useState<"contain" | "fill" | "cover">("contain");
   /**
@@ -384,20 +508,7 @@ export function EmbedPlayer({
   const subtitlesAutoRef = useRef<boolean | null>(subtitlesAuto);
   subtitlesAutoRef.current = subtitlesAuto;
 
-  /** Piste audio choisie (index), `null` = piste par défaut du flux. */
-  const [audioTrack, setAudioTrack] = useState<number | null>(null);
-  /**
-   * Langue audio voulue (`fr`, `ja`…), retenue d'un épisode à l'autre : sur
-   * Vidzy un même fichier porte plusieurs langues, la VF n'est pas un fichier
-   * séparé. `null` = pas encore de choix.
-   */
-  const [audioLanguage, setAudioLanguage] = useState<string | null>(
-    () => (requestedLanguage === "vf" ? "fr" : "ja"),
-  );
-  /** Faux tant que l'utilisateur n'a pas choisi lui-même la piste audio. */
-  const [audioPinned, setAudioPinned] = useState(false);
   const [episodePanel, setEpisodePanel] = useState(false);
-  const [seasonMenuOpen, setSeasonMenuOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [seasonSlugState, setSeasonSlugState] = useState(activeSeasonSlug);
 
@@ -436,41 +547,19 @@ export function EmbedPlayer({
   const languageToAsk: AnimeLanguage = requestedLanguage === "vostfr" && accountPrefersVf && language !== "vostfr" ? "vf" : requestedLanguage;
   const prefsRef = useRef(playerPrefs);
   prefsRef.current = playerPrefs;
-  // Progression de la série, comme sur la fiche : l'épisode en cours garde sa
-  // barre, les précédents portent une coche, et le numéro affiché est le
-  // numéro absolu de la série.
-  const progressEntry = progress[animeId];
-  const progressSeason = progressEntry?.season ?? null;
-  const progressEpisode = progressEntry?.episode ?? null;
-  const watchedPercent = (() => {
-    if (!progressEntry?.duration || !progressEntry.position) return null;
-    return Math.min(100, Math.max(1, (progressEntry.position / progressEntry.duration) * 100));
-  })();
-  const remainingMinutes = progressEntry?.duration && progressEntry.position
-    ? Math.max(1, Math.round((progressEntry.duration - progressEntry.position) / 60))
-    : null;
-
   const resumeAt = useMemo(() => {
-    if (!user || !user.preferences.playerResume) return 0;
-    const entry = progress[animeId];
-    if (!entry || entry.season !== seasonSlug || entry.episode !== episodeNumber) return 0;
-    // Reprise « à la minute près » : on revient à la seconde exacte où la
-    // lecture s'est arrêtée (plus d'arrondi volontaire à la minute).
-    const position = typeof entry.position === "number" ? entry.position : 0;
-    return position >= 5 ? Math.floor(position) : 0;
-  }, [progress, animeId, seasonSlug, episodeNumber, user]);
+    if (initialPartyId || !user || !user.preferences.playerResume) return 0;
+    // Position lue dans la table PAR ÉPISODE : la fiche garde une seule
+    // progression, que `saveEpisode` réécrit à chaque changement de langue ou
+    // de source — d'où la reprise qui repartait de zéro.
+    const known = positions[episodeKey(animeId, seasonSlug, episodeNumber)];
+    return resumeTarget(known, known?.duration);
+  }, [positions, animeId, seasonSlug, episodeNumber, user, initialPartyId]);
 
-  const isHls = source ? source.type === "hls" || /\.m3u8(?:[?#]|$)/i.test(source.url) : false;
+  // `source.url` est désormais l'URL du proxy : l'extension du CDN a disparu,
+  // c'est le `type` annoncé par la source qui tranche.
+  const isHls = source ? source.type === "hls" : false;
 
-  /**
-   * Sous-titres français d'une autre source.
-   *
-   * Miaw n'annonce aucune piste de sous-titres : ses flux sont nus, et le seul
-   * VTT qu'il sert ne contient que le titre et les cartons de fin. Sans ce
-   * repli, la VOSTFR se regardait sans rien à lire. On va donc chercher le
-   * fichier français chez TheSubtitleDB, par tmdbId (voir
-   * `/api/sous-titres/fr`), et on l'ajoute comme une piste ordinaire.
-   */
   /**
    * Repères du générique, en secondes.
    *
@@ -565,137 +654,126 @@ export function EmbedPlayer({
   const refreshMarkersRef = useRef<() => void>(() => undefined);
   /** `true` dès qu'IntroDB a donné la vraie position du générique de fin. */
   const introOutroRef = useRef(false);
-  const [externalSubs, setExternalSubs] = useState<{ language: string; label: string; url: string } | null>(null);
-  const externalRequestedRef = useRef<string | null>(null);
+  const [subtitleOffset, setSubtitleOffset] = useState(0);
+
   /**
    * Décalage (en secondes) entre le temps de la vidéo et celui du fichier de
    * sous-titres : `tempsFichier = tempsVidéo - décalage`.
    */
   const subtitleShiftRef = useRef(0);
-  /** Adresse du fichier de sous-titres externe (seul à recevoir un décalage). */
-  const externalUrlRef = useRef<string | null>(null);
-  /** Pistes de sous-titres déclarées, lues par la boucle d'images (sans état périmé). */
-  const subtitleOptionsRef = useRef<Array<{ language: string; label: string; url: string }>>([]);
-  /** Libellé de la piste externe (« Français »), pour reconnaître la bonne piste. */
-  const externalLabelRef = useRef<string | null>(null);
   /** Durée de l'épisode en cours, lue hors des effets (décalage des sous-titres). */
-  const videoDurationRef = useRef(0);
-  /** Vraie plage d'ouverture (IntroDB), lue hors des effets. */
-  const introRangeRef = useRef<{ start: number; end: number } | null>(null);
-  introRangeRef.current = introRange;
-  videoDurationRef.current = duration;
+  subtitleShiftRef.current = subtitleOffset;
   /** Derniers repères connus, lus hors des effets (décalage des sous-titres). */
   const markersRef = useRef(markers);
   markersRef.current = markers;
 
-  // Pistes proposées : celles du provider (Vidzy : VF et VOSTFR partagent le
-  // même fichier, la version n'est qu'un choix de piste) plus celles du flux.
-  const subtitleOptions = useMemo(() => {
-    // Une seule entrée « Français » : si le provider publie deux pistes (dont
-    // une version catalane/anglaise), c'est la française qui compte, et
-    // `/api/sous-titres` la traduit au besoin.
-    const raw = source?.tracks?.subtitles ?? [];
-    const frenchOnly = raw.filter((track) => /^fr/i.test(track.language));
-    const list = frenchOnly.length ? frenchOnly : raw;
-    // Une clé par piste : Vidzy publie deux pistes françaises (« Français
-    // complet » et « Français »), qu'il faut pouvoir choisir séparément.
-    const seen = new Set<string>();
-    const unique = list.filter((track) => {
-      const key = `${track.language}|${track.label}`;
-      return seen.has(key) ? false : (seen.add(key), true);
-    });
-    // Le lecteur n'affiche que le français : les pistes catalane, japonaise,
-    // arabe… publiées par le provider n'ont pas leur place dans les réglages.
-    const french = unique.filter((track) => /^fr/i.test(track.language));
-    const chosen = french.length ? french : unique.slice(0, 1);
-    // Aucune piste exploitable dans le flux : on met la piste externe à sa
-    // place, pour que le reste du lecteur (calque, réglages, choix retenu) la
-    // traite comme n'importe quelle autre.
-    if (chosen.length === 0 && externalSubs) return [externalSubs];
-    // Le flux publie une piste « décorative » (titre + cartons de fin) : la
-    // piste française complète passe devant.
-    if (externalSubs) {
-      const alreadyThere = chosen.some((track) => track.url === externalSubs.url);
-      return alreadyThere ? chosen : [externalSubs, ...chosen];
-    }
-    return chosen;
-    // Dépendances volontairement réduites : la piste externe doit exister dès
-    // le premier rendu. Chrome ne charge une piste que si la vidéo a déjà un
-    // flux ; on la pose donc AVANT que `source` n'arrive, et l'effet des
-    // `<track>` la rejoue quand la source est là.
-  }, [externalSubs, source?.tracks?.subtitles]);
-  subtitleOptionsRef.current = subtitleOptions;
+  const subtitleOptions = useMemo(() => source?.tracks?.subtitles?.filter(
+    option => audioCode(option.language, option.label) === "fr"
+  ) ?? [], [source?.tracks?.subtitles]);
+  const [finishing, setFinishing] = useState(false);
   const audioOptions = hlsAudio.length ? hlsAudio.map((track) => track.name) : source?.tracks?.audio ?? [];
   const audioLanguageCodes = hlsAudio.length
     ? hlsAudio.map((track) => track.lang)
     : source?.tracks?.audioLanguages ?? [];
-  // Piste réellement demandée : le choix explicite (index) sinon la langue
-  // mémorisée (c'est elle qui fait la VF).
-  const wantedAudioIndex = (() => {
-    if (!audioLanguageCodes.length) {
-      // Le manifeste n'a pas encore publié ses pistes : on garde la valeur
-      // courante, sauf si c'est la piste par défaut (0) alors que la VF est
-      // demandée — sinon `null` fait retomber l'interface sur la position 0,
-      // c'est-à-dire le japonais.
-      return requestedLanguage === "vf" && audioTrack === 0 ? null : audioTrack;
-    }
-    // La langue mémorisée prime : elle est réappliquée à chaque nouveau flux.
-    // Seul un choix explicite s'impose : sinon on laisse la piste déclarée par
-    // le fichier (VOSTFR = japonaise, même si la langue mémorisée est `fr`).
-    if (audioPinned && audioLanguage) {
-      const position = audioLanguageCodes.indexOf(audioLanguage);
-      if (position >= 0) return position;
-    }
-    if (audioTrack !== null) return audioTrack;
-    // Aucun choix : la langue du flux décide. VOSTFR = piste japonaise,
-    // VF = piste française ; à défaut, la piste marquée par défaut.
-    // La langue DEMANDÉE décide (préférence du compte comprise) : sinon on
-    // suivait la langue annoncée par le fichier, souvent VOSTFR, et la VF
-    // choisie dans le compte ne s'appliquait jamais.
-    const wantedCode = requestedLanguage === "vf" ? "fr" : "ja";
-    const position = audioLanguageCodes.findIndex((code) => code.slice(0, 2).toLowerCase() === wantedCode);
-    return position >= 0 ? position : null;
-  })();
+  const selectedAudio = audioIndex(audioLanguageCodes, source?.language ?? requestedLanguage);
+  const wantedAudioIndex = selectedAudio < 0 ? null : selectedAudio;
 
-  const handleStreamError = useCallback(() => {
-    if (index < streams.length - 1) {
-      // On garde la minute atteinte : la source suivante reprend au même endroit.
-      carryPosition.current = liveTime.current;
-      setIndex((current) => current + 1);
-      setNotice("Cette source ne répond pas — passage à la suivante.");
+  const rememberPlayback = useCallback(() => {
+    const video = videoRef.current;
+    const position = video?.currentTime || liveTime.current;
+    if (Number.isFinite(position) && position > 0) carryPosition.current = position;
+  }, []);
+
+  const handleStreamError = useCallback((wrongAudio = false) => {
+    if (!source) return;
+    rememberPlayback();
+    const language = source.language;
+    const next = streams.findIndex((item, i) => i > index && item.language === language);
+    if (next >= 0) {
+      if (wrongAudio) setStreams(list => list.filter((_, i) => i !== index));
+      setIndex(wrongAudio ? next - 1 : next);
+      setNotice("Source indisponible, passage à la suivante…");
       return;
     }
-    setNotice("Aucun lecteur n'a démarré. Nouvelle recherche des sources…");
-    if (attempt < 2) {
-      // force=1 : on redemande aux sources au lieu de lire le cache.
-      setAttempt((current) => current + 1);
+    recoveryLanguage.current = language;
+    if (!retryUsed.current) {
+      retryUsed.current = true;
+      setAttempt(current => current + 1);
       return;
     }
-    setAttempt((current) => current + 1);
-  }, [index, streams.length, attempt]);
+    setStreams([]);
+    setIndex(0);
+    setStatus("error");
+    setBuffering(false);
+    setNotice(null);
+  }, [index, streams, source, rememberPlayback]);
+  const failCurrent = useRef(handleStreamError);
+  useEffect(() => { failCurrent.current = handleStreamError; }, [handleStreamError]);
 
   // Mise en place du flux (HLS via hls.js, sinon lecture native).
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !source) return;
     let destroyed = false;
+    let failed = false;
+    let lastProgress = Date.now();
+    let position = video.currentTime;
+    let wantsPlay = resumePlaying.current ?? autoplayRef.current;
+    const shouldPlay = wantsPlay;
+    const fail = (wrongAudio = false) => {
+      if (destroyed || failed || video.ended) return;
+      failed = true;
+      resumePlaying.current = wantsPlay;
+      failCurrent.current(wrongAudio);
+    };
+    const onPlay = () => { wantsPlay = true; lastProgress = Date.now(); };
+    const onPause = () => { if (!video.error && !failed) wantsPlay = false; };
+    const onError = () => { if (video.error) fail(); };
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+    video.addEventListener("error", onError);
+    // Certaines sources cessent de répondre sans émettre d'erreur fatale.
+    const watchdog = window.setInterval(() => {
+      if (video.currentTime !== position || video.ended || !navigator.onLine ||
+          (video.paused && video.readyState >= 1 && !wantsPlay)) {
+        position = video.currentTime;
+        lastProgress = Date.now();
+      } else if (Date.now() - lastProgress >= 15000) fail();
+    }, 1000);
+    const cleanup = () => {
+      destroyed = true;
+      window.clearInterval(watchdog);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onPause);
+      video.removeEventListener("error", onError);
+    };
+    const play = () => {
+      if (!shouldPlay || destroyed || failed) return;
+      void video.play().then(() => {
+        if (destroyed || failed) return;
+        if (!quietStartDone.current) {
+          quietStartDone.current = true;
+          if (startMutedRef.current) video.muted = false;
+        }
+      }).catch((error) => {
+        if (error?.name === "NotAllowedError") wantsPlay = false;
+        else if (error?.name !== "AbortError") fail();
+      });
+    };
     setError(null);
     setBuffering(true);
     resumeApplied.current = false;
     // Nouvelle source : les pistes précédentes ne valent plus rien.
     setHlsAudio([]);
-    setAudioTrack(null);
-    setAudioPinned(false);
-    // Sous-titres : réglage du compte (préférence « Sous-titres automatiques »).
-    // Par défaut ils suivent la langue lue — VOSTFR = japonais sous-titré, VF =
-    // audio seul — mais un choix explicite dans les paramètres du lecteur gagne.
-    // Un choix déjà fait (clic dans le menu, ou sous-titres auto déjà allumés)
-    // prime : Vidzy change de fichier en cours de lecture, et chaque changement
-    // remettait les sous-titres à zéro.
-    if (subsLockedRef.current || subtitlesOnRef.current) {
-      // On garde l'état courant.
-    } else {
-      setSubtitlesOn(subtitlesAutoRef.current ?? playedLanguage === "vostfr");
+    setFinishing(false);
+    cueTextRef.current = "";
+    setCueText("");
+    subsLockedRef.current = false;
+    const french = subtitleOptions[0];
+    setSubtitlesOn(source.language === "vostfr" && !!french);
+    if (french) {
+      setSubtitleLang(french.language);
+      setSubtitleLabel(french.label);
     }
 
     // Un master multi-pistes (VF + japonais dans le même fichier) doit passer
@@ -710,7 +788,7 @@ export function EmbedPlayer({
         .then(({ default: HlsLib }) => {
           if (destroyed) return;
           if (!HlsLib.isSupported()) {
-            setError("Ce navigateur ne peut pas lire ce flux.");
+            fail();
             return;
           }
           const hls = new HlsLib({
@@ -732,39 +810,43 @@ export function EmbedPlayer({
           // Le master déclare les pistes audio (VF + japonais dans un même
           // fichier) : on le charge quand le provider en donne un, sinon la
           // playlist de segments jouée directement.
-          const playable = source.masterUrl
-            ? `/api/proxy?url=${encodeURIComponent(source.masterUrl)}&user-agent=${encodeURIComponent(BROWSER_UA_CLIENT)}`
-            : source.proxyUrl;
+          // `masterUrl` arrive DÉJÀ sous forme d'URL de proxy (en-têtes de la
+          // source inclus, encodés) : on la charge telle quelle, sans rien
+          // reconstruire — sinon les en-têtes de la source seraient perdus.
+          const playable = source.masterUrl ?? source.proxyUrl;
           hls.loadSource(playable);
           hls.attachMedia(video);
           // Pistes audio du manifeste (Vidzy en déclare parfois plusieurs).
           hls.on(HlsLib.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
             const tracks = (data.audioTracks ?? []).map((track, position) => ({
               name: track.name || track.lang || `Piste ${position + 1}`,
-              lang: (track.lang || "").slice(0, 2).toLowerCase(),
+              lang: audioCode(track.lang, track.name),
             }));
-            // Une seule piste : inutile d'encombrer les réglages.
+            if (destroyed || failed || hlsRef.current !== hls) return;
+            const actual = singleVersion(tracks.map(track => track.lang));
+            if (source.language === "vf" && contradictsFrenchAudio(tracks.map(track => track.lang))) {
+              // Une piste originale seule ne garantit ni doublage ni sous-titres.
+              fail(true);
+              return;
+            }
+            if (actual && hlsRef.current === hls && (actual !== source.language ||
+                audioIndex(source.tracks?.audioLanguages ?? [], actual) < 0)) {
+              setStreams(list => list.map(item => item === source ? {
+                ...item, language: actual, languageLabel: LANGUAGE_LABELS[actual],
+                tracks: { ...item.tracks, audioLanguages: tracks.map(track => track.lang) },
+              } : item));
+            }
             setHlsAudio(tracks.length > 1 ? tracks : []);
           });
-          const publishLevels = () => {
-            const raw = (hls.levels ?? []).map((level, position) => ({
-              index: position,
-              height: level.height || 0,
-              label: level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)} kb/s`,
-            }));
-            // Une seule variante = aucune qualité à choisir.
-            setLevels(raw.length > 1 ? [...raw].sort((a, b) => b.height - a.height) : []);
-          };
-          hls.on(HlsLib.Events.MANIFEST_PARSED, publishLevels);
-          hls.on(HlsLib.Events.LEVEL_SWITCHED, publishLevels);
           hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+            if (destroyed || failed) return;
             // hls.js démarre sur la piste par défaut (souvent le japonais) :
             // on applique tout de suite la langue demandée, sans attendre
             // l'effet qui dépend du re-rendu.
             try {
-              const codes = (hls.audioTracks ?? []).map((track) => (track.lang || "").slice(0, 2).toLowerCase());
-              const want = requestedLanguage === "vf" ? "fr" : "ja";
-              const found = codes.findIndex((code) => code === want);
+              const codes = (hls.audioTracks ?? []).map(track => audioCode(track.lang, track.name));
+              if (source.language === "vf" && contradictsFrenchAudio(codes)) return fail(true);
+              const found = audioIndex(codes, source.language);
               if (found >= 0 && hls.audioTrack !== found) hls.audioTrack = found;
             } catch {
               // Pas de pistes multiples : rien à faire.
@@ -783,60 +865,15 @@ export function EmbedPlayer({
             const startMuted = startMutedRef.current;
             video.muted = startMuted;
             video.playbackRate = speedRef.current;
-            if (!autoplayRef.current) return;
-            void video.play().then(() => {
-              if (!quietStartDone.current) {
-                quietStartDone.current = true;
-                if (startMuted) video.muted = false;
-              }
-            }).catch(() => {
-              // Autoplay refusé : le lecteur attend un clic, sans message d'erreur.
-            });
+            play();
           });
-          // Une coupure réseau n'est pas une source morte : on recharge la même
-          // source plusieurs fois avant d'envisager la suivante.
-          let networkRetries = 0;
-          // Un buffer bloqué n'est PAS une erreur fatale : hls.js réessaie de
-          // charger le segment tout seul. On ne fait donc rien ici — c'est ce
-          // qui évitait de repartir au début quand la roue tournait longtemps.
-          hls.on("hlsBufferStalledError" as never, (() => undefined) as never);
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
-            if (!data.fatal) return;
-            // Jeton du CDN expiré (403, « play limit » de Vidzy) : recharger
-            // le même manifeste ne sert à rien — il faut un embed NEUF, donc
-            // une nouvelle recherche de source, pas un `startLoad()`.
-            const details = String((data as { details?: string }).details ?? "");
-            const expired = /403|manifestLoadError|levelLoadError|fragLoadError/i.test(details)
-              || /HTTP 403/.test(String((data as { response?: { code?: number } }).response?.code ?? ""));
-            if (expired && data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
-              setNotice("Le flux a expiré — nouvelle source…");
-              handleStreamError();
-              return;
-            }
-            if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
-              networkRetries += 1;
-              if (networkRetries <= 6) {
-                // On reprend à la position atteinte, jamais au début.
-                window.setTimeout(() => hls.startLoad(liveTime.current || undefined), 800 * networkRetries);
-                return;
-              }
-              setError("Le flux s'est interrompu.");
-              handleStreamError();
-              return;
-            }
-            // Erreur de média : une seule tentative de reprise, puis on change.
-            if (networkRetries < 1) {
-              networkRetries += 1;
-              hls.recoverMediaError();
-              return;
-            }
-            setError("Le flux s'est interrompu.");
-            handleStreamError();
+            if (data.fatal) fail();
           });
         })
-        .catch(() => setError("Lecteur HLS indisponible."));
+        .catch(() => fail());
       return () => {
-        destroyed = true;
+        cleanup();
         hlsRef.current?.destroy();
         hlsRef.current = null;
       };
@@ -846,30 +883,14 @@ export function EmbedPlayer({
     const startMuted = startMutedRef.current;
     video.muted = startMuted;
     video.playbackRate = speedRef.current;
-    if (autoplayRef.current) {
-      void video.play().then(() => {
-        if (!quietStartDone.current) {
-          quietStartDone.current = true;
-          if (startMuted) video.muted = false;
-        }
-      }).catch(() => undefined);
-    }
+    play();
     return () => {
+      cleanup();
       video.removeAttribute("src");
       video.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source?.proxyUrl, source?.masterUrl, isHls, playedLanguage]);
-
-  // La préférence du compte peut arriver APRÈS la recherche des flux (le
-  // profil se charge en asynchrone) : on relance alors la demande, sinon
-  // l'ordre des flux restait celui de la langue par défaut.
-  const accountPrefRef = useRef(requestedLanguage);
-  useEffect(() => {
-    if (accountPrefRef.current === requestedLanguage) return;
-    accountPrefRef.current = requestedLanguage;
-    setAttempt((value) => value + 1);
-  }, [requestedLanguage]);
 
   // Piste audio choisie : on la réapplique dès qu'elle change, qu'un nouveau
   // manifeste arrive (hls.js repart sur la piste par défaut sinon) ou que le
@@ -901,156 +922,6 @@ export function EmbedPlayer({
     };
   }, [wantedAudioIndex, source?.proxyUrl, hlsAudio.length]);
 
-  /**
-   * Demande le fichier français quand le flux n'en publie aucun.
-   *
-   * Une seule requête par épisode : `externalRequestedRef` garde la clé en
-   * cours, sinon chaque rendu relançait le téléchargement. Un épisode sans
-   * sous-titres disponibles ne bloque rien : le lecteur continue sans.
-   */
-  useEffect(() => {
-    // Miaw ne publie jamais de piste de sous-titres, et le seul VTT qu'il sert
-    // est décoratif : on demande donc le fichier français dès le montage, sans
-    // attendre la source. Chrome ne charge un <track> que sur une vidéo qui a
-    // déjà un flux : plus tôt la piste est posée, plus tôt elle est lue.
-    if (!tmdbId) return;
-    // Clé sans la durée : elle arrive avec les métadonnées et relançait la
-    // requête, chaque réponse étant annulée par le nettoyage de l'effet.
-    const key = `${tmdbId}-${isMovie ? "movie" : `${seasonNumber}-${episodeNumber}`}`;
-    if (externalRequestedRef.current === key) return;
-    externalRequestedRef.current = key;
-    // Le nettoyage ne doit PAS annuler la requête : le composant se remonte au
-    // fil des métadonnées et la réponse arrivait toujours après l'annulation.
-    void fetch(`/api/sous-titres/fr?${new URLSearchParams({
-      tmdb: String(tmdbId),
-      type: isMovie ? "movie" : "tv",
-      s: String(seasonNumber),
-      e: String(episodeNumber),
-      ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
-      ...(title ? { title } : {}),
-    }).toString()}`)
-      .then(async (response) => {
-        // 204 = ce service n'a pas ce fichier : on le sait et on n'insiste pas.
-        if (response.status !== 200) return null;
-        const body = await response.text();
-        return body.includes("-->") ? body : null;
-      })
-      .then((body) => {
-        if (!body) return;
-        const params = new URLSearchParams({
-          tmdb: String(tmdbId),
-          type: isMovie ? "movie" : "tv",
-          s: String(seasonNumber),
-          e: String(episodeNumber),
-          ...(duration > 60 ? { d: String(Math.round(duration)) } : {}),
-          ...(title ? { title } : {}),
-        });
-        externalLabelRef.current = "Français";
-        // Adresse connue AVANT le calage : c'est elle qui décide, dans la boucle
-        // d'images, si la piste affichée est ce fichier externe.
-        externalUrlRef.current = `/api/sous-titres/fr?${params.toString()}`;
-        setExternalSubs({ language: "fr", label: "Français", url: `/api/sous-titres/fr?${params.toString()}` });
-      })
-      .catch(() => null);
-  }, [tmdbId, isMovie, seasonNumber, episodeNumber, duration, title]);
-
-  /**
-   * Décalage des sous-titres externes, calculé en lisant le VTT.
-   *
-   * Le fichier n'est pas calé sur le flux : son générique de début manque, et
-   * il commence à 00:00 là où l'épisode commence à 01:44. On estime le décalage
-   * en comparant le PREMIER repère d'ouverture connu (IntroDB, pour ce flux) à
-   * la première réplique du fichier :
-   *   - sans repère : on ne touche à rien (`shift = 0`) ;
-   *   - avec repère : `shift = duréeOuverture − premièreRéplique`, borné à
-   *     ±10 min pour ne jamais sauter d'un coup au milieu d'un épisode.
-   * Mesuré sur Monstre S1E2 : ouverture IntroDB ≈ 224 s, première réplique à
-   * 0,8 s → décalage ≈ 223 s, ce qui remet les répliques sous les images.
-   */
-  useEffect(() => {
-    const url = externalSubs?.url;
-    if (!url) {
-      subtitleShiftRef.current = 0;
-      externalUrlRef.current = null;
-      return;
-    }
-    let alive = true;
-    // `no-store` : en `force-cache`, une réponse 204 (aucun sous-titre) est
-    // gardée et le VTT réellement disponible ensuite n'était plus lu.
-    fetch(url, { cache: "no-store" })
-      .then((response) => (response.ok ? response.text() : null))
-      .then((body) => {
-        if (!alive || !body) return;
-        const firstCue = /(\d{2}):(\d{2}):(\d{2})[.,](\d{3})\s*-->/.exec(body);
-        // Ancre = FIN de l'ouverture (repère IntroDB). C'est là que le générique
-        // de début se termine, et c'est aussi ce que fait un fichier de
-        // sous-titres : sa première réplique arrive quand l'ouverture est finie.
-        // ⚠️ `markers.opening` vaut 90 s par DÉFAUT quand IntroDB ne répond
-        // pas : s'en servir décalait le fichier de 80 s. On n'utilise que le
-        // repère RÉEL (introRange, rempli seulement par une vraie réponse).
-        const opening = introRangeRef.current?.end ?? 0;
-        if (!firstCue || !Number.isFinite(opening) || opening <= 5) {
-          subtitleShiftRef.current = 0;
-          return;
-        }
-        const [h, m, s2, ms] = firstCue.slice(1, 5).map((value) => Number.parseInt(value, 10));
-        const firstTime = h * 3600 + m * 60 + s2 + (ms || 0) / 1000;
-        // Dernier repère du fichier : le décalage ne peut pas pousser le fichier
-        // au-delà de la fin de l'épisode. Mesuré sur One Piece S1E1 : ouverture
-        // à 28,8 s et première réplique à 8,4 s donneraient −20 s, alors que le
-        // fichier est déjà calé — le vrai test est la durée.
-        const lastStamp = [...body.matchAll(/(\d{2}):(\d{2}):(\d{2})[.,]\d{3}\s*-->/g)].at(-1);
-        const lastTime = lastStamp
-          ? Number(lastStamp[1]) * 3600 + Number(lastStamp[2]) * 60 + Number(lastStamp[3])
-          : 0;
-        const episode = videoDurationRef.current;
-        // Un fichier de sous-titres commence à la première réplique, donc à la
-        // fin de l'ouverture. Écart = cette fin moins le début du fichier.
-        // Fichier déjà calé (fin du fichier ≈ fin de l'épisode) : rien à faire.
-        // La comparaison porte sur la LONGUEUR du fichier, pas sur sa dernière
-        // position : un sous-titre s'arrête avec la dernière réplique, souvent
-        // 5 à 10 minutes avant la fin de l'épisode (One Piece : dernière
-        // réplique à 24:20 pour un épisode de 25:00).
-        const aligned = episode > 60 && lastTime > 0 && lastTime <= episode && lastTime >= episode - Math.max(900, episode * 0.4);
-        const shift = aligned || !(opening > 5) ? 0 : opening - firstTime;
-        subtitleShiftRef.current = Math.max(-600, Math.min(600, shift));
-        // Le calage ne vaut que pour le fichier qui a servi à le calculer : une
-        // piste intégrée au flux (`<track>` de la vidéo) est déjà synchrone, et
-        // le lecteur ne lui applique aucun décalage.
-        externalUrlRef.current = url;
-        if (DEBUG_SUBS) console.log("[subs] shift", subtitleShiftRef.current.toFixed(1), "opening", opening, "première", firstTime.toFixed(1), "dernière", lastTime, "durée", episode, "calé", aligned);
-      })
-      .catch(() => {
-        subtitleShiftRef.current = 0;
-      });
-    return () => {
-      alive = false;
-    };
-    // `duration` est dans les dépendances : au premier passage la vidéo n'a pas
-    // encore de durée, et le garde-fou « fichier déjà calé » ne pouvait pas
-    // s'appliquer (mesuré : décalage de −80 s sur One Piece S1E1).
-  }, [externalSubs?.url, mediaEpoch, duration]);
-
-  // Qualité choisie : hls.js bascule sur la variante demandée. `-1` laisse le
-  // lecteur suivre la bande passante (le plus sûr en 3G).
-  useEffect(() => {
-    const hls = hlsRef.current;
-    if (!hls) return;
-    hls.currentLevel = levelChoice;
-    // Un choix explicite reste jusqu'au prochain épisode ; l'automatique est la
-    // valeur par défaut, jamais mémorisée.
-  }, [levelChoice, source?.proxyUrl, levels.length]);
-
-  // Le provider peut publier plusieurs pistes : on garde la française, dont le
-  // code (`fre`) et le libellé (`Français`) changent d'un épisode à l'autre.
-  useEffect(() => {
-    if (preferredSubtitleLanguage !== "auto") return;
-    const french = subtitleOptions.find((option) => /^fr/i.test(option.language));
-    if (!french) return;
-    setSubtitleLang(french.language);
-    setSubtitleLabel((current) => current ?? french.label);
-  }, [subtitleOptions, preferredSubtitleLanguage]);
-
   // Sous-titres : un <track> par langue publiée par le provider, servie par le
   // proxy (l'URL `srtproxy` renvoie vers le CDN, qu'il faut relayer). Une seule
   // piste est active à la fois, et le choix est retenu d'un épisode à l'autre.
@@ -1064,18 +935,14 @@ export function EmbedPlayer({
       element.kind = "subtitles";
       element.label = option.label;
       element.srclang = option.language.slice(0, 3);
-      // Sous-titres servis par `/api/sous-titres` : il récupère le VTT chez le
-      // provider et le traduit en français quand la piste est en anglais (Vidzy
-      // ne publie qu'une langue par épisode).
-      const page = (option as { pageUrl?: string }).pageUrl;
-      // Une piste venue de notre propre API n'a rien à faire dans le proxy :
-      // `/api/sous-titres` attend un fichier chez un provider et n'accepte
-      // qu'une URL absolue — il rejetait l'adresse relative, d'où un 400 et une
-      // piste qui ne se chargeait jamais.
-      const isLocal = option.url.startsWith("/api/sous-titres/fr");
-      element.src = isLocal
-        ? option.url
-        : `/api/sous-titres?url=${encodeURIComponent(option.url)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
+      element.src = option.url;
+      const unavailable = () => {
+        if (element.isConnected && source?.language === "vostfr" && element.track.mode !== "disabled") {
+          failCurrent.current(true);
+        }
+      };
+      element.onerror = unavailable;
+      element.onload = () => { if (!element.track.cues?.length) unavailable(); };
       element.dataset.playerSubs = "1";
       video.appendChild(element);
     }
@@ -1150,25 +1017,9 @@ export function EmbedPlayer({
       const allCues = active && active.cues
         ? Array.from(active.cues) as Array<{ startTime: number; endTime: number; text?: string }>
         : [];
-      // DÉCALAGE : les fichiers TheSubtitleDB ne sont pas calés sur le flux.
-      // Mesuré sur Monstre S1E2 : répliques à 50:38 dans le fichier, 46:54 à
-      // l'image (3 min 44 s d'écart, un générique de début absent du fichier).
-      // On applique le décalage calculé pour cette source (voir l'effet plus
-      // haut) : sans lui, le texte affiché ne correspondait pas du tout à ce
-      // que disent les personnages.
-      // Le décalage ne s'applique QUE si la piste affichée est le fichier
-      // externe : une piste publiée par le flux est déjà synchrone.
-      // Le repère n'est PAS le libellé : le flux publie souvent une piste nommée
-      // « Français » comme la nôtre, et le calage du fichier externe
-      // s'appliquait alors à une piste déjà synchrone (décalage de plusieurs
-      // secondes). On ne décale que si l'adresse de la piste est celle du
-      // fichier externe.
-      // `TextTrack` n'expose pas son adresse : on retrouve la piste par son
-      // libellé parmi les pistes déclarées, et on compare l'URL de celle-là.
-      const activeLabel = active?.label ?? "";
-      const declared = subtitleOptionsRef.current.find((option) => option.label === activeLabel);
-      const isExternal = Boolean(externalUrlRef.current) && declared?.url === externalUrlRef.current;
-      const shift = isExternal ? subtitleShiftRef.current : 0;
+      // Le décalage est nul par défaut et ne change que sur action explicite
+      // dans les réglages. Il s'applique à la piste actuellement choisie.
+      const shift = subtitleShiftRef.current;
       const now = video.currentTime - shift;
       const cues = allCues.filter((cue) => cue.startTime <= now && cue.endTime > now);
       const next = cues.map((cue) => (cue.text ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
@@ -1236,21 +1087,6 @@ export function EmbedPlayer({
     if (!subtitlesOn) subsLockedRef.current = false;
   }, [subtitlesOn]);
 
-  // VOSTFR = version originale sous-titrée : si le réglage du compte ne dit rien
-  // (« automatiques »), les sous-titres s'activent dès que les pistes arrivent.
-  // Sans cela, `subtitlesOn` restait faux au premier rendu (aucune piste encore)
-  // et rien ne l'allumait ensuite : c'est pourquoi ils n'apparaissaient jamais.
-  useEffect(() => {
-    if (subtitlesAuto !== null) return;
-    if (subtitleOptions.length === 0) return;
-    // Le choix de l'utilisateur (menu du lecteur) ne se rejoue pas.
-    if (subsLockedRef.current) return;
-    const wanted = playedLanguage === "vostfr";
-    subsLockedRef.current = wanted;
-    setSubtitlesOn(wanted);
-    if (process.env.NODE_ENV !== "production") console.log("[subs] auto →", wanted, "depuis played=", playedLanguage);
-  }, [subtitleOptions.length, playedLanguage, subtitlesAuto, mediaEpoch]);
-
   // Événements de la balise vidéo.
   useEffect(() => {
     const video = videoRef.current;
@@ -1259,17 +1095,21 @@ export function EmbedPlayer({
     const onLoaded = () => {
       setDuration(video.duration || 0);
       liveDuration.current = video.duration || 0;
-      setBuffering(false);
+      setFinishing(true);
+      if (video.readyState >= 3 || (video.paused && !autoplayRef.current)) setBuffering(false);
       // Une source qui recharge remet la vitesse à 1 : on la rétablit.
       if (Math.abs(video.playbackRate - speedRef.current) > 0.01) video.playbackRate = speedRef.current;
-      const wanted = carryPosition.current > 0 ? carryPosition.current : resumeAt;
-      if (wanted > 0 && Number.isFinite(video.duration) && wanted < video.duration - 10) {
-        video.currentTime = wanted;
+      const carried = carryPosition.current;
+      const wanted = carried || (resumeApplied.current ? 0 : resumeAt);
+      if (wanted > 0 && video.duration > 0 && (carried || wanted < video.duration - 10)) {
+        video.currentTime = Math.min(wanted, Math.max(0, video.duration - 0.4));
+        liveTime.current = video.currentTime;
         resumeApplied.current = true;
+        carryPosition.current = 0;
       }
-      carryPosition.current = 0;
     };
     const onTime = () => {
+      if (!video.readyState || video.error || carryPosition.current > 0) return;
       setCurrentTime(video.currentTime);
       liveTime.current = video.currentTime;
       liveDuration.current = video.duration || 0;
@@ -1278,31 +1118,36 @@ export function EmbedPlayer({
       // une fois quelques secondes réellement lues.
       if (video.currentTime >= 5 && Math.abs(video.currentTime - lastSaved.current) >= 15) {
         lastSaved.current = video.currentTime;
-        savePosition(animeId, video.currentTime, video.duration);
+        // Langue et épisode explicites : la position est rangée par épisode,
+        // jamais dans l'entrée de fiche que le changement de langue réécrit.
+        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
     const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
-    const onWaiting = () => setBuffering(true);
+    const onPause = () => {
+      setPlaying(false);
+      // Quitter en pause est le cas le plus fréquent : on enregistre la
+      // position exacte ici, sans attendre le cycle des 15 s.
+      if (Number.isFinite(video.currentTime) && video.currentTime >= 5) {
+        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+      }
+    };
+    // Dernière chance : page fermée, onglet changé, application quittée.
+    const onHide = () => {
+      if (document.visibilityState === "hidden" && Number.isFinite(video.currentTime) && video.currentTime >= 5) {
+        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+      }
+    };
+    const onWaiting = () => { setFinishing(video.readyState >= 1); setBuffering(true); };
     const onPlaying = () => setBuffering(false);
     const onVolume = () => {
       setVolume(video.volume);
       setMuted(video.muted);
     };
-    const onErrorEvent = () => {
-      // Coupure passagère (réseau, buffer) : on ne saute pas de source, on réessaie.
-      const code = video.error?.code;
-      if (code === MediaError.MEDIA_ERR_NETWORK || code === MediaError.MEDIA_ERR_ABORTED) {
-        setBuffering(true);
-        window.setTimeout(() => {
-          if (videoRef.current) void videoRef.current.play().catch(() => undefined);
-        }, 1200);
-        return;
-      }
-      setError("Lecture impossible.");
-      handleStreamError();
-    };
     const onEnded = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        savePosition(animeId, video.duration, video.duration, seasonSlug, episodeNumber, playedLanguage);
+      }
       // Fin de l'épisode : le bouton « Épisode suivant » reste à l'écran, et la
       // bascule automatique n'a lieu que si elle est activée.
       setShowNextEpisode(Boolean(nextHref));
@@ -1335,6 +1180,8 @@ export function EmbedPlayer({
     };
     refreshMarkersRef.current = refreshMarkers;
 
+    const onDuration = () => { if (!resumeApplied.current && carryPosition.current > 0 && video.readyState) onLoaded(); };
+    video.addEventListener("durationchange", onDuration);
     video.addEventListener("loadedmetadata", onLoaded);
     video.addEventListener("timeupdate", onTime);
     // Un saut dans la barre de progression ne déclenche pas `timeupdate` assez
@@ -1343,12 +1190,15 @@ export function EmbedPlayer({
     video.addEventListener("durationchange", refreshMarkers);
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onHide);
     video.addEventListener("waiting", onWaiting);
+    video.addEventListener("canplay", onPlaying);
     video.addEventListener("playing", onPlaying);
     video.addEventListener("volumechange", onVolume);
-    video.addEventListener("error", onErrorEvent);
     video.addEventListener("ended", onEnded);
     return () => {
+      video.removeEventListener("durationchange", onDuration);
       video.removeEventListener("loadedmetadata", onLoaded);
       video.removeEventListener("timeupdate", onTime);
     video.removeEventListener("seeked", refreshMarkers);
@@ -1356,12 +1206,14 @@ export function EmbedPlayer({
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);
       video.removeEventListener("waiting", onWaiting);
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onHide);
+      video.removeEventListener("canplay", onPlaying);
       video.removeEventListener("playing", onPlaying);
       video.removeEventListener("volumechange", onVolume);
-      video.removeEventListener("error", onErrorEvent);
       video.removeEventListener("ended", onEnded);
     };
-  }, [animeId, resumeAt, savePosition, handleStreamError, nextHref, withLanguage, markers, refreshMarkersRef]);
+  }, [animeId, resumeAt, savePosition, nextHref, withLanguage, markers, refreshMarkersRef, seasonSlug, episodeNumber, playedLanguage]);
 
   /* ------------------------- intro et fin d'épisode ------------------------ */
   /**
@@ -1400,11 +1252,12 @@ export function EmbedPlayer({
 
   /* ----------------------------- commandes ----------------------------- */
   const togglePlay = useCallback(() => {
+    if (partyFollowing) { syncParty(true); return; }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) video.play().catch(() => undefined);
     else video.pause();
-  }, []);
+  }, [partyFollowing, syncParty]);
 
   /**
    * Lecture/pause depuis un clic DANS l'image (grand bouton central, clic sur
@@ -1439,17 +1292,19 @@ export function EmbedPlayer({
 
   /** Va à une position précise (bouton « Passer l'intro »). */
   const seekTo = useCallback((position: number) => {
+    if (partyFollowing) return;
     const video = videoRef.current;
     if (!video) return;
     video.currentTime = Math.max(0, Math.min((video.duration || position) - 0.4, position));
     setCurrentTime(video.currentTime);
-  }, []);
+  }, [partyFollowing]);
 
   const seekBy = useCallback((delta: number) => {
+    if (partyFollowing) return;
     const video = videoRef.current;
     if (!video) return;
     video.currentTime = Math.max(0, Math.min((video.duration || 0) - 0.4, video.currentTime + delta));
-  }, []);
+  }, [partyFollowing]);
 
   /**
    * Enregistre un réglage du lecteur sur le compte (connecté seulement) et
@@ -1617,6 +1472,7 @@ export function EmbedPlayer({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-watch-party]")) return;
       if (target && (/input|textarea|select/i.test(target.tagName) || target.isContentEditable)) return;
       // Une combinaison avec Ctrl/Alt/Meta reste au navigateur.
       if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -1682,27 +1538,20 @@ export function EmbedPlayer({
 
 
   /**
-   * Bascule VF ↔ VOSTFR : l'URL suit immédiatement la langue choisie
-   * (`?lang=vf` / `?lang=vo`) sans recharger, puis on joue la source correspondante.
-   * Le choix est gardé pour la suite de la série : les liens « épisode
-   * suivant / précédent » réécrivent `?lang=` avec la langue réellement
-   * regardée, qui prime alors sur la préférence du compte.
-   */
-  /**
-   * Une piste dans cette langue existe-t-elle ? On regarde TOUS les flux de la
-   * réponse : chez Vidzy c'est souvent le fichier « VF » qui porte aussi la
-   * piste japonaise, et le fichier courant peut n'en déclarer aucune.
-   */
-  const audioLanguageAvailable = (code: "fr" | "ja") =>
-    audioLanguageCodes.includes(code)
-    || streams.some((item) => (item.tracks?.audioLanguages ?? []).includes(code));
-
-  /**
    * Change de langue SANS toucher à l'URL : le choix est gardé dans l'état du
    * lecteur, enregistré dans les préférences du compte, et la liste des flux
    * est redemandée dans la langue voulue.
    */
   const switchLanguage = (next: AnimeLanguage) => {
+    // La langue change, PAS l'endroit où l'on en est : on mémorise la seconde
+    // courante pour que la nouvelle source reprenne au même point. Sans elle,
+    // le changement de langue rechargeait la liste et repartait de zéro.
+    const video = videoRef.current;
+    if (video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
+      carryPosition.current = video.currentTime;
+      savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+    }
+    resumePlaying.current = null;
     setLanguageOverride(next);
     setActiveLanguage(next);
     setPlayedLanguage(next);
@@ -1714,147 +1563,22 @@ export function EmbedPlayer({
     void updatePreferences({ preferredLanguage: next });
   };
 
-  const toggleLanguage = () => {
-    const other: AnimeLanguage = displayLanguage === "vf" ? "vostfr" : "vf";
-    // Aucune source dans cette langue : on ne bascule pas, on explique
-    // pourquoi (une langue absente des sources ne doit jamais être simulée).
-    const hasOther = streams.some((item) => item.language === (other === "vf" ? "vf" : "vostfr"));
-    if (!hasOther && !languageHrefs[other]) {
-      // Rien n'est encore chargé pour cette langue : on la demande quand même
-      // (les sources sont interrogées à la volée), et le lecteur dira si elle
-      // n'existe pas.
-      switchLanguage(other);
-      return;
-    }
-    // La langue reste un réglage du lecteur : rien à écrire dans l'URL.
-
-    // Vidzy ne sépare pas toujours VF et VOSTFR : le même fichier peut porter
-    // plusieurs pistes audio. Basculer la langue, c'est alors changer de piste
-    // audio — et la mémoriser pour les épisodes suivants.
-    const wanted = other === "vf" ? "fr" : "ja";
-    if (audioLanguageAvailable(wanted)) {
-      setAudioPinned(true);
-      setAudioLanguage(wanted);
-      setAudioTrack(audioLanguageCodes.indexOf(wanted));
-      setActiveLanguage(other);
-      setLanguageOverride(other);
-      menuOpenRef.current = false;
-    setMenu(null);
-      setNotice(other === "vf" ? "Piste française activée." : "Piste originale (sous-titres) activée.");
-      void updatePreferences({ preferredLanguage: other });
-      return;
-    }
-
-    const target = streams.findIndex((item) => item.language === (other === "vf" ? "vf" : "vostfr"));
-    if (target >= 0) {
-      setIndex(target);
-      setActiveLanguage(other);
-      setLanguageOverride(other);
-      menuOpenRef.current = false;
-    setMenu(null);
-      void updatePreferences({ preferredLanguage: other });
-      return;
-    }
-    // Aucun flux de cette langue pour l'instant : on la demande aux sources.
-    switchLanguage(other);
-  };
-
-  /** L'autre langue est-elle disponible (source déjà chargée ou lien de la fiche) ? */
-  const otherLanguage: AnimeLanguage = displayLanguage === "vf" ? "vostfr" : "vf";
-  // On ne propose jamais une langue que la fiche ne possède pas : les langues
-  // connues du catalogue font foi, sinon on retombe sur les flux chargés.
-  const declaredLanguages = languageHrefs;
-  const canSwitchLanguage = declaredLanguages[otherLanguage]
-    ? true
-    : streams.some((item) => item.language === (otherLanguage === "vf" ? "vf" : "vostfr"))
-      // Même fichier, autre piste audio (Vidzy) : la bascule est réelle.
-      || audioLanguageAvailable(otherLanguage === "vf" ? "fr" : "ja");
-
-  /**
-   * Sources de la langue regardée uniquement : VOSTFR si l'URL est en VO, VF si
-   * elle est en VF. Le panneau « Source » ne propose jamais l'autre langue.
-   */
-  const sameLanguage = useMemo(() => {
-    const counters = { vf: 0, vostfr: 0 } as Record<string, number>;
-    return streams
-      .filter((item) => item.language === (displayLanguage === "vf" ? "vf" : "vostfr"))
-      .map((item) => {
-        counters[item.language] = (counters[item.language] ?? 0) + 1;
-        // Le nom du provider (Vidzy, Coflix…) accompagne le numéro : on sait
-        // d'où vient le flux qu'on regarde.
-        const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? null;
-        const name = providerLabel
-          ? `Source ${counters[item.language]} · ${providerLabel}`
-          : `Source ${counters[item.language]}`;
-        return { stream: item, rank: counters[item.language]!, name };
-      });
-  }, [streams, displayLanguage]);
-
-  /**
-   * Choix de la source : une entrée par flux de la langue regardée, plus les
-   * langues qui ont des sources. Choisir une source coupe la bascule
-   * automatique vers l'épisode suivant du même provider.
-   */
-  const sourceChoices = useMemo(() => {
-    const all: Array<{ stream: StreamItem; name: string; key: string }> = [];
-    const counters = { vf: 0, vostfr: 0 } as Record<string, number>;
-    for (const item of streams) {
-      counters[item.language] = (counters[item.language] ?? 0) + 1;
-      const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? item.source ?? "Source";
-      all.push({
-        stream: item,
-        key: `${item.provider ?? "src"}-${counters[item.language]}`,
-        name: `${LANGUAGE_LABELS[item.language]} · ${providerLabel}${counters[item.language] > 1 ? ` ${counters[item.language]}` : ""}`,
-      });
-    }
-    return all;
-  }, [streams]);
-
-  /**
-   * Meilleure qualité annoncée par un flux (1080p, 720p…), lue dans sa liste
-   * de qualités puis dans son libellé. `null` si le flux n'en annonce aucune.
-   */
-  function bestQuality(item: StreamItem): string | null {
-    const list = (item.qualities ?? []).filter((value) => /^\d+p$/i.test(String(value)));
-    if (list.length > 0) {
-      return [...list].sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0] ?? null;
-    }
-    return item.quality && /^\d+p$/i.test(item.quality) ? item.quality : null;
-  }
-
-  /**
-   * Les sources PROPOSÉES : uniquement celles de la langue regardée.
-   * En VOSTFR on ne montre que les flux VOSTFR, en VF que les VF — un flux de
-   * l'autre langue ne correspondrait pas aux sous-titres affichés.
-   */
   const sourceSettings = useMemo(() => {
-    const counters = { vf: 0, vostfr: 0 } as Record<string, number>;
-    const out: Array<SettingsChoice & { index: number }> = [];
-    streams.forEach((item, streamIndex) => {
-      counters[item.language] = (counters[item.language] ?? 0) + 1;
-      if (item.language !== displayLanguage) return;
-      const providerLabel = PROVIDER_LABELS[item.provider ?? ""] ?? "Source";
-      const number = counters[item.language]!;
-      // Le lecteur précis (« Uqload », « Ansembed »…) vient de `source`, qui
-      // vaut « Miaw · Uqload » : on ne garde que la partie après le point.
-      const reader = (item.source ?? "").split("·").pop()?.trim();
-      out.push({
+    const eligible = streams.flatMap((item, streamIndex) => item.language === displayLanguage ? [{ item, streamIndex }] : []);
+    return eligible.map(({ item, streamIndex }, rank) => {
+      return {
         key: String(streamIndex),
         index: streamIndex,
-        label: `${providerLabel}${reader && reader !== providerLabel ? ` · ${reader}` : ""}${number > 1 ? ` ${number}` : ""}`,
-        // La langue est déjà celle de toute la liste (le panneau n'affiche que
-        // la langue regardée) : la précision donne la qualité du flux, la plus
-        // haute que le master annonce (sinon rien, plutôt qu'une ligne inutile).
-        hint: bestQuality(item) ? `Qualité ${bestQuality(item)}` : undefined,
+        label: `Source ${rank + 1}`,
+        hint: streamQualityLabel(item),
         active: streamIndex === index,
-      });
+      };
     });
-    return out;
   }, [streams, displayLanguage, index]);
 
   const languageChoices = useMemo(() => {
     const present = new Set(streams.map((item) => item.language));
-    return (["vf", "vostfr"] as AnimeLanguage[]).map((value) => ({ value, present: present.has(value) }));
+    return Array.from(present);
   }, [streams]);
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
@@ -1877,7 +1601,6 @@ export function EmbedPlayer({
     if (openedPanelRef.current) return;
     openedPanelRef.current = true;
     setSeasonSlugState(activeSeasonSlug);
-    setSeasonMenuOpen(false);
   }, [episodePanel, activeSeasonSlug]);
   useEffect(() => {
     if (!episodePanel || shownSeason?.slug !== activeSeasonSlug) return;
@@ -1909,6 +1632,7 @@ export function EmbedPlayer({
   /** Options d'affichage des épisodes (mêmes réglages que la fiche). */
   const showEpisodeDetails = playerPrefs.showEpisodeDetails;
   const hideEpisodeImages = playerPrefs.hideEpisodeImages;
+  const loadingVideo = source ? buffering : status === "loading";
 
   return (
     <div
@@ -1917,6 +1641,8 @@ export function EmbedPlayer({
       onMouseMove={revealControls}
       onMouseLeave={() => playing && setControlsVisible(false)}
     >
+      <WatchPartyPanel party={party} invited={openParty || Boolean(initialPartyId)} signedIn={Boolean(authUser)} nextHref={nextHref} />
+
       {/* Image */}
       <video
         ref={videoRef}
@@ -1959,11 +1685,11 @@ export function EmbedPlayer({
           seconde (`timeupdate`), le bouton apparaissait donc en retard ou
           manquait sa fenêtre quand la lecture avançait vite. `introOutRef` est
           écrit à chaque image de la boucle de sous-titres. */}
-      {introVisible && introRange && (
+      {!partyFollowing && introVisible && introRange && (
         <button
           type="button"
           onClick={() => seekTo(introRange.end + 0.5)}
-          className="absolute bottom-[168px] left-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#41009A] border border-[#41009A] shadow-lg transition hover:bg-[#41009A] hover:text-white"
+          className="absolute bottom-[168px] left-4 z-30 flex items-center gap-2 rounded-md bg-brand px-4 py-2.5 text-[12.5px] font-bold text-white border border-brand shadow-lg transition"
         >
           Passer l'intro
           <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M4 4.5 13 12l-9 7.5Zm11.5 0H18V19.5h-2.5Z" /></svg>
@@ -1973,56 +1699,28 @@ export function EmbedPlayer({
       {/* Épisode suivant : apparaît sur la fin de l'épisode, AVANT le
           générique de fin, pour ne pas attendre la fin du flux.
           Fond blanc, texte violet de marque. */}
-      {showNextEpisode && nextHref && (
+      {showNextEpisode && nextHref && !partyFollowing && (
         <button
           type="button"
-          onClick={() => { window.location.href = withLanguage(nextHref); }}
-          className="absolute bottom-[168px] right-4 z-30 flex items-center gap-2 rounded-md bg-white px-4 py-2.5 text-[12.5px] font-bold text-[#41009A] border border-[#41009A] shadow-lg transition hover:bg-[#41009A] hover:text-white"
+          onClick={() => changeEpisode(nextHref)} disabled={party.pending}
+          className="absolute bottom-[168px] right-4 z-30 flex items-center gap-2 rounded-md bg-brand px-4 py-2.5 text-[12.5px] font-bold text-white border border-brand shadow-lg transition"
         >
           Épisode suivant
           <svg viewBox="0 0 24 24" className="h-4 w-4 fill-current"><path d="M6 4.5 15 12l-9 7.5ZM16.5 4.5H19V19.5h-2.5Z" /></svg>
         </button>
       )}
 
-      {/* Sous-titres : calque maison, texte blanc contouré noir, lisible sur
-          n'importe quelle image, au-dessus de la barre de lecture. */}
-      {subtitlesOn && cueText && (
-        <div
-          data-subtitle-overlay="1"
-          className="pointer-events-none absolute inset-x-0 bottom-[86px] z-20 flex justify-center px-10"
-        >
-          <span
-            data-subtitle-line="1"
-            className="max-w-[85%] whitespace-pre-line text-center text-[clamp(18px,2.2vw,32px)] font-bold leading-snug text-white"
-            style={{
-              // Liseré noir de 2 px : le texte reste lisible sur une image
-              // claire comme sur une image sombre. Une simple ombre portée
-              // devient invisible sur les cartons de titre clairs.
-              WebkitTextStroke: "2px #000",
-              paintOrder: "stroke fill",
-              textShadow: "0 3px 12px rgba(0,0,0,.85)",
-            }}
-          >
-            {cueText}
+      {!loadingVideo && subtitlesOn && cueText && (
+        <div className="pointer-events-none absolute inset-x-4 bottom-[12%] z-10 text-center">
+          <span className="box-decoration-clone whitespace-pre-line rounded bg-black/70 px-2 py-1 text-[clamp(16px,2.1vw,36px)] font-semibold leading-relaxed text-white">{cueText}</span>
+        </div>
+      )}
+      {loadingVideo && (
+        <div role="status" aria-live="polite" className="pointer-events-none absolute inset-0 z-20 grid place-items-center">
+          <span aria-hidden="true" className="size-11 animate-spin rounded-full border-[3px] border-white/25 border-t-brand" />
+          <span className="absolute top-[calc(50%+2.5rem)] px-4 text-center text-sm font-medium text-white/90 drop-shadow-md">
+            {!source ? "Récupération de la source…" : finishing ? "Tout est prêt, encore un instant…" : "Préparation de la vidéo…"}
           </span>
-        </div>
-      )}
-
-      {buffering && (
-        <div className="pointer-events-none absolute inset-0 grid place-items-center">
-          <span className="h-12 w-12 animate-spin rounded-full border-2 border-white/25 border-t-white" />
-        </div>
-      )}
-
-      {/* Chargement / absence de sources */}
-      {/* Recherche des sources : une simple roue, centrée, sans texte */}
-      {!source && status === "loading" && (
-        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
-          <span
-            role="status"
-            aria-label="Recherche des sources"
-            className="h-11 w-11 animate-spin rounded-full border-[3px] border-white/25 border-t-white/90"
-          />
         </div>
       )}
 
@@ -2039,7 +1737,7 @@ export function EmbedPlayer({
             </p>
             <button
               type="button"
-              onClick={() => setAttempt((current) => current + 1)}
+              onClick={() => { retryUsed.current = false; resumePlaying.current = null; setAttempt(current => current + 1); }}
               className="text-[12px] font-semibold text-white/55 underline underline-offset-4 transition hover:text-white"
             >
               Réessayer
@@ -2085,7 +1783,7 @@ export function EmbedPlayer({
       </div>
 
       {/* ------------------------------------- centre : −10 s / lecture / +10 s */}
-      {source && (
+      {source && !loadingVideo && (
       <div className={cn("pointer-events-none absolute inset-0 grid place-items-center transition-opacity duration-200", hide ? "opacity-0" : "opacity-100")}>
         <div className="pointer-events-auto flex items-center gap-8 sm:gap-[60px]">
           <RoundButton label="Reculer de 10 secondes" onClick={() => seekBy(-10)} size="lg">
@@ -2124,7 +1822,7 @@ export function EmbedPlayer({
       <div
         className={cn(
           "absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/45 to-transparent pt-10 transition-opacity duration-200",
-          hide ? "pointer-events-none opacity-0" : "opacity-100",
+          hide || (loadingVideo && !duration) ? "invisible pointer-events-none opacity-0" : "opacity-100",
         )}
       >
         {/* progression (Figma) : temps au-dessus, piste 8 px pleine largeur */}
@@ -2140,6 +1838,7 @@ export function EmbedPlayer({
             step={0.1}
             value={currentTime}
             aria-label="Progression"
+            disabled={partyFollowing}
             onChange={(event) => {
               const video = videoRef.current;
               if (video) video.currentTime = Number(event.target.value);
@@ -2154,8 +1853,8 @@ export function EmbedPlayer({
           <div className="flex items-center gap-4 sm:gap-6">
             <button
               type="button"
-              onClick={() => { if (previousHref) window.location.href = withLanguage(previousHref); }}
-              disabled={!previousHref}
+              onClick={() => { if (previousHref) changeEpisode(previousHref); }}
+              disabled={!previousHref || partyFollowing || party.pending}
               aria-label="Épisode précédent"
               title="Épisode précédent"
               className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70 disabled:cursor-not-allowed disabled:opacity-30"
@@ -2177,8 +1876,8 @@ export function EmbedPlayer({
 
             <button
               type="button"
-              onClick={() => { if (nextHref) window.location.href = withLanguage(nextHref); }}
-              disabled={!nextHref}
+              onClick={() => { if (nextHref) changeEpisode(nextHref); }}
+              disabled={!nextHref || partyFollowing || party.pending}
               aria-label="Épisode suivant"
               title="Épisode suivant"
               className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70 disabled:cursor-not-allowed disabled:opacity-30"
@@ -2222,9 +1921,6 @@ export function EmbedPlayer({
               </button>
             )}
 
-
-
-
             <div className="relative">
               <button
                 type="button"
@@ -2240,6 +1936,7 @@ export function EmbedPlayer({
                   }
                   setMenu(next ? "settings" : null);
                 }}
+                data-settings-trigger="true"
                 aria-label="Paramètres"
                 title="Paramètres"
                 className="grid h-6 w-6 place-items-center text-white transition hover:text-white/70"
@@ -2249,28 +1946,26 @@ export function EmbedPlayer({
               {menu === "settings" && (
                 <PlayerSettings
                   language={LANGUAGE_LABELS[displayLanguage]}
-                  sourceLabel={source?.source ?? "Chargement…"}
-                  languages={languageChoices.map((entry) => ({
-                    key: entry.value,
-                    label: LANGUAGE_LABELS[entry.value],
-                    hint: entry.present ? undefined : "Aucun flux chargé pour cette langue",
-                    active: displayLanguage === entry.value,
+                  sourceLabel={sourceLabel}
+                  languages={languageChoices.map((value) => ({
+                    key: value,
+                    label: LANGUAGE_LABELS[value],
+                    active: displayLanguage === value,
                   }))}
                   sources={sourceSettings}
+                  qualities={[]}
+                  hasQualities={false}
+                  onQuality={() => {}}
                   onSource={(key) => {
                     const target = Number(key);
-                    if (Number.isFinite(target) && target >= 0) setIndex(target);
+                    if (streams[target] && target !== index) {
+                      rememberPlayback();
+                      resumePlaying.current = !videoRef.current?.paused;
+                      setIndex(target);
+                    }
                     menuOpenRef.current = false;
-    setMenu(null);
+                    setMenu(null);
                   }}
-                  qualities={[
-                    { key: "-1", label: "Automatique", hint: "Suit la connexion", active: levelChoice === -1 },
-                    ...levels.map((level) => ({
-                      key: String(level.index),
-                      label: level.label,
-                      active: levelChoice === level.index,
-                    })),
-                  ]}
                   framings={[
                     { key: "contain", label: "Désactivé", hint: "L'image entière", active: fit === "contain" },
                     { key: "fill", label: "Remplir", hint: "Étirer jusqu'aux bords", active: fit === "fill" },
@@ -2281,6 +1976,7 @@ export function EmbedPlayer({
                     label: option.label,
                     active: subtitlesOn && subtitleLang === option.language && subtitleLabel === option.label,
                   }))]}
+                  subtitleOffset={subtitleOffset}
                   speeds={SPEED_STEPS.map((value) => ({
                     key: String(value),
                     label: `${String(value).replace(".", ",")}×`,
@@ -2292,17 +1988,12 @@ export function EmbedPlayer({
                     { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
                     { key: "muted", label: "Démarrer sans son", value: startMutedOn },
                   ]}
-                  // Une seule qualité annoncée : le choix « Automatique » n'apporte
-                  // rien, la section est masquée (la qualité réelle du flux est
-                  // déjà affichée sous « Lecteur source »).
-                  hasQualities={levels.length > 1}
                   hasSubtitles={subtitleOptions.length > 0}
                   hasToggles={Boolean(user)}
                   onLanguage={(key) => {
                     const next = key as AnimeLanguage;
                     if (next !== displayLanguage) switchLanguage(next);
                   }}
-                  onQuality={(key) => setLevelChoice(Number(key))}
                   onFraming={(key) => setFit(key as "contain" | "fill" | "cover")}
                   onSubtitle={(key) => {
                     if (key === "off") {
@@ -2319,6 +2010,7 @@ export function EmbedPlayer({
                     setSubtitlesOn(true);
                     void updatePreferences({ subtitlesAuto: true, subtitleLanguage: option.language });
                   }}
+                  onSubtitleOffset={setSubtitleOffset}
                   onSpeed={(key) => changeSpeed(Number(key))}
                   onToggle={(key) => {
                     if (key === "autoplay") {
@@ -2369,157 +2061,92 @@ export function EmbedPlayer({
             type="button"
             aria-label="Fermer la liste des épisodes"
             onClick={() => { episodePanelRef.current = false; setEpisodePanel(false); }}
-            className="absolute inset-0 z-[55] cursor-default bg-black/[0.62]"
+            className="player-episode-backdrop absolute inset-0 z-[55] cursor-default bg-black/[0.62]"
           />
-          {/* Colonne de la maquette Figma (167:328) : aucun fond propre, le
-              décor est la vidéo assombrie. Elle s'arrête au-dessus de la barre
-              de contrôle (bottom-[150px]) pour ne jamais la recouvrir. */}
           <aside
             ref={episodeListRef}
             style={{ fontFamily: PLAYER_FONT }}
-            className="no-scrollbar absolute right-0 top-0 z-[60] flex w-[min(365px,100%)] flex-col overflow-y-auto bottom-[150px]"
+            className="player-episode-panel no-scrollbar absolute inset-y-0 right-0 z-[60] flex w-[min(420px,100%)] flex-col overflow-y-auto border-l border-line bg-bg shadow-[-24px_0_60px_rgba(0,0,0,0.45)]"
           >
-            {/* En-tête : sélecteur de saison 316×42, croix de fermeture à droite */}
-            <div className="relative mt-[28px] shrink-0">
-              <button
-                type="button"
-                onClick={() => { episodePanelRef.current = false; setEpisodePanel(false); }}
-                aria-label="Fermer la liste des épisodes"
-                className="absolute right-[10px] top-[5px] grid h-8 w-8 place-items-center text-white transition hover:text-white/70"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-7 w-7" aria-hidden="true">
-                  <path d="m6 6 12 12M18 6 6 18" />
-                </svg>
-              </button>
+            <div className="sticky top-0 z-30 shrink-0 border-b border-line bg-bg/90 px-5 pb-4 pt-5 backdrop-blur-xl">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-lg font-bold tracking-tight text-ink">Épisodes</h2>
+                  <p className="mt-0.5 truncate text-xs text-muted">
+                    {shownSeason?.name ?? seasonName}
+                    <span className="px-1.5 opacity-50">·</span>
+                    {(shownSeason?.episodes ?? episodes).length} épisode{(shownSeason?.episodes ?? episodes).length > 1 ? "s" : ""}
+                  </p>
+                  <span className="mt-2 block h-0.5 w-11 rounded-full bg-brand" />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { episodePanelRef.current = false; setEpisodePanel(false); }}
+                  aria-label="Fermer la liste des épisodes"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line bg-panel text-ink transition hover:border-brand/60 hover:bg-brand/10 hover:text-brand-2"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-[18px] w-[18px]" aria-hidden="true">
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </div>
 
               {!isMovie && seasons.length > 1 && (
-                <div className="relative mt-0 w-[316px] max-w-[calc(100%-48px)]">
-                  <button
-                    type="button"
-                    aria-label="Choisir une saison"
-                    aria-haspopup="listbox"
-                    aria-expanded={seasonMenuOpen}
-                    onClick={() => setSeasonMenuOpen((open) => !open)}
-                    className="relative flex h-[42px] w-full items-center justify-center rounded-lg border border-[#36303f] bg-[#221d30] px-11 text-[14px] font-semibold text-white transition hover:border-white/30"
-                  >
-                    <span className="truncate">{shownSeason?.name ?? seasonName}</span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={cn("absolute right-3 top-1/2 h-6 w-6 -translate-y-1/2 transition-transform", seasonMenuOpen && "rotate-180")} aria-hidden="true">
-                      <path d="m7 10 5 5 5-5" />
-                    </svg>
-                  </button>
-                  {seasonMenuOpen && (
-                    <div role="listbox" aria-label="Saisons" className="no-scrollbar absolute inset-x-0 top-full z-30 mt-2 max-h-64 overflow-y-auto rounded-lg border border-[#36303f] bg-[#221d30] p-1.5 shadow-[0_18px_45px_-15px_rgba(0,0,0,.9)]">
-                      {seasons.map((item) => {
-                        const selected = item.slug === (shownSeason?.slug ?? seasonSlugState);
-                        return (
-                          <button
-                            key={item.slug}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            onClick={() => {
-                              setSeasonSlugState(item.slug);
-                              setSeasonMenuOpen(false);
-                            }}
-                            className={cn(
-                              "flex min-h-10 w-full items-center justify-between gap-3 rounded-md px-3 text-left text-[13.5px] font-medium transition",
-                              selected ? "bg-white/[0.10] text-white" : "text-white/70 hover:bg-white/[0.06] hover:text-white",
-                            )}
-                          >
-                            <span className="truncate">{item.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                <SearchSelect
+                  label="Choisir une saison"
+                  icon={null}
+                  value={shownSeason?.slug ?? seasonSlugState}
+                  options={seasons.map((item) => ({ value: item.slug, label: item.name }))}
+                  onChange={(slug) => {
+                    setSeasonSlugState(slug);
+                    episodeListRef.current?.scrollTo({ top: 0 });
+                  }}
+                />
               )}
             </div>
 
-            {/* Liste : une ligne par épisode, 150 px de haut */}
-            <div className="mt-3 pb-6">
+            <div className="space-y-5 px-5 pb-8 pt-5">
               {(shownSeason?.episodes ?? episodes).map((item) => {
-                const active = shownSeason?.slug === activeSeasonSlug && item.number === episodeNumber;
-                const number = item.absolute ?? item.number;
-                const seen =
-                  progressSeason !== null &&
-                  progressEpisode !== null &&
-                  shownSeason?.slug === progressSeason &&
-                  item.number < progressEpisode;
-                const started =
-                  progressSeason === shownSeason?.slug && progressEpisode === item.number;
-                const percent = started ? watchedPercent ?? 100 : seen ? 100 : null;
-                const remaining = started ? remainingMinutes : null;
+                const slug = shownSeason?.slug ?? activeSeasonSlug;
+                const active = slug === activeSeasonSlug && item.number === episodeNumber;
+                const entry = progress[animeId];
+                const current = entry?.season === slug && entry.episode === item.number;
+                const saved = positions[episodeKey(animeId, slug, item.number)] ?? (current ? entry : null);
+                const card = (
+                  <EpisodeCard
+                    episode={{ ...item, titre: item.title ?? undefined }}
+                    seasonName={shownSeason?.name ?? seasonName}
+                    isCurrent={current}
+                    saved={active && duration > 0 && currentTime > 0 ? { position: currentTime, duration } : saved}
+                    showEpisodeDetails={showEpisodeDetails}
+                    hideEpisodeImages={hideEpisodeImages}
+                  />
+                );
+                if (item.hasVo === false && item.hasVf === false) {
+                  return <div key={item.number} className="opacity-70">{card}</div>;
+                }
                 return (
                   <Link
                     key={`${shownSeason?.slug}-${item.number}`}
                     href={withLanguage(item.href)}
+                    aria-disabled={partyFollowing || party.pending}
+                    onClick={(event) => {
+                      if (!party.active && !party.pending) return;
+                      event.preventDefault();
+                      changeEpisode(item.href);
+                    }}
                     aria-current={active ? "true" : undefined}
                     className={cn(
-                      "group mb-[12px] block w-[277px] max-w-[calc(100%-23px)] pl-0 ml-[23px] transition",
-                      active && "[&>span:first-child]:ring-2 [&>span:first-child]:ring-brand",
+                      "group/cw block rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-2",
+                      active && "[&>div:first-child]:ring-2 [&>div:first-child]:ring-brand [&>div:first-child]:ring-offset-2 [&>div:first-child]:ring-offset-bg",
                     )}
                   >
-                    {/* Vignette 277×116 avec fondu vers le bas */}
-                    <span className="relative block h-[116px] w-full overflow-hidden rounded-lg bg-white/[0.05]">
-                      {item.still ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={item.still}
-                          alt=""
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          className={cn(
-                            "h-full w-full object-cover transition duration-500 group-hover:scale-[1.02]",
-                            hideEpisodeImages && "scale-110 blur-xl",
-                          )}
-                        />
-                      ) : (
-                        <span className="grid h-full w-full place-items-center text-[28px] font-semibold text-white/20">
-                          {String(number).padStart(2, "0")}
-                        </span>
-                      )}
-                      <span className="pointer-events-none absolute inset-0 rounded-lg bg-[linear-gradient(180deg,rgba(9,5,17,0)_0%,rgba(9,5,17,0.05)_50%,rgba(9,5,17,0.95)_100%)]" />
-
-                      {/* Bouton lecture 30 px, ou coche sur un épisode vu */}
-                      <span
-                        className={cn(
-                          "absolute bottom-[17px] left-[8px] grid h-[30px] w-[30px] place-items-center rounded-full shadow-[0_0_4px_0_rgba(0,0,0,0.4)]",
-                          seen ? "bg-brand text-white" : "bg-white text-brand",
-                        )}
-                      >
-                        {seen ? (
-                          <CheckIcon className="h-4 w-4" />
-                        ) : (
-                          <svg viewBox="0 0 24 24" className="h-[13px] w-[13px] fill-current" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
-                        )}
-                      </span>
-
-                      {/* « Il reste X min » à droite du bouton */}
-                      {remaining !== null && (
-                        <span className="absolute bottom-[24px] left-[45px] text-[12px] font-medium leading-[14.5px] text-white">
-                          Il reste {remaining} min
-                        </span>
-                      )}
-
-                      {/* Piste de progression 3 px */}
-                      {percent !== null && (
-                        <span className="absolute inset-x-[8px] bottom-[11px] h-[3px] rounded-sm bg-[#544d60]">
-                          <span className="block h-full rounded-sm bg-brand" style={{ width: `${percent}%` }} />
-                        </span>
-                      )}
-                    </span>
-
-                    {/* Libellé sous la vignette */}
-                    <span className="mt-[8px] block truncate text-[16px] font-semibold leading-[19.4px] text-white [text-shadow:-1px_0_#000,1px_0_#000,0_-1px_#000,0_1px_#000]">
-                      Ép. {number}
-                      {showEpisodeDetails && item.title ? ` · ${item.title}` : ""}
-                    </span>
+                    {card}
                   </Link>
                 );
               })}
               {(shownSeason?.episodes ?? episodes).length === 0 && (
-                <p className="px-3 py-8 text-center text-[12px] text-white/40">Aucun épisode dans cette saison.</p>
+                <p className="px-3 py-8 text-center text-[12px] text-muted">Aucun épisode dans cette saison.</p>
               )}
             </div>
           </aside>

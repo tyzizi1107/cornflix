@@ -7,4 +7,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   cinestream: "Cinestream",
   coflix: "Coflix",
   miaw: "Miaw",
+  anicloud: "AniCloud",
+  webflix: "Webflix",
+  cineregal: "CineRegal",
 };

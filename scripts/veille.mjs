@@ -60,6 +60,7 @@ async function runOnce() {
     }
     console.log(
       `[veille] ${new Date().toLocaleTimeString("fr-FR")} — `
+      + `${result.miawCatalogueCount ?? 0} fiche(s) du catalogue Miaw vérifiée(s), `
       + `${result.refreshed?.length ?? 0} fiche(s) réécrite(s), `
       + `${result.newAnimeSama?.length ?? 0} nouveauté(s) Anime-Sama, `
       + `${Math.round((Date.now() - startedAt) / 1000)} s`

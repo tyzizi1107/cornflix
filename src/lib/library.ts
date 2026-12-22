@@ -2,6 +2,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { progressionDepuisApi, progressionVersApi } from "./api-localization";
+import { episodeCompleted, episodeKey, type EpisodePosition } from "./resume";
 
 export type ProgressEntry = {
   /** Slug de la saison (ex. « saison-1 », « film »). */
@@ -19,6 +20,12 @@ export type ProgressEntry = {
 export type Library = {
   watchlist: string[];
   progress: Record<string, ProgressEntry>;
+  /**
+   * Position de lecture par ÉPISODE (`episodeKey`), et non par fiche : changer
+   * de langue ou de source relançait `saveEpisode` sur la même entrée, qui
+   * perdait sa position. Voir `lib/resume.ts`.
+   */
+  positions: Record<string, EpisodePosition>;
 };
 
 const STORAGE_KEY = "animevision.library.v2";
@@ -29,7 +36,7 @@ let lastScope = ANON_SCOPE;
 function scopedKey(scope: string): string {
   return `${STORAGE_KEY}:${scope}`;
 }
-const EMPTY: Library = { watchlist: [], progress: {} };
+const EMPTY: Library = { watchlist: [], progress: {}, positions: {} };
 const EMPTY_SNAPSHOT = JSON.stringify(EMPTY);
 
 let cache: Library | null = null;
@@ -112,7 +119,7 @@ async function syncProgressFromCloud(scope: string = lastScope) {
 }
 
 function sanitize(raw: unknown): Library {
-  const empty: Library = { watchlist: [], progress: {} };
+  const empty: Library = { watchlist: [], progress: {}, positions: {} };
   if (!raw || typeof raw !== "object") return empty;
 
   const value = raw as Partial<Library>;
@@ -138,18 +145,49 @@ function sanitize(raw: unknown): Library {
     }
   }
 
-  return { watchlist, progress };
+  // Positions par épisode. Les anciennes entrées n'en avaient pas : une
+  // progression qui porte une position est convertie au passage, sinon la
+  // reprise des épisodes déjà commencés serait perdue.
+  const positions: Record<string, EpisodePosition> = {};
+  if (value.positions && typeof value.positions === "object") {
+    for (const [key, raw] of Object.entries(value.positions)) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Partial<EpisodePosition>;
+      if (typeof item.position !== "number" || !(item.position > 0)) continue;
+      positions[key] = {
+        completed: episodeCompleted(item),
+        position: item.position,
+        duration: typeof item.duration === "number" && item.duration > 0 ? item.duration : undefined,
+        language: item.language === "vf" ? "vf" : item.language === "vostfr" ? "vostfr" : undefined,
+        updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+      };
+    }
+  }
+  for (const [animeId, entry] of Object.entries(progress)) {
+    if (typeof entry.position !== "number" || !(entry.position > 0)) continue;
+    const key = episodeKey(animeId, entry.season, entry.episode);
+    if (!positions[key]) {
+      positions[key] = {
+        position: entry.position,
+        duration: entry.duration,
+        language: entry.language,
+        updatedAt: entry.updatedAt,
+      };
+    }
+  }
+
+  return { watchlist, progress, positions };
 }
 
 function readStorage(scope: string = lastScope): Library {
-  if (typeof window === "undefined") return { watchlist: [], progress: {} };
-  if (scope === ANON_SCOPE) return { watchlist: [], progress: {} };
+  if (typeof window === "undefined") return { watchlist: [], progress: {}, positions: {} };
+  if (scope === ANON_SCOPE) return { watchlist: [], progress: {}, positions: {} };
   try {
     const raw = window.localStorage.getItem(scopedKey(scope));
-    if (!raw) return { watchlist: [], progress: {} };
+    if (!raw) return { watchlist: [], progress: {}, positions: {} };
     return sanitize(JSON.parse(raw));
   } catch {
-    return { watchlist: [], progress: {} };
+    return { watchlist: [], progress: {}, positions: {} };
   }
 }
 
@@ -267,6 +305,10 @@ export function saveEpisode(
     return;
   }
 
+  // La position de l'épisode est CONSERVÉE : `saveEpisode` est rappelé à chaque
+  // changement de langue ou de source, et recréait une entrée sans position —
+  // c'était la cause du « ça revient au début ». Elle vit désormais à part
+  // (`positions`), clé par épisode.
   commit({
     ...library,
     progress: {
@@ -278,28 +320,55 @@ export function saveEpisode(
 }
 
 /**
- * Mémorise la position de lecture (en secondes) de l'épisode courant.
- * Appelée toutes les ~15 s par le lecteur : on arrondit à la seconde pour
- * éviter les écritures inutiles, et on n'écrit que si l'écart est notable.
+ * Mémorise la position de lecture d'UN ÉPISODE (en secondes).
+ *
+ * Appelée toutes les ~15 s par le lecteur, et à chaque changement d'épisode ou
+ * de source. Écrite dans la table `positions` (clé par épisode), elle survit
+ * aux changements de langue et de source, qui réécrivent l'entrée de fiche.
  */
-export function savePosition(animeId: string, position: number, duration?: number): void {
+export function savePosition(
+  animeId: string,
+  position: number,
+  duration?: number,
+  season?: string,
+  episode?: number,
+  language?: "vostfr" | "vf",
+): void {
   const library = current();
   const entry = library.progress[animeId];
-  if (!entry) return;
+  // L'épisode en cours vient du lecteur ; à défaut, de l'entrée de fiche.
+  const seasonSlug = season ?? entry?.season;
+  const episodeNumber = episode ?? entry?.episode;
+  if (!seasonSlug || !episodeNumber) return;
   const seconds = Math.max(0, Math.floor(position));
-  // Rien de réellement lu : on ne crée ni ne modifie d'entrée (sinon la rangée
-  // « Reprendre la lecture » se remplit d'animés jamais lancés).
+  // Rien de réellement lu : on ne crée pas d'entrée (sinon les reprises
+  // fantômes se multiplient).
   if (seconds < 5) return;
+  const key = episodeKey(animeId, seasonSlug, episodeNumber);
+  const previous = library.positions[key];
   const total = typeof duration === "number" && Number.isFinite(duration) && duration > 0
     ? Math.floor(duration)
-    : entry.duration;
-  const samePosition = Math.abs((entry.position ?? 0) - seconds) < 5;
-  const sameDuration = !total || Math.abs((entry.duration ?? 0) - total) < 2;
-  if (samePosition && sameDuration) return;
-  const next: ProgressEntry = { ...entry, position: seconds, updatedAt: entry.updatedAt };
-  if (total) next.duration = total;
-  commit({ ...library, progress: { ...library.progress, [animeId]: next } });
-  pushProgress(animeId, next);
+    : previous?.duration;
+  const samePosition = previous && Math.abs(previous.position - seconds) < 2;
+  const sameDuration = previous && (!total || Math.abs((previous.duration ?? 0) - total) < 2);
+  const completed = episodeCompleted(previous) || episodeCompleted({ position: seconds, duration: total });
+  if (samePosition && sameDuration && completed === previous.completed) return;
+  const next: EpisodePosition = {
+    completed,
+    position: seconds,
+    duration: total,
+    language: language ?? previous?.language ?? entry?.language,
+    updatedAt: Date.now(),
+  };
+  commit({ ...library, positions: { ...library.positions, [key]: next } });
+  // Le cloud ne connaît qu'une progression par fiche : on lui envoie la
+  // position de l'épisode en cours, avec sa langue.
+  if (entry) pushProgress(animeId, { ...entry, position: next.position, duration: next.duration });
+}
+
+/** Position enregistrée pour un épisode, ou `undefined`. */
+export function getEpisodePosition(animeId: string, season: string, episode: number): EpisodePosition | undefined {
+  return current().positions[episodeKey(animeId, season, episode)];
 }
 
 export function removeProgress(animeId: string): void {
@@ -322,6 +391,8 @@ export function useLibrary() {
   return {
     watchlist: library.watchlist,
     progress: library.progress,
+    /** Positions par épisode (`episodeKey`) : la reprise ne dépend plus de la fiche. */
+    positions: library.positions,
     isSaved: (animeId: string) => library.watchlist.includes(animeId),
     toggle: toggleWatchlist,
     saveEpisode,

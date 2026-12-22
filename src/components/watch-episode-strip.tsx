@@ -1,5 +1,6 @@
 "use client";
 
+import { PosterImage } from "@/components/poster-image";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -55,18 +56,14 @@ export function WatchEpisodeStrip({ animeId, seasons, activeSeasonSlug, activeEp
         {activeSeason.episodes.map((episode) => {
           const playable = language === "vf" ? episode.vf.length > 0 || episode.availableLanguages?.includes("vf") : episode.vo.length > 0 || episode.availableLanguages?.includes("vostfr");
           const href = watchHref(animeId, activeSeason.slug, episode.number, playable ? language : (episode.vo.length > 0 ? "vostfr" : "vf"));
-          const image = hideEpisodeImages ? episode.still : episode.still || fallbackPoster;
+          const image = episode.still;
           const isCurrent = activeSeason.slug === activeSeasonSlug && episode.number === activeEpisode;
           const card = (
             <>
               <span className={cn("relative block aspect-video overflow-hidden rounded-xl bg-panel", isCurrent && "ring-2 ring-brand ring-offset-2 ring-offset-bg")}>
-                {image ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]", hideEpisodeImages && episode.still && "scale-110 blur-xl")} />
-                ) : <span className="grid h-full place-items-center bg-gradient-to-br from-brand/20 to-panel text-2xl font-black text-white/30">{padEpisode(episode.number)}</span>}
-                <span className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                <span className="absolute bottom-2 left-2.5 rounded-md bg-black/65 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm">Ép. {padEpisode(episode.number)}</span>
-                {isCurrent && <span className="absolute right-2 top-2 rounded-full bg-brand px-2 py-1 text-[9px] font-bold text-white">En cours</span>}
+                <PosterImage episode={episode.number} src={image} alt="" className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]", hideEpisodeImages && episode.still && "scale-110 blur-xl")} />
+                {image && <span className="absolute bottom-2 left-2.5 rounded-md bg-black/65 px-2 py-1 text-[10px] font-bold text-white">Ép. {padEpisode(episode.number)}</span>}
+                {isCurrent && <span className="absolute left-2 top-2 rounded-full border border-white/15 cf-tag px-2 py-1 text-[9px] font-semibold text-white/85">En cours</span>}
               </span>
               <span className="mt-2 block truncate text-xs font-semibold text-white/85 transition group-hover:text-brand-2">
                 {showEpisodeDetails ? episode.titre || `Épisode ${episode.number}` : `Épisode ${episode.number}`}

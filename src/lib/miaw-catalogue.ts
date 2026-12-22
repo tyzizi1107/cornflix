@@ -122,17 +122,35 @@ export async function refreshMiawCatalogue(): Promise<number> {
   await collection.createIndex({ kind: 1 });
   await collection.createIndex({ updated: -1 });
 
-  const docs: MiawDoc[] = entries.map((entry) => ({
+  // Le sitemap peut répéter une fiche lorsqu'elle apparaît dans plusieurs
+  // sections. Mongo impose un _id unique : conserver une seule ligne par
+  // couple type/slug, en privilégiant la date de mise à jour la plus récente.
+  const uniqueEntries = new Map<string, MiawEntry>();
+  for (const entry of entries) {
+    const key = `${entry.kind}:${entry.slug}`;
+    const previous = uniqueEntries.get(key);
+    const previousTime = previous?.updated ? Date.parse(previous.updated) : 0;
+    const currentTime = entry.updated ? Date.parse(entry.updated) : 0;
+    if (!previous || currentTime > previousTime) uniqueEntries.set(key, entry);
+  }
+  const docs: MiawDoc[] = [...uniqueEntries.values()].map((entry) => ({
     _id: `${entry.kind}:${entry.slug}`,
     id: "",
     kind: entry.kind,
     slug: entry.slug,
     updated: entry.updated,
   }));
-  // Remplacement complet : une fiche retirée de Miaw disparaît du catalogue.
-  await collection.deleteMany({});
-  for (let i = 0; i < docs.length; i += 2000) {
-    await collection.insertMany(docs.slice(i, i + 2000), { ordered: false });
+  // Écrire les nouveautés avant toute autre opération. Une réponse partielle
+  // ou une coupure ne doit pas vider le catalogue.
+  const stored = await collection.find({}, { projection: { _id: 1, updated: 1 } }).toArray();
+  const dates = new Map(stored.map(doc => [doc._id, doc.updated]));
+  const changed = docs.filter(doc => !dates.has(doc._id) || (doc.updated && dates.get(doc._id) !== doc.updated));
+  for (let i = 0; i < changed.length; i += 1000) {
+    await collection.bulkWrite(changed.slice(i, i + 1000).map(doc => ({
+      updateOne: { filter: { _id: doc._id }, update: {
+        $set: { kind: doc.kind, slug: doc.slug, updated: doc.updated }, $setOnInsert: { id: "" },
+      }, upsert: true },
+    })), { ordered: false });
   }
 
   const mem = memory();

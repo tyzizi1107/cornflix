@@ -49,7 +49,7 @@ export function LoginForm({ nextPath, initialEmail = "" }: { nextPath: string; i
       const user = utilisateurDepuisApi(payload.utilisateur);
       if (user) setUser(user);
       else void refresh();
-      router.replace("/");
+      router.replace(nextPath);
     } catch {
       setMessage("Impossible de joindre le serveur. Vérifiez votre connexion.");
     } finally {
@@ -75,7 +75,7 @@ export function LoginForm({ nextPath, initialEmail = "" }: { nextPath: string; i
           autoComplete="email"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          placeholder="moi@animevision.fr"
+          placeholder="moi@cornflix.fr"
           className={inputClass(Boolean(errors.email))}
           required
         />
@@ -116,7 +116,7 @@ export function LoginForm({ nextPath, initialEmail = "" }: { nextPath: string; i
           type="checkbox"
           checked={remember}
           onChange={(event) => setRemember(event.target.checked)}
-          className="mt-0.5 h-4 w-4 shrink-0 accent-[#7c5cff]"
+          className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
         />
         <span className="text-xs leading-relaxed text-muted">
           <span className="font-medium text-white/85">Rester connecté 60 jours</span> — vous ne
@@ -127,7 +127,7 @@ export function LoginForm({ nextPath, initialEmail = "" }: { nextPath: string; i
       <button
         type="submit"
         disabled={busy}
-        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-brand text-sm font-bold text-white shadow-[0_18px_45px_-24px_rgba(65,0,154,0.9)] transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
+        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-brand text-sm font-bold text-white transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
       >
         {busy ? "Connexion…" : "Se connecter"}
       </button>

@@ -1,20 +1,21 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { EmbedPlayer } from "@/components/embed-player";
-import { isAnimeLanguage, type AnimeLanguage } from "@/lib/anime-types";
-import { getAnimeDetail, parseCatalogId, seasonNumberFromSlug } from "@/lib/animes";
+import { detailHref, isAnimeLanguage, type AnimeLanguage } from "@/lib/anime-types";
+import { watchDetail, watchTitles } from "@/lib/watch-data";
+import { parseCatalogId, seasonNumberFromSlug } from "@/lib/animes";
 
 type PageProps = {
   params: Promise<{ id: string; season: string; episode: string }>;
-  searchParams: Promise<{ lang?: string }>;
+  searchParams: Promise<{ lang?: string; from?: string; party?: string; partyCreate?: string }>;
 };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id, season, episode } = await params;
-  const anime = await getAnimeDetail(id);
-  if (!anime) return { title: "Épisode introuvable" };
+  const anime = await watchDetail(id);
+  if (!anime) return { title: "CornFlix" };
   return {
-    title: `${anime.titre} — ${season.replace(/-/g, " ")} · épisode ${episode}`,
+    title: "CornFlix",
     description: anime.synopsis.slice(0, 160) || undefined,
   };
 }
@@ -28,17 +29,19 @@ export const dynamic = "force-dynamic";
  */
 export default async function WatchPage({ params, searchParams }: PageProps) {
   const [{ id, season: seasonSlug, episode: episodeParam }, query] = await Promise.all([params, searchParams]);
-  const anime = await getAnimeDetail(id);
+  const anime = await watchDetail(id);
   if (!anime) notFound();
 
   const seasonNumber = seasonNumberFromSlug(seasonSlug, anime.seasons);
   const season = (seasonNumber !== null
     ? anime.seasons.find((item) => item.slug === `saison-${seasonNumber}`) ?? anime.seasons.find((item) => item.name === seasonSlug)
     : undefined) ?? anime.seasons.find((item) => item.slug === seasonSlug);
+  if (!season && query.from === "recent") redirect(detailHref(anime.id));
   if (!season) notFound();
 
   const episodeNumber = Number.parseInt(episodeParam, 10);
   const episode = season.episodes.find((item) => item.number === episodeNumber);
+  if (!episode && query.from === "recent") redirect(detailHref(anime.id));
   if (!episode) notFound();
 
   // Langue du lecteur : celle de l'URL. Sans `lang`, le lecteur applique la
@@ -46,6 +49,7 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
   // réellement jouée.
   const language: AnimeLanguage = isAnimeLanguage(query.lang) ? query.lang : "vostfr";
   const parsed = parseCatalogId(anime.id);
+  if (parsed) void watchTitles(parsed.documentId ?? `${parsed.mediaType}-${parsed.tmdbId}`).catch(() => undefined);
   // Un film n'a ni saison ni liste d'épisodes : le lecteur masque tout ce
   // vocabulaire (bouton « Liste des épisodes », sélecteur de saison).
   const isMovie = parsed?.mediaType === "movie" || anime.type === "movie";
@@ -69,6 +73,8 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
     <EmbedPlayer
       key={`${anime.id}-${season.slug}-${episode.number}-${language}`}
       animeId={anime.id}
+      initialPartyId={typeof query.party === "string" ? query.party : undefined}
+      openParty={query.partyCreate === "1"}
       // tmdbId : les sous-titres français se retrouvent par cet identifiant.
       tmdbId={parseCatalogId(anime.id)?.tmdbId ?? null}
       // IntroDB : les vrais repères d'ouverture et de générique, par IMDb.
@@ -78,6 +84,8 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
       seasonName={isMovie ? "" : season.name}
       seasonNumber={seasonNumberValue}
       episodeNumber={absoluteEpisodeValue}
+      seasonEpisodeNumber={episode.number}
+      episodeRuntimeMinutes={episode.runtime ?? null}
       episodeTitle={episode.titre ?? undefined}
       language={language}
       languageHrefs={{
@@ -99,6 +107,9 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
           href: `/regarder/${anime.id}/${item.slug}/${entry.number}?lang=${language}`,
           still: entry.still ?? null,
           runtime: entry.runtime ?? null,
+          airDate: entry.airDate,
+          hasVo: entry.hasVo,
+          hasVf: entry.hasVf,
           // Numéro absolu (saga) : c'est lui qui s'affiche dans la liste.
           absolute:
             item.episodes.length > 1

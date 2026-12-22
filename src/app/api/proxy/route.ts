@@ -3,6 +3,8 @@ import path from "node:path";
 
 import { NextResponse } from "next/server";
 
+import { decodeProxyHeadersValue, decodeProxyTarget, encodeProxyHeadersValue, encodeProxyTarget } from "@/lib/proxy-headers";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -27,10 +29,13 @@ const IMPERSONATE_HOSTS = /(?:tnmr\.org|owphbf24\.com|cloudwindow-route\.com|spr
  * CDN qui répondent une AUTRE CHOSE selon le `Referer` : uqload sert le vrai
  * segment à qui n'envoie pas de Referer, et une page « Premium » (playlist de
  * 105 o) à qui envoie celui du site émetteur. Constaté sur Miaw : le même
- * segment faisait 376 Ko sans Referer et 105 o avec. Pour ces hôtes, le
- * Referer du site source est retiré (le User-Agent Chrome reste).
+ * segment faisait 376 Ko sans Referer et 105 o avec. Constaté aussi sur
+ * Vidzy : son CDN répond 403 à un master demandé avec le Referer du site
+ * émetteur, et 200 sans. Pour ces hôtes, le Referer du site source est retiré
+ * (le User-Agent Chrome reste).
  */
-const REFERER_SENSITIVE_HOSTS = /(?:^|\.)uqload\.(?:vc|to|com|org)$/i;
+const REFERER_SENSITIVE_HOSTS =
+  /(?:^|\.)(?:uqload\.(?:vc|to|com|org)|vidzy\.(?:org|cc))$/i;
 const IMPERSONATE_SCRIPT = path.join(process.cwd(), "scripts", "curl-impersonate.py");
 const IMPERSONATE_PYTHON = process.env.CURL_CFFI_PYTHON ?? "python3";
 
@@ -104,11 +109,16 @@ function isMasterPlaylist(body: string, url: URL): boolean {
 function rewritePlaylist(body: string, baseUrl: string, requestUrl: URL): string {
   const proxyFor = (target: string) => {
     const absolute = new URL(target, baseUrl);
-    const params = new URLSearchParams({ url: absolute.toString() });
-    for (const key of ["referer", "origin", "user-agent"]) {
-      const value = requestUrl.searchParams.get(key);
-      if (value) params.set(key, value);
-    }
+    const params = new URLSearchParams({ u: encodeProxyTarget(absolute.toString()) });
+    // Les en-têtes de source repartent ENCODÉS (`h`) : segments et clés ne
+    // portent plus le nom du site dans leur URL.
+    const packed = encodeProxyHeadersValue({
+      referer: requestUrl.searchParams.get("referer"),
+      origin: requestUrl.searchParams.get("origin"),
+    });
+    if (packed) params.set("h", packed);
+    const userAgent = requestUrl.searchParams.get("user-agent");
+    if (userAgent) params.set("user-agent", userAgent);
     return `/api/proxy?${params.toString()}`;
   };
 
@@ -155,9 +165,23 @@ export async function GET(request: Request) {
   // doit passer par le proxy, sinon les segments sont demandés en direct au CDN
   // (sans en-têtes, bloqués par ORB) et le lecteur ne peut rien analyser.
   const rawRequested = requestUrl.searchParams.get("raw") === "1";
-  const rawUrl = requestUrl.searchParams.get("url");
+  // Deux formes acceptées : `u` (cible encodée, celle qu'on émet) et `url`
+  // (anciennes URLs déjà en cache et appels directs). Dans les deux cas, le
+  // nom du site n'apparaît pas dans l'URL publique du premier cas.
+  const rawUrl = (() => {
+    const token = requestUrl.searchParams.get("u");
+    if (token) {
+      const decoded = decodeProxyTarget(token);
+      if (decoded) {
+        // Le protocole n'est pas dans le jeton : https, sauf si le CDN n'en
+        // a pas (aucun cas connu, mais `http` reste possible par `url`).
+        return `https://${decoded}`;
+      }
+    }
+    return requestUrl.searchParams.get("url");
+  })();
   if (!rawUrl) {
-    return NextResponse.json({ error: "Paramètre « url » requis." }, { status: 400 });
+    return NextResponse.json({ error: "Paramètre « u » (ou « url ») requis." }, { status: 400 });
   }
 
   let target: URL;
@@ -175,8 +199,17 @@ export async function GET(request: Request) {
     Accept: "*/*",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
   };
-  const sentReferer = requestUrl.searchParams.get("referer");
-  const sentOrigin = requestUrl.searchParams.get("origin");
+  // En-têtes de la source. Ils voyagent chiffrés dans `h` : un `referer` en
+  // clair écrivait « miaw.tv » en toutes lettres dans chaque URL de segment.
+  // Les URLs déjà en cache (`referer`/`origin` à plat) restent acceptées.
+  let sentReferer = requestUrl.searchParams.get("referer");
+  let sentOrigin = requestUrl.searchParams.get("origin");
+  const packed = requestUrl.searchParams.get("h");
+  if (packed) {
+    const decoded = decodeProxyHeadersValue(packed);
+    sentReferer = decoded.referer ?? sentReferer;
+    sentOrigin = decoded.origin ?? sentOrigin;
+  }
   // Voir REFERER_SENSITIVE_HOSTS : ces CDN renvoient une page d'attente
   // « Premium » dès qu'ils reconnaissent le site émetteur.
   const dropReferer = REFERER_SENSITIVE_HOSTS.test(target.hostname);

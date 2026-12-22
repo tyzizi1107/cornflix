@@ -24,6 +24,7 @@ declare global {
 export const COLLECTIONS = {
   users: "comptes",
   sessions: "sessions",
+  watchParties: "watchParties",
   ipBlocks: "ipBlocks",
   announcements: "annonces",
   /** Catalogue importé depuis Franime, enrichi par TMDB. */
@@ -46,6 +47,13 @@ export const COLLECTIONS = {
   markers: "reperes",
   /** Repères IntroDB (copie locale, 12 h). */
   introdb: "introdb",
+  /**
+   * Réglages des sources de lecture (un document par provider) : activé,
+   * domaine du site, gabarits d'URL des lecteurs. Édités dans `/admin/providers`.
+   */
+  sources: "sources",
+  /** Compteurs agrégés des fiches ouvertes depuis une recherche. */
+  searchPopularity: "searchPopularity",
 } as const;
 
 /**
@@ -101,6 +109,10 @@ export async function getDb(): Promise<Db> {
 
 async function ensureIndexes(db: Db): Promise<void> {
   await Promise.all([
+    db
+      .collection(COLLECTIONS.watchParties)
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name: "watch_party_ttl" })
+      .catch((error) => console.error("[mongo] index watchParties.ttl:", error.message)),
     db
       .collection(COLLECTIONS.users)
       .createIndex({ email: 1 }, { unique: true, name: "email_unique" })

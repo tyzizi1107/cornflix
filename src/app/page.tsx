@@ -1,3 +1,8 @@
+import { HeroPlaceholder } from "@/components/page-placeholders";
+import { Suspense, type ReactNode } from "react";
+import { HomeRanking } from "@/components/home-ranking";
+import { cachedHomeLayout } from "@/lib/home-layout";
+import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
 import { ContinueWatching } from "@/components/continue-watching";
@@ -6,73 +11,199 @@ import { HomePromo } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
 import { RecentEpisodes } from "@/components/recent-episodes";
 import { SectionRow } from "@/components/section-row";
-import { firstPlayable, watchHref } from "@/lib/anime-types";
-import { getAnimeDetail, getHomeData } from "@/lib/animes";
-import { withTmdbLogos } from "@/lib/catalogue-tmdb";
+import { classifyMediaType, isFilm, firstPlayable, watchHref, type AnimeSummary } from "@/lib/anime-types";
+import { catalogueBrowserData, getAnimeDetail, getHomeData } from "@/lib/animes";
+import { shelfSectionId, type HomeSectionId } from "@/lib/home-sections";
+import { unstable_cache } from "next/cache";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const home = await getHomeData();
-  // Le hero affiche le LOGO TMDB à la place du titre quand il existe.
-  const featured = await withTmdbLogos([...home.featured]);
-
-  const heroItems: HeroItem[] = await Promise.all(
-    featured.map(async (anime) => {
-      const detail = await getAnimeDetail(anime.id);
-      const playable = detail ? firstPlayable(detail) : null;
-      return {
-        anime,
-        // Les saisons voyagent avec l'élément : le hero retrouve ainsi
-        // l'épisode déjà commencé pour proposer « Reprendre ».
-        seasons: detail?.index ?? [],
-        playHref:
-          playable && detail
-            ? watchHref(
-                detail.id,
-                playable.season.slug,
-                playable.episode.number,
-                playable.language,
-              )
-            : undefined,
-      };
-    }),
-  );
-
+  const [home, layout, catalogue] = await Promise.all([
+    getHomeData(),
+    cachedHomeLayout().catch(() => emptyLayout),
+    catalogueBrowserData().catch(() => ({ items: [] as AnimeSummary[] })),
+  ]);
+  const byId = new Map(catalogue.items.map((item) => [item.id, item]));
+  const resolve = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
+  const pins = resolve(layout.hero);
+  const ranked = (catalogue.items.length ? catalogue.items : home.trending)
+    .filter((item) => item.affiche && item.score > 0)
+    .sort((a, b) => b.score - a.score);
+  const kind = (item: AnimeSummary) => classifyMediaType(isFilm(item.type) ? "movie" : "tv", item.genres);
+  const formats = [
+    ["film", "Films"],
+    ["serie", "Séries"],
+    ["anime", "Animés"],
+  ] as const;
+  const groups = [
+    { label: "Tout", items: ranked.slice(0, 10) },
+    ...formats.map(([type, label]) => ({
+      label,
+      items: ranked.filter((item) => kind(item) === type).slice(0, 10),
+    })),
+  ].filter((group) => group.items.length);
+  const sectionMap = new Map(layout.sections.map((section) => [section.id, section]));
+  const explicitTitle = (id: HomeSectionId) => sectionMap.get(id)?.title?.trim() || undefined;
+  const titleFor = (id: HomeSectionId, fallback: string) => explicitTitle(id) ?? fallback;
+  const customIds = (id: HomeSectionId) => sectionMap.get(id)?.ids ?? [];
+  const used = new Set([...groups.flatMap((group) => group.items), ...home.recent].map((item) => item.id));
+  function shelf(title: string, items: AnimeSummary[], href?: string) {
+    if (!items.length) return null;
+    return (
+      <SectionRow title={title} href={href}>
+        {items.map((anime) => (
+          <AnimeCard key={anime.id} anime={anime} />
+        ))}
+      </SectionRow>
+    );
+  }
+  function discover(title: string, matches: (item: AnimeSummary) => boolean, href?: string) {
+    const picks = ranked.filter((item) => !used.has(item.id) && matches(item)).slice(0, 12);
+    if (picks.length < 3) return null;
+    picks.forEach((item) => used.add(item.id));
+    return shelf(title, picks, href);
+  }
+  const discoverDefs: Array<{
+    id: HomeSectionId;
+    title: string;
+    matches: (item: AnimeSummary) => boolean;
+    href?: string;
+  }> = [
+    {
+      id: "discoverClassics",
+      title: "Les classiques du cinéma",
+      matches: (item) => isFilm(item.type) && /^(19|200)/.test(item.date),
+    },
+    {
+      id: "discoverThriller",
+      title: "Séries à suspense",
+      matches: (item) =>
+        kind(item) === "serie" && item.genres.some((g) => /crime|mystère|thriller/i.test(g)),
+      href: "/catalogue?type=serie",
+    },
+    {
+      id: "discoverAnime",
+      title: "L’univers des animés",
+      matches: (item) => kind(item) === "anime",
+      href: "/catalogue?type=anime",
+    },
+    {
+      id: "discoverComedy",
+      title: "Soirée comédie",
+      matches: (item) => isFilm(item.type) && item.genres.includes("Comédie"),
+      href: "/catalogue?type=film&genre=Com%C3%A9die",
+    },
+    {
+      id: "discoverSciFi",
+      title: "Cap sur la science-fiction",
+      matches: (item) => item.genres.some((g) => /science.fiction|sci.fi/i.test(g)),
+    },
+    {
+      id: "discoverFamily",
+      title: "À regarder en famille",
+      matches: (item) => item.genres.some((g) => /famil/i.test(g)),
+    },
+  ];
+  const discoverSections: Record<string, ReactNode> = {};
+  for (const def of discoverDefs) {
+    const title = titleFor(def.id, def.title);
+    const custom = customIds(def.id);
+    if (custom.length) {
+      const picks = resolve(custom);
+      if (picks.length) {
+        discoverSections[def.id] = shelf(title, picks, def.href);
+        continue;
+      }
+    }
+    if (ranked.length <= 30) continue;
+    const content = discover(title, def.matches, def.href);
+    if (content) discoverSections[def.id] = content;
+  }
+  const shelfSections: Record<string, ReactNode> = {};
+  for (const row of layout.shelves) {
+    const items = resolve(row.ids);
+    const content = row.enabled ? shelf(row.title, items) : null;
+    if (content) shelfSections[shelfSectionId(row.id)] = content;
+  }
+  const trendingCustom = resolve(customIds("trending"));
+  const promoCustom = resolve(customIds("promo"));
+  const calendarCustom = resolve(customIds("calendar"));
   return (
-    <main className="overflow-hidden pb-16">
-      <HeroCarousel items={heroItems} />
+    <main className="overflow-hidden pb-20">
+      <Suspense fallback={<HeroPlaceholder />}>
+        <HomeHero pool={home.heroPool ?? home.featured ?? home.trending} pins={pins} />
+      </Suspense>
 
- 
-
-      <HomeSections sections={{
-        trending: home.trending.length > 0 ? (
-          <SectionRow
-            title="Tendances du moment"
-            subtitle="Le meilleur du moment, à découvrir maintenant."
-            href="/catalogue"
-          >
-            {home.trending.map((anime) => (
-              <AnimeCard key={anime.id} anime={anime} />
-            ))}
-          </SectionRow>
-        ) : null,
-        promo: <HomePromo animes={home.recent} />,
-        calendar: <CalendarTeaser />,
-        recentEpisodes: <RecentEpisodes />,
-        recentAnime: home.recent.length > 0 ? (
-          <SectionRow
-            title="Derniers ajouts"
-            subtitle="Récemment ajoutés sur AnimeVision."
-            href="/catalogue"
-          >
-            {home.recent.map((anime) => (
-              <AnimeCard key={anime.id} anime={anime} />
-            ))}
-          </SectionRow>
-        ) : null,
-        continueWatching: <ContinueWatching />,
-      }} />
+      <HomeSections
+        layoutSections={layout.sections}
+        sections={{
+          trending: trendingCustom.length
+            ? shelf(titleFor("trending", "Top 10 des mieux notés"), trendingCustom)
+            : <HomeRanking groups={groups} title={titleFor("trending", "Top 10 des mieux notés")} />,
+          promo: promoCustom.length
+            ? shelf(titleFor("promo", "Explorer par genre"), promoCustom)
+            : <HomePromo animes={ranked} title={titleFor("promo", "Explorer par genre")} />,
+          calendar: calendarCustom.length
+            ? shelf(titleFor("calendar", "Calendrier du jour"), calendarCustom)
+            : <CalendarTeaser title={explicitTitle("calendar")} />,
+          recentEpisodes: <RecentEpisodes title={titleFor("recentEpisodes", "Derniers épisodes ajoutés")} />,
+          recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
+          continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre la lecture")} />,
+          ...discoverSections,
+          ...shelfSections,
+        }}
+      />
     </main>
   );
 }
+
+async function HomeHero({ pool, pins }: { pool: AnimeSummary[]; pins: AnimeSummary[] }) {
+  const shuffled = [...pool];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  const minimum = Math.max(3, pins.length);
+  const featured = [...pins, ...shuffled.filter((item) => !pins.some((pin) => pin.id === item.id))].slice(
+    0,
+    minimum,
+  );
+  const items = await Promise.all(
+    featured.map((anime) => heroItem(anime).catch((): HeroItem => ({ anime }))),
+  );
+  return <HeroCarousel items={items} />;
+}
+
+// Les données de reprise sont lues côté client. Le cache ne contient que les fiches publiques.
+const heroItem = unstable_cache(
+  async (anime: AnimeSummary): Promise<HeroItem> => {
+    const detail = await getAnimeDetail(anime.id);
+    const playable = detail ? firstPlayable(detail) : null;
+    return {
+      anime: detail
+        ? {
+            ...anime,
+            type: detail.type,
+            logo: detail.logo || anime.logo,
+            score: detail.score || anime.score,
+            date: detail.date || anime.date,
+            genres: detail.genres.length ? detail.genres : anime.genres,
+            languages: detail.languages,
+            synopsis: detail.synopsis || anime.synopsis,
+            affiche: anime.affiche || detail.affiche,
+            banniere: detail.banniere || anime.banniere,
+          }
+        : anime,
+      // Les saisons voyagent avec l'élément : le hero retrouve ainsi
+      // l'épisode déjà commencé pour proposer « Reprendre ».
+      seasons: detail?.index ?? [],
+      playHref:
+        playable && detail
+          ? watchHref(detail.id, playable.season.slug, playable.episode.number, playable.language)
+          : undefined,
+    };
+  },
+  ["home-hero-item-v1"],
+  { revalidate: 300, tags: ["home-data"] },
+);

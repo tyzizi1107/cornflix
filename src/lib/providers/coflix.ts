@@ -1,3 +1,4 @@
+import { declaredVersion } from "../audio-language";
 /**
  * Coflix (`coflix.gold`) — films et séries en VF et VOSTFR.
  *
@@ -19,7 +20,7 @@
  * d'adresses IP de datacenter. On prévient donc proprement quand il refuse.
  */
 
-import { fetchText, normalizeTitle, type ProviderContext, type ProviderStream } from "./types";
+import { fetchText, normalizeTitle, hasCompatibleReleaseYear, type ProviderContext, type ProviderStream } from "./types";
 
 const SITE = "https://coflix.gold";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -42,10 +43,8 @@ function scoreTitle(candidate: string, titles: string[]): number {
 }
 
 /** Langue d'après le slug de la fiche (`…-vf`, `…-vostfr`) ou le serveur. */
-function languageOf(slug: string, version?: string): "vf" | "vostfr" {
-  const text = `${slug} ${version ?? ""}`.toLowerCase();
-  if (/vostfr|\bvo\b|subbed/.test(text)) return "vostfr";
-  return "vf";
+function languageOf(slug: string, version?: string) {
+  return declaredVersion(version?.trim() || slug);
 }
 
 function cleanSlug(url: string): string {
@@ -86,6 +85,14 @@ function readWatchPage(html: string): { movieId: string | null; episodeId: strin
   const movieId = html.match(/id="watch-page"[^>]*data-id="(\d+)"/i)?.[1] ?? null;
   const episodeId = html.match(/id="watch-page"[^>]*data-ep-name="(\d+)"/i)?.[1] ?? null;
   return { movieId, episodeId };
+}
+
+/** Année déclarée par la fiche, utile pour distinguer deux adaptations homonymes. */
+function readAiredYear(html: string): number | null {
+  const value = /Date aired:\s*<\/span>\s*(\d{4})/i.exec(html)?.[1]
+    ?? /<span>Date aired:<\/span>\s*(\d{4})/i.exec(html)?.[1];
+  const year = Number(value);
+  return Number.isFinite(year) && year >= 1900 ? year : null;
 }
 
 /** Épisodes d'une série, dans l'ordre de leur numéro affiché. */
@@ -165,7 +172,17 @@ export async function extractCoflixStreams(context: ProviderContext): Promise<Pr
     });
     if (!page?.ok) continue;
     const { movieId, episodeId } = readWatchPage(page.text);
-    const language = languageOf(candidate.slug);
+    const sourceYear = readAiredYear(page.text);
+    // Le titre seul confond parfois deux adaptations (One Piece anime 1999 et
+    // live action 2023). Quand les deux fiches donnent une année, refuse cette
+    // identité différente au lieu d'envoyer un flux du même nom.
+    if (!hasCompatibleReleaseYear(context, sourceYear)) {
+      if (process.env.PROVIDER_DEBUG === "1") {
+        console.log("[coflix] année incompatible", candidate.slug, sourceYear, "≠", context.firstAirDate ?? context.year);
+      }
+      continue;
+    }
+
 
     let target = episodeId;
     if (wantedSeason !== null && movieId) {
@@ -194,11 +211,13 @@ export async function extractCoflixStreams(context: ProviderContext): Promise<Pr
           return "embed";
         }
       })();
+      const language = languageOf(candidate.slug, server.version);
       streams.push({
         url: link,
         provider: "coflix",
         source: `Coflix · ${host.split(".")[0]}`,
-        language: languageOf(candidate.slug, server.version),
+        language: language ?? "vf",
+        needsTrackProof: !language,
         title: `${titles[0] ?? ""} ${wantedSeason === null ? "film" : `S${wantedSeason}E${wantedEpisode}`} ${language === "vf" ? "VF" : "VOSTFR"}`.trim(),
         seasonNumber: wantedSeason ?? undefined,
         episodeNumber: wantedSeason === null ? undefined : wantedEpisode,
@@ -221,4 +240,4 @@ export async function extractCoflixStreams(context: ProviderContext): Promise<Pr
   return [];
 }
 
-export const __coflixInternals = { scoreTitle, cleanSlug, languageOf, readWatchPage };
+export const __coflixInternals = { scoreTitle, cleanSlug, languageOf, readWatchPage, readAiredYear };

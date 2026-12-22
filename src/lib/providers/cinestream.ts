@@ -157,7 +157,7 @@ export async function extractCinestreamStreams(context: ProviderContext): Promis
       .map((entry) => {
         const url = entry.url ?? "";
         if (!url) return null;
-        const language = (entry.lang ?? entry.language ?? "fre").slice(0, 3).toLowerCase();
+        const language = (entry.lang ?? entry.language ?? "").slice(0, 3).toLowerCase();
         return {
           language,
           label: entry.label ?? (language === "fre" || language === "fr" ? "Français" : language),
@@ -166,8 +166,7 @@ export async function extractCinestreamStreams(context: ProviderContext): Promis
       })
       .filter((entry): entry is { language: string; label: string; url: string } => entry !== null);
 
-    // Le site n'expose pas la langue du flux : ses serveurs servent du
-    // français (`MULTI`/`VF`), donc on annonce VF — c'est ce qu'on y regarde.
+    // La VF doit être confirmée par le manifeste de cet épisode.
     // La playlist du site n'a pas d'extension `.m3u8` (`/api/s/<jeton>`) :
     // on l'annonce en HLS explicitement, sinon le résolveur ne la reconnaît
     // pas comme un média jouable et écarte la source.
@@ -179,6 +178,7 @@ export async function extractCinestreamStreams(context: ProviderContext): Promis
       provider: "cinestream",
       source: `Cinestream · ${source.name ?? source.id}`,
       language: "vf",
+      needsTrackProof: true,
       title: `${titles[0] ?? ""} ${type === "movie" ? "film" : `S${season ?? 1}E${episode ?? 1}`} VF`.trim(),
       seasonNumber: type === "movie" ? undefined : season ?? undefined,
       episodeNumber: type === "movie" ? undefined : episode ?? undefined,

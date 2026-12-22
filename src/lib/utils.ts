@@ -56,3 +56,11 @@ export function episodeDuration(runtime: number | null | undefined): string | nu
   if (!Number.isFinite(minutes) || minutes <= 0) return null;
   return `${Math.round(minutes)} min`;
 }
+
+export function remainingTime(saved?: { duration?: number; position?: number } | null) {
+  if (!saved?.duration || saved.position == null) return null;
+  const seconds = Math.ceil(saved.duration - saved.position);
+  if (seconds <= 0) return null;
+  const minutes = Math.floor(seconds / 60);
+  return [minutes && `${minutes} min`, seconds % 60 && `${seconds % 60} s`].filter(Boolean).join(" ");
+}

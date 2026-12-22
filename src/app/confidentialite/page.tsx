@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { PRIVACY_SECTIONS } from "@/lib/legal";
 
 export const metadata: Metadata = {
-  title: "Politique de confidentialité",
-  description: "Informations sur les données utilisées par AnimeVision.",
+  title: "CornFlix",
+  description: "Informations sur les données utilisées par CornFlix.",
 };
 
 const sections = PRIVACY_SECTIONS;

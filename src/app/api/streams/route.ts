@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { getAnimeDetail, parseCatalogId } from "@/lib/animes";
-import { getStreams } from "@/lib/providers";
+import { watchDetail } from "@/lib/watch-data";
+import { parseCatalogId } from "@/lib/animes";
+import { getStreams, type StreamQuery } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,6 +19,7 @@ export async function GET(request: Request) {
 
   const season = Number.parseInt(params.get("season") ?? params.get("saison") ?? "1", 10);
   const episode = Number.parseInt(params.get("episode") ?? "1", 10);
+  const requestedAbsoluteEpisode = Number.parseInt(params.get("absoluteEpisode") ?? "", 10);
   const providers = (params.get("providers") ?? "").split(",").map((value) => value.trim()).filter(Boolean);
   const languages = (params.get("languages") ?? params.get("langues") ?? "")
     .split(",")
@@ -56,7 +58,7 @@ export async function GET(request: Request) {
   try {
     // Toujours avec l'identifiant CANONIQUE : la table des numéros peut se
     // remplir pendant la requête, et un `954` lu trop tôt désignerait `tv-954`.
-    const detail = await getAnimeDetail(canonicalId);
+    const detail = await watchDetail(canonicalId);
     // Les épisodes TMDB portent désormais leur numéro de SÉRIE (One Piece :
     // S23E1 = 1156). C'est la seule source fiable : le résolveur maison
     // retombait sur le numéro affiché pour les saisons en dessous de 1000.
@@ -68,7 +70,7 @@ export async function GET(request: Request) {
     const wantedEpisodeData = wantedSeasonData?.episodes[position - 1]
       ?? wantedSeasonData?.episodes.find((item) => item.number === episode);
     const fromTmdb = Number(wantedEpisodeData?.absoluteNumber);
-    console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
+    if (process.env.PROVIDER_DEBUG === "1") console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
       "| slug:", wantedSeasonData?.slug,
       "| 1er épisode:", JSON.stringify(wantedSeasonData?.episodes?.[0]?.number).slice(0, 40),
       "| abs du 1er:", wantedSeasonData?.episodes?.[0]?.absoluteNumber);
@@ -78,7 +80,9 @@ export async function GET(request: Request) {
     const fromTmdbSafe = Number.isFinite(fromTmdb) && fromTmdb > 0 ? fromTmdb : null;
     absoluteEpisode = remake
       ? remake.start + Math.max(1, episode) - 1
-      : fromTmdbSafe ?? (detail?.absoluteEpisode?.(season, episode) ?? null);
+      : Number.isFinite(requestedAbsoluteEpisode) && requestedAbsoluteEpisode > 0
+        ? requestedAbsoluteEpisode
+        : fromTmdbSafe ?? (detail?.absoluteEpisode?.(season, episode) ?? null);
     // Les longueurs de saison servent aux providers pour retrouver le même
     // arc que la fiche : les sites FR découpent autrement que TMDB.
     seasonsForLayout = detail?.seasons ?? [];
@@ -97,7 +101,7 @@ export async function GET(request: Request) {
     // Le type vient de la FICHE (`movie-…` / `tv-…`), pas de l'URL : Vidzy
     // n'a pas de `/serie/` pour un film, il lui faut `/movie/`.
     const catalogType = /^movie-/i.test(canonicalId) ? "movie" : /^tv-/i.test(canonicalId) ? "tv" : null;
-    const result = await getStreams({
+    const query: StreamQuery = {
       id,
       mediaType: catalogType,
       season: Number.isFinite(season) ? season : 1,
@@ -116,8 +120,36 @@ export async function GET(request: Request) {
       // La langue voulue par le lecteur décide de l'ordre des flux : un
       // fichier à deux pistes est annoncé « VF » et doit passer devant.
       preferLanguage: (params.get("prefer") === "vf" ? "vf" : params.get("prefer") === "vostfr" ? "vostfr" : null),
+      // Ordre de sources du compte (`?order=vidzy,miaw:uqload`). Il ne départage
+      // qu'à langue et qualité égales ; absent, l'ordre d'arrivée s'applique.
+      sourceOrder: (params.get("order") ?? "").split(",").map((key) => key.trim()).filter(Boolean),
       force,
-    });
+    };
+    if (params.get("progressive") === "1") {
+      const encoder = new TextEncoder();
+      let cancelled = false;
+      const body = new ReadableStream({
+        async start(output) {
+          const send = (payload: unknown) => {
+            if (!cancelled) output.enqueue(encoder.encode(JSON.stringify(payload) + "\n"));
+          };
+          try {
+            const result = await getStreams(query, streams => send({ streams, partial: true }));
+            send(result ?? { streams: [] });
+          } catch {
+            send({ error: "Sources temporairement indisponibles.", streams: [] });
+          } finally {
+            if (!cancelled) output.close();
+          }
+        },
+        cancel() { cancelled = true; },
+      });
+      return new Response(body, { headers: {
+        "Content-Type": "application/x-ndjson", "Cache-Control": "private, no-store, no-transform",
+        "X-Accel-Buffering": "no",
+      } });
+    }
+    const result = await getStreams(query);
     if (!result) {
       if (process.env.PROVIDER_DEBUG === "1") {
         const parsedId = parseCatalogId(id);

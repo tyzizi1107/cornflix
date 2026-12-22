@@ -127,7 +127,7 @@ export function CatalogueFilters({
             type="submit"
             aria-label="Rechercher dans le catalogue"
             title="Rechercher"
-            className="absolute right-2 top-1/2 grid h-8 w-9 -translate-y-1/2 place-items-center rounded-xl bg-brand text-white shadow-[0_5px_20px_-8px_rgba(65,0,154,1)] transition hover:brightness-110"
+            className="absolute right-2 top-1/2 grid h-8 w-9 -translate-y-1/2 place-items-center rounded-xl bg-brand text-white transition hover:brightness-110"
           >
             <SearchIcon className="h-4 w-4" />
           </button>
@@ -150,7 +150,7 @@ export function CatalogueFilters({
               <ChevronDownIcon className={cn("h-4 w-4 shrink-0 text-muted transition-transform", sortOpen && "rotate-180")} />
             </button>
             {sortOpen && (
-              <div role="listbox" aria-label="Options de tri" className="absolute inset-x-0 top-full mt-2 rounded-xl border border-line bg-panel-2 p-1.5 shadow-[0_18px_45px_-15px_rgba(0,0,0,.9)]">
+              <div role="listbox" aria-label="Options de tri" className="absolute inset-x-0 top-full mt-2 rounded-lg border border-line bg-panel p-1.5 shadow-[0_18px_45px_-15px_rgba(0,0,0,.9)]">
                 {[
                   { value: "note", label: "Les mieux notés" },
                   { value: "recent", label: "Les plus récents" },
@@ -168,7 +168,7 @@ export function CatalogueFilters({
                         push({ sort: option.value });
                         setSortOpen(false);
                       }}
-                      className={cn("flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-sm font-medium transition", selected ? "bg-brand text-white" : "text-white/80 hover:bg-white/[0.07] hover:text-white")}
+                      className={cn("flex min-h-10 w-full items-center justify-between gap-3 rounded-md px-3 text-left text-sm font-medium transition", selected ? "bg-white/[0.10] text-white" : "text-white/70 hover:bg-white/[0.06] hover:text-white")}
                     >
                       {option.label}
                       {selected && <CheckIcon className="h-4 w-4" />}
@@ -229,7 +229,7 @@ function Pill({
       className={cn(
         "shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-medium transition",
         active
-          ? "border-brand bg-brand text-white shadow-[0_8px_24px_-14px_rgba(65,0,154,0.9)]"
+          ? "border-brand bg-brand text-white"
           : "border-white/[0.09] bg-white/[0.025] text-slate-400 hover:border-brand/40 hover:bg-brand/10 hover:text-white",
       )}
     >

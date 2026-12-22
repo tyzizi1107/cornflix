@@ -1,11 +1,14 @@
 import type { NextConfig } from "next";
 
+import pageCache from "./src/lib/page-cache.json";
+
 const nextConfig: NextConfig = {
   /**
    * `mongodb` est un paquet Node (net, crypto, os…) : il ne doit jamais être
    * embarqué par le bundler. Sans ça, `next dev` échoue au chargement de
    * l'instrumentation (veille) avec « Can't resolve 'net' ».
    */
+  experimental: { staleTimes: { dynamic: pageCache.seconds, static: pageCache.seconds } },
   serverExternalPackages: ["mongodb"],
   async redirects() {
     return [
@@ -24,6 +27,7 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return [
+      { source: "/acteur/:id", destination: "/actor/:id" },
       { source: "/regarder/:path*", destination: "/watch/:path*" },
       { source: "/administration/:path*", destination: "/admin/:path*" },
       { source: "/api/annonces/:path*", destination: "/api/announcements/:path*" },

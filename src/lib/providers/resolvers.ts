@@ -1,3 +1,4 @@
+import { audioCode, singleVersion } from "../audio-language";
 /**
  * Résolveurs d'embeds → flux jouables (portage TypeScript ciblé de
  * `gowaru-nuvio-providers/src/utils/resolvers.js`).
@@ -109,7 +110,7 @@ export function masterAudioTracks(master: string): Array<{ name: string; lang: s
     const name = /NAME="([^"]*)"/i.exec(line)?.[1] ?? "";
     const lang = /LANGUAGE="([^"]*)"/i.exec(line)?.[1] ?? "";
     const uri = /URI="([^"]*)"/i.exec(line)?.[1] ?? null;
-    tracks.push({ name: name || lang.toUpperCase() || `Piste ${tracks.length + 1}`, lang, uri });
+    tracks.push({ name: name || lang.toUpperCase() || `Piste ${tracks.length + 1}`, lang: audioCode(lang, name), uri });
   }
   return tracks;
 }
@@ -303,7 +304,7 @@ const resolveUqload: Resolver = async (url, signal) => {
  * 403 (sibnet, sendvid, streamtape, dood, mixdrop…). On ne les tente plus : ils
  * consommaient du budget pour zéro flux.
  */
-const DEAD_HOSTS = /sibnet\.|sendvid\.|streamtape|stape\.|dood\.|ds2play|ninjastream|upvid|opvid|jetload|getvid\.|lvturbo|streamlare|myvi\.|myvi\.tv|iframedream|kaztube|fembed\.|vfree\.|mixdrop\.|vudeo\./i;
+const DEAD_HOSTS = /sibnet\.|sendvid\.|streamtape|stape\.|dood\.|ds2play|ninjastream|upvid|opvid|jetload|getvid\.|lvturbo|streamlare|myvi\.|myvi\.tv|iframedream|kaztube|fembed\.|vfree\.|mixdrop\.|vudeo\.|bysedikamoum\./i;
 
 export function isDeadHost(url: string): boolean {
   return DEAD_HOSTS.test(url);
@@ -466,18 +467,7 @@ async function resolveVidzy(url: string, signal?: AbortSignal): Promise<Resolved
   const subtitles = subtitleTracks(page.text, url);
   const audioTracks = master?.ok ? masterAudioTracks(master.text) : [];
   const audioLanguages = audioTracks.map((track) => track.lang);
-  // Ce que le fichier joue réellement : une piste japonaise avec des
-  // sous-titres français = VOSTFR, même si Vidzy appelle le flux « VF ».
-  // Sans aucune piste audio déclarée, le fichier est mono-piste : c'est le
-  // libellé du provider qui tranche (rien ne permet de le contredire).
-  // Vidzy sert souvent le même fichier pour « VF » et « VOSTFR », et quand il
-  // n'y a qu'une piste (française), c'est la VF : le libellé du provider est
-  // alors suivi. Une piste japonaise = version originale sous-titrée.
-  const playback: "vostfr" | "vf" | undefined = audioLanguages.length === 0
-    ? undefined
-    : audioLanguages.includes("ja")
-      ? "vostfr"
-      : "vf";
+  const playback = singleVersion(audioLanguages);
   return {
     url: signed,
     type: "hls",
@@ -513,7 +503,30 @@ const RESOLVERS: Array<{ match: RegExp; resolve: Resolver }> = [
   { match: /voe\.|teresapoliticallearn|caseyseemavoid|\/e\/[a-z0-9]{6,}/i, resolve: resolveVoe },
   // VidHide et ses domaines tournants.
   { match: /vidhide|miochinos|bingezove|minochinos/i, resolve: resolveVidhide },
+  // Lecteurs « maison » d'AniCloud (`/api/v/z/<jeton>`, `/api/v/n/<jeton>`) :
+  // leur redirection est suivie avant de choisir le vrai résolveur (voir
+  // `expandHomePlayer`), cette entrée ne sert que de filet.
+  { match: /\/api\/v\/[a-z]\//i, resolve: resolveUqload },
 ];
+
+/**
+ * Dépliage des lecteurs « maison » d'AniCloud : `/api/v/z/<jeton>` et
+ * `/api/v/n/<jeton>` répondent un 302 vers le lecteur réel (vidzy, moviez).
+ * Le jeton porte tmdbId, saison, épisode et langue : la redirection est donc
+ * exacte, il suffit de la suivre une fois pour retomber sur un embed connu.
+ */
+async function expandHomePlayer(url: string, signal: AbortSignal): Promise<string | null> {
+  if (!/\/api\/v\/[a-z]\//i.test(url)) return null;
+  const response = await fetchText(url, {
+    headers: { ...BASE_HEADERS, Accept: "*/*", "User-Agent": BROWSER_UA, Referer: new URL(url).origin + "/" },
+    signal,
+    timeoutMs: 6_000,
+  });
+  if (!response) return null;
+  const target = response.location
+    ?? (/^https?:\/\//i.test(response.url) && response.url !== url ? response.url : null);
+  return target && /^https?:\/\//i.test(target) ? target : null;
+}
 
 /** Un flux direct est conservé tel quel ; un embed connu est résolu. */
 export async function resolveProviderStream(
@@ -543,15 +556,19 @@ export async function resolveProviderStream(
       qualities: stream.qualities ?? [],
     };
   }
-  const resolver = RESOLVERS.find((entry) => entry.match.test(stream.url));
+  // Lecteur « maison » d'AniCloud : on suit sa redirection, puis on résout
+  // l'URL réelle comme n'importe quel embed.
+  const home = await expandHomePlayer(stream.url, signal);
+  const target = home ?? stream.url;
+  const resolver = RESOLVERS.find((entry) => entry.match.test(target));
   if (!resolver) {
-    if (process.env.PROVIDER_DEBUG === "1") console.log("[resolvers] aucun résolveur pour", stream.url);
+    if (process.env.PROVIDER_DEBUG === "1") console.log("[resolvers] aucun résolveur pour", target);
     return null;
   }
   try {
-    const resolved = await resolver.resolve(stream.url, signal);
+    const resolved = await resolver.resolve(target, signal);
     if (process.env.PROVIDER_DEBUG === "1") {
-      console.log("[resolvers]", stream.url.slice(0, 48), "→", resolved?.url?.slice(0, 60) ?? "échec");
+      console.log("[resolvers]", target.slice(0, 48), "→", resolved?.url?.slice(0, 60) ?? "échec");
     }
     if (!resolved || !/^https?:\/\//i.test(resolved.url)) return null;
     return {

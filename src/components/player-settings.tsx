@@ -17,6 +17,7 @@ type SectionId =
   | "source"
   | "qualite"
   | "sous-titres"
+  | "sync"
   | "vitesse"
   | "cadrage";
 
@@ -29,13 +30,15 @@ export type SettingsToggle = {
 type SettingsPanelProps = {
   /** Langue regardée (VF / VOSTFR). */
   language: string;
-  /** Libellé de la source en cours, affiché sous « Lecteur source ». */
+  /** Numéro du lecteur en cours. */
   sourceLabel: string;
   languages: SettingsChoice[];
   sources: SettingsChoice[];
   qualities: SettingsChoice[];
   framings: SettingsChoice[];
   subtitles: SettingsChoice[];
+  /** Décalage appliqué aux sous-titres externes, en secondes. */
+  subtitleOffset: number;
   speeds: SettingsChoice[];
   toggles: SettingsToggle[];
   hasQualities: boolean;
@@ -46,6 +49,7 @@ type SettingsPanelProps = {
   onQuality: (key: string) => void;
   onFraming: (key: string) => void;
   onSubtitle: (key: string) => void;
+  onSubtitleOffset: (value: number) => void;
   onSpeed: (key: string) => void;
   onToggle: (key: string) => void;
   onClose: () => void;
@@ -82,7 +86,7 @@ function Check() {
   return (
     <svg
       viewBox="0 0 24 24"
-      className="h-4 w-4 shrink-0 text-[#ff8a4c]"
+      className="h-4 w-4 shrink-0 text-brand-2"
       fill="none"
       stroke="currentColor"
       strokeWidth="2.4"
@@ -104,7 +108,7 @@ const SECTIONS: Section[] = [
   },
   {
     id: "source",
-    label: "Source",
+    label: "Lecteur",
     value: (props) => activeLabel(props.sources, props.sourceLabel),
     group: "video",
   },
@@ -112,12 +116,6 @@ const SECTIONS: Section[] = [
     id: "qualite",
     label: "Qualité",
     value: (props) => activeLabel(props.qualities, "Automatique"),
-    group: "video",
-  },
-  {
-    id: "sous-titres",
-    label: "Sous-titres",
-    value: (props) => activeLabel(props.subtitles, "Désactivés"),
     group: "video",
   },
   {
@@ -133,15 +131,6 @@ const SECTIONS: Section[] = [
     group: "video",
   },
 ];
-
-const HINTS: Record<SectionId, string> = {
-  langue: "Le choix s'applique tout de suite et reste pour les épisodes suivants.",
-  source: "Si un flux ne démarre pas, prenez-en un autre : ils viennent de lecteurs différents.",
-  qualite: "Selon la connexion, ou la plus nette disponible.",
-  "sous-titres": "Le choix est retenu d'un épisode à l'autre.",
-  vitesse: "Ne change pas la qualité du flux.",
-  cadrage: "Comment l'image remplit l'écran.",
-};
 
 export function PlayerSettings(props: SettingsPanelProps) {
   const { onClose } = props;
@@ -200,6 +189,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
     if (entry.id === "source") return props.sources.length > 0;
     if (entry.id === "qualite") return props.hasQualities && props.qualities.length > 0;
     if (entry.id === "sous-titres") return props.hasSubtitles && props.subtitles.length > 0;
+    if (entry.id === "sync") return props.hasSubtitles && props.subtitles.length > 0;
     if (entry.id === "langue") return props.languages.length > 1;
     if (entry.id === "vitesse") return props.speeds.length > 0;
     if (entry.id === "cadrage") return props.framings.length > 0;
@@ -215,6 +205,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
     qualite: props.qualities,
     cadrage: props.framings,
     "sous-titres": props.subtitles,
+    sync: [],
     vitesse: props.speeds,
   };
 
@@ -224,6 +215,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
     qualite: props.onQuality,
     cadrage: props.onFraming,
     "sous-titres": props.onSubtitle,
+    sync: () => undefined,
     vitesse: props.onSpeed,
   };
 
@@ -234,7 +226,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
       onPointerDown={(event) => event.stopPropagation()}
       role="dialog"
       aria-label="Paramètres du lecteur"
-      className="absolute bottom-full right-0 z-50 mb-3 w-[300px] overflow-hidden rounded-2xl border border-white/10 bg-[#1a1a1c] shadow-[0_24px_60px_-12px_rgba(0,0,0,.85)]"
+      className="absolute bottom-full right-0 z-50 mb-3 w-[300px] overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-12px_rgba(0,0,0,.85)]"
     >
       <div className="max-h-[340px] overflow-y-auto px-2 pb-2 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {current === null ? (
@@ -276,9 +268,38 @@ export function PlayerSettings(props: SettingsPanelProps) {
                 {sections.find((entry) => entry.id === current)?.label}
               </span>
             </button>
-            <p className="px-3 pb-2 pt-0.5 text-[11px] leading-snug text-white/35">
-              {HINTS[current]}
-            </p>
+
+            {current === "sync" ? (
+              <div className="space-y-2 px-2 py-3">
+                <p className="text-center text-sm font-medium text-white">
+                  {sections.find((entry) => entry.id === current)?.value(props)}
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => props.onSubtitleOffset(Math.max(-600, Math.round((props.subtitleOffset - 0.5) * 10) / 10))}
+                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
+                  >
+                    Avancer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onSubtitleOffset(0)}
+                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
+                  >
+                    Réinitialiser
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => props.onSubtitleOffset(Math.min(600, Math.round((props.subtitleOffset + 0.5) * 10) / 10))}
+                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
+                  >
+                    Retarder
+                  </button>
+                </div>
+                <p className="text-center text-[11px] text-white/40">Réglage par pas de 0,5 seconde</p>
+              </div>
+            ) : (
             <div className="space-y-0.5">
               {choices[current].map((choice) => (
                 <button
@@ -311,6 +332,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
                 </button>
               ))}
             </div>
+            )}
           </>
         )}
       </div>

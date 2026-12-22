@@ -1,13 +1,17 @@
 "use client";
 
-import { detailHref } from "@/lib/anime-types";
+import { PosterImage } from "@/components/poster-image";
+import { detailHref, watchHref } from "@/lib/anime-types";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { SectionRow } from "@/components/section-row";
 import { useAuth } from "@/components/auth/auth-provider";
 import type { RecentEpisode } from "@/lib/animes";
-import { LanguageFlags } from "@/components/language-flags";
-import { getClientCached } from "@/lib/client-cache";
+
+import { peekClientCache } from "@/lib/client-cache";
+import { loadRecentEpisodes } from "@/lib/load-recent-episodes";
+import { EpisodePlaceholders } from "./page-placeholders";
+import { FigPlayIcon } from "@/components/figma-icons";
 
 function formatDate(value: number): string {
   const date = new Date(value);
@@ -16,54 +20,66 @@ function formatDate(value: number): string {
     : date.toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-export function RecentEpisodes() {
+export function RecentEpisodes({
+  title = "Derniers épisodes ajoutés",
+}: {
+  title?: string;
+}) {
   const { user } = useAuth();
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
   const showEpisodeDetails = user?.preferences.showEpisodeDetails ?? true;
-  const [episodes, setEpisodes] = useState<RecentEpisode[] | null>(null);
+  const [episodes, setEpisodes] = useState<RecentEpisode[] | null>(() => peekClientCache<RecentEpisode[]>("home-recent-episodes") ?? null);
 
   useEffect(() => {
     let active = true;
-    getClientCached("home-recent-episodes", 60_000, async () => {
-      const response = await fetch("/api/animes/recent-episodes");
-      if (!response.ok) return [];
-      const data = await response.json() as { episodes?: RecentEpisode[] };
-      return Array.isArray(data.episodes) ? data.episodes : [];
-    })
+    loadRecentEpisodes()
       .then((items) => { if (active) setEpisodes(items); })
       .catch(() => { if (active) setEpisodes([]); });
     return () => { active = false; };
   }, []);
 
-  if (!episodes?.length) return null;
+  if (!episodes) return <EpisodePlaceholders title={title}/>;
+  if (!episodes.length) return null;
   // Ceinture et bretelles : l'API ne renvoie déjà que le passé, on filtre
   // aussi côté client pour ne jamais afficher une sortie à venir.
-  const released = episodes.filter((episode) => episode.updatedAt <= Date.now());
+  const released = episodes.filter((episode) => episode.updatedAt == null || episode.updatedAt <= Date.now());
   if (released.length === 0) return null;
 
   return (
- <SectionRow title="Derniers épisodes ajoutés" subtitle="Épisodes déjà sortis, du plus récent au plus ancien.">
+    <SectionRow title={title} subtitle="Séries et animés">
       {released.map((episode) => {
-        // Affiche de la série, jamais l'image de l'épisode.
-        const image = episode.affiche || episode.banniere;
+        const season = /^Saison (\d+)$/i.exec(episode.season)?.[1];
+        const href = season ? watchHref(episode.id, "saison-" + season, episode.number) + "?from=recent" : detailHref(episode.id);
+        const image = episode.imageEpisode;
         return (
-          <Link key={`${episode.id}-${episode.season}-${episode.number}-${episode.language}`} href={detailHref(episode.id)} className="group group/recent w-[150px] shrink-0 snap-start sm:w-[170px] lg:w-[190px]">
-            <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-panel">
-              {image ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" className={`h-full w-full object-cover object-top transition duration-500 group-hover/recent:scale-[1.03] ${hideEpisodeImages ? "blur-md" : ""}`} />
-              ) : (
-                <div className="grid h-full place-items-center bg-gradient-to-br from-brand/25 to-panel text-3xl font-black text-white/40">{episode.titre.slice(0, 1)}</div>
-              )}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
-              <LanguageFlags languages={[episode.language]} enabled />
-            </div>
-            <div className="px-1 pt-2">
-              <h3 className="truncate text-sm font-bold text-white transition group-hover/recent:text-brand-2">{episode.titre} - {episode.season}</h3>
-              <p className="mt-1 truncate text-xs text-muted">{showEpisodeDetails && episode.titreEpisode ? `${episode.number} - ${episode.titreEpisode}` : `Épisode ${episode.number}`}</p>
-              <p className="mt-1.5 text-[10px] font-medium text-muted/75">Ajouté le {formatDate(episode.updatedAt)}</p>
-            </div>
-          </Link>
+          <div key={`${episode.id}-${episode.season}-${episode.number}-${episode.language}`} className="group group/recent relative w-[300px] shrink-0 snap-start lg:w-[calc((100%-40px)/3)]">
+            <Link
+              href={href} prefetch={false}
+              className="block"
+            >
+              <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
+                <PosterImage episode={episode.number}
+                    src={image}
+                    alt=""
+                    className={`h-full w-full object-cover transition duration-500 group-hover/recent:scale-[1.03] ${hideEpisodeImages ? "scale-110 blur-xl" : ""}`}
+                  />
+                <div className="absolute inset-0 bg-gradient-to-b from-bg/0 via-bg/5 to-bg/95" />
+                <div className="absolute bottom-4 left-4 flex items-center gap-3.5">
+                  <span className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white group-hover/recent:bg-white group-hover/recent:text-brand">
+                    <FigPlayIcon className="h-5 w-5" />
+                  </span>
+                </div>
+              </div>
+              <div className="pr-8 pt-3">
+                <h3 className="truncate text-base font-semibold text-white">{episode.titre}</h3>
+                <p className="mt-1 truncate text-xs text-muted">
+                  {episode.season} · Épisode {episode.number}
+                  {showEpisodeDetails && episode.titreEpisode && !/^([ée]pisode|ep\.?)\s*#?\d+$/i.test(episode.titreEpisode.trim()) ? ` · ${episode.titreEpisode}` : ""}
+                </p>
+                {episode.updatedAt && <p className="mt-1.5 text-xs text-muted">Ajouté le {formatDate(episode.updatedAt)}</p>}
+              </div>
+            </Link>
+          </div>
         );
       })}
     </SectionRow>

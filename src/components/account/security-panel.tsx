@@ -91,71 +91,73 @@ export function SecurityPanel() {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="grid min-w-0 items-start gap-5">
       <PasswordPanel onChanged={refresh} />
 
-      <Panel>
-        <PanelHeader
-          title="Sessions actives"
-          description="Votre session persiste 60 jours. Révoquez tout appareil que vous ne reconnaissez pas."
-          action={
-            <button
-              type="button"
-              onClick={() => void revokeOthers()}
-              disabled={busySession === "others"}
-              className="h-9 rounded-full border border-line px-3.5 text-xs font-medium text-white/80 transition hover:border-white/25 hover:text-white disabled:opacity-50"
-            >
-              Déconnecter les autres appareils
-            </button>
-          }
-        />
+      <div className="grid min-w-0 gap-5">
+        <Panel>
+          <PanelHeader
+            title="Sessions actives"
+            description="Votre session persiste 60 jours. Révoquez tout appareil que vous ne reconnaissez pas."
+            action={
+              <button
+                type="button"
+                onClick={() => void revokeOthers()}
+                disabled={busySession === "others"}
+                className="h-9 rounded-full border border-line px-3.5 text-xs font-medium text-muted transition hover:bg-brand hover:text-white disabled:opacity-50"
+              >
+                Déconnecter les autres appareils
+              </button>
+            }
+          />
 
-        <div className="mt-4">
-          <Alert status={sessionMessage} />
-        </div>
+          <div className="mt-4">
+            <Alert status={sessionMessage} />
+          </div>
 
-        <div className="mt-2 divide-y divide-line">
-          {sessions === null && (
-            <p className="py-6 text-center text-xs text-muted">Chargement des sessions…</p>
-          )}
-          {sessions?.length === 0 && (
-            <p className="py-6 text-center text-xs text-muted">Aucune session active.</p>
-          )}
-          {sessions?.map((session) => (
-            <div key={session.id} className="flex flex-wrap items-center gap-3 py-3.5">
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line bg-white/[0.03] text-muted">
-                <MonitorIcon className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-2 text-sm font-medium text-white/90">
-                  <span className="truncate">{session.device}</span>
-                  {session.current && (
-                    <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                      Cet appareil
-                    </span>
-                  )}
-                </p>
-                <p className="mt-0.5 text-[11px] text-muted">
-                  Dernière activité : {formatDate(session.lastSeenAt, { dateStyle: "medium", timeStyle: "short" })}
-                  {session.ip ? ` · ${session.ip}` : ""}
-                </p>
+          <div className="mt-2 divide-y divide-line">
+            {sessions === null && (
+              <p className="py-6 text-center text-xs text-muted">Chargement des sessions…</p>
+            )}
+            {sessions?.length === 0 && (
+              <p className="py-6 text-center text-xs text-muted">Aucune session active.</p>
+            )}
+            {sessions?.map((session) => (
+              <div key={session.id} className="flex flex-wrap items-center gap-3 py-3.5">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line bg-white/[0.03] text-muted">
+                  <MonitorIcon className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-2 text-sm font-medium text-ink">
+                    <span className="truncate">{session.device}</span>
+                    {session.current && (
+                      <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        Cet appareil
+                      </span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    Dernière activité : {formatDate(session.lastSeenAt, { dateStyle: "medium", timeStyle: "short" })}
+                    {session.ip ? ` · ${session.ip}` : ""}
+                  </p>
+                </div>
+                {!session.current && (
+                  <button
+                    type="button"
+                    onClick={() => void revoke(session.id)}
+                    disabled={busySession === session.id}
+                    className="h-8 rounded-full border border-red-400/25 px-3 text-[11px] font-medium text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
+                  >
+                    {busySession === session.id ? "…" : "Déconnecter"}
+                  </button>
+                )}
               </div>
-              {!session.current && (
-                <button
-                  type="button"
-                  onClick={() => void revoke(session.id)}
-                  disabled={busySession === session.id}
-                  className="h-8 rounded-full border border-red-400/25 px-3 text-[11px] font-medium text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
-                >
-                  {busySession === session.id ? "…" : "Déconnecter"}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      </Panel>
+            ))}
+          </div>
+        </Panel>
 
-      <DeleteAccountPanel />
+        <DeleteAccountPanel />
+      </div>
     </div>
   );
 }
@@ -227,7 +229,7 @@ function PasswordPanel({ onChanged }: { onChanged: () => Promise<unknown> }) {
         }
       />
 
-      <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-3">
+      <form onSubmit={submit} className="mt-5 grid gap-4">
         <div>
           <label htmlFor="current-password">
             <FieldLabel>Mot de passe actuel</FieldLabel>
@@ -268,11 +270,11 @@ function PasswordPanel({ onChanged }: { onChanged: () => Promise<unknown> }) {
           />
         </div>
 
-        <div className="sm:col-span-3">
+        <div className="min-w-0">
           <Alert status={status} />
         </div>
 
-        <div className="sm:col-span-3 flex justify-end">
+        <div className="min-w-0 flex justify-end">
           <button
             type="submit"
             disabled={busy}
@@ -329,7 +331,7 @@ function DeleteAccountPanel() {
     <Panel className="border-red-400/20 bg-red-500/[0.04]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-red-200">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
             <AlertTriangleIcon className="h-4 w-4" />
             Supprimer mon compte
           </h2>
@@ -341,7 +343,7 @@ function DeleteAccountPanel() {
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
-          className="h-9 rounded-full border border-red-400/30 px-3.5 text-xs font-medium text-red-200 transition hover:bg-red-500/10"
+          className="h-9 rounded-full border border-brand px-3.5 text-xs font-semibold text-ink transition hover:bg-brand hover:text-white"
         >
           {open ? "Annuler" : "Supprimer…"}
         </button>
@@ -385,7 +387,7 @@ function DeleteAccountPanel() {
             <button
               type="submit"
               disabled={busy || confirmation !== "SUPPRIMER"}
-              className="inline-flex h-10 items-center rounded-full bg-red-500 px-5 text-sm font-bold text-white transition hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 items-center rounded-full bg-brand px-5 text-sm font-bold text-white transition hover:bg-white hover:text-brand disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy ? "Suppression…" : "Supprimer définitivement"}
             </button>

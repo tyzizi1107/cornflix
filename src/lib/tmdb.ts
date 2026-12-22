@@ -7,7 +7,8 @@
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 export const TMDB_IMAGE_ROOT = "https://image.tmdb.org/t/p";
-const DEFAULT_TIMEOUT_MS = 8_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const FAILURE_COOLDOWN_MS = 20_000;
 
 export const ANIMATION_GENRE_ID = 16;
 export const JAPAN_COUNTRY = "JP";
@@ -20,11 +21,14 @@ type CacheEntry = { at: number; value: unknown };
 
 const cache = new Map<string, CacheEntry>();
 const pending = new Map<string, Promise<unknown>>();
+const failedUntil = new Map<string, number>();
 const MAX_CACHE_ENTRIES = 400;
+let lastFailureWarningAt = 0;
 
 export function clearTmdbCache(): void {
   cache.clear();
   pending.clear();
+  failedUntil.clear();
 }
 
 export function getTmdbApiKey(): string {
@@ -75,23 +79,48 @@ export async function tmdbGet<T>(
   const now = Date.now();
   const cached = cache.get(key);
   if (cached && now - cached.at < ttlMs) return cached.value as T;
+  const cooldown = failedUntil.get(key);
+  if (cooldown && now < cooldown) {
+    throw new Error(`TMDB ${path} temporairement suspendu après un échec réseau`);
+  }
+  if (cooldown) failedUntil.delete(key);
   const inFlight = pending.get(key);
   if (inFlight) return inFlight as Promise<T>;
 
   const request = (async () => {
     const url = `${TMDB_BASE}${path}?${query ? `${query}&` : ""}api_key=${encodeURIComponent(getTmdbApiKey())}`;
-    const response = await fetch(url, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-      cache: "no-store",
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        cache: "no-store",
+      });
+    } catch (firstError) {
+      // TMDB connaît parfois une coupure DNS/TLS brève. Une seule nouvelle
+      // tentative évite de transformer une panne passagère en échec définitif.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      try {
+        response = await fetch(url, {
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+          cache: "no-store",
+        });
+      } catch {
+        throw firstError;
+      }
+    }
     if (!response.ok) {
       const error = new Error(`TMDB ${path} → HTTP ${response.status}`) as Error & { status?: number };
       error.status = response.status;
+      if (response.status === 429 || response.status >= 500) {
+        failedUntil.set(key, Date.now() + FAILURE_COOLDOWN_MS);
+      }
       throw error;
     }
     const value = (await response.json()) as T;
     cache.set(key, { at: Date.now(), value });
+    failedUntil.delete(key);
     pruneCache(Date.now());
     return value;
   })().finally(() => {
@@ -160,7 +189,18 @@ export async function tmdbTry<T>(
     return await tmdbGet<T>(path, params, ttlMs);
   } catch (error) {
     const status = (error as { status?: number }).status;
-    if (status !== 404) console.warn("[tmdb]", (error as Error).message);
+    if (status !== 404) {
+      const search = new URLSearchParams();
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== "") search.set(key, String(value));
+      }
+      failedUntil.set(`${path}?${search.toString()}`, Date.now() + FAILURE_COOLDOWN_MS);
+      if (Date.now() - lastFailureWarningAt > 30_000) {
+        lastFailureWarningAt = Date.now();
+        const cause = (error as Error & { cause?: { code?: string } }).cause?.code;
+        console.warn("[tmdb]", cause ? `${(error as Error).message} (${cause})` : (error as Error).message);
+      }
+    }
     return null;
   }
 }

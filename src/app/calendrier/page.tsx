@@ -4,9 +4,9 @@ import { AlertTriangleIcon } from "@/components/icons";
 import { getCalendar, getWeekInfo, type CalendarDay } from "@/lib/calendar";
 
 export const metadata: Metadata = {
-  title: "Calendrier des sorties",
+  title: "CornFlix",
   description:
-    "Planning hebdomadaire des sorties d'animés en VOSTFR et VF, jour par jour, sur AnimeVision.",
+    "Planning hebdomadaire des sorties de films, séries et animés, jour par jour, sur CornFlix.",
 };
 
 export const dynamic = "force-dynamic";
@@ -20,13 +20,12 @@ export default async function CalendarPage() {
   try {
     days = await getCalendar();
   } catch (cause) {
-    console.error("[calendrier] lecture MongoDB impossible :", cause);
-    error = "Le calendrier est momentanément indisponible. Vérifiez la connexion MongoDB puis réessayez.";
+    console.error("[calendrier] chargement impossible :", cause);
+    error = "Le calendrier est momentanément indisponible. Réessayez dans un instant.";
   }
 
   return (
-    <main className="relative isolate mx-auto min-h-screen max-w-[1600px] overflow-hidden px-4 pb-20 pt-28 sm:px-6 lg:px-8">
-      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[540px] bg-[radial-gradient(ellipse_at_16%_0%,rgba(65,0,154,0.22),transparent_48%),radial-gradient(ellipse_at_92%_12%,rgba(169,120,245,0.1),transparent_36%)]" />
+    <div className="relative isolate mx-auto min-h-screen max-w-[1480px] px-4 pb-24 pt-24 sm:px-6 lg:px-10 lg:pt-28">
       {error ? (
         <div className="flex flex-col items-start gap-3 rounded-2xl border border-red-400/25 bg-red-500/[0.06] p-5 sm:flex-row sm:items-center">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-red-500/10 text-red-300">
@@ -38,8 +37,8 @@ export default async function CalendarPage() {
           </div>
         </div>
       ) : (
-        <CalendarView days={days} todayIndex={todayIndex} week={week} />
+        <CalendarView generatedAt={Date.now()} days={days} todayIndex={todayIndex} week={week} />
       )}
-    </main>
+    </div>
   );
 }

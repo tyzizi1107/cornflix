@@ -3,41 +3,59 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 
-export function PosterImage({
-  src,
-  alt,
-  className,
-  fallbackClassName,
-}: {
+const displayed = new Set<string>();
+
+type Props = {
   src: string | null;
   alt: string;
   className?: string;
   fallbackClassName?: string;
-}) {
-  const [failed, setFailed] = useState(false);
+  episode?: number;
+};
 
-  if (!src || failed) {
+export function PosterImage(props: Props) {
+  return <Thumbnail key={props.src} {...props} />;
+}
+
+function Thumbnail({ src, alt, className, fallbackClassName, episode }: Props) {
+  const [state, setState] = useState<"pending" | "ready" | "failed">("pending");
+  const [cached] = useState(() => !!src && displayed.has(src));
+  function ready() {
+    if (src) displayed.add(src);
+    if (displayed.size > 1200) displayed.delete(displayed.values().next().value!);
+    setState("ready");
+  }
+  if (!src || state === "failed") {
     return (
-      <div
-        className={cn(
-          "flex h-full w-full items-center justify-center bg-gradient-to-br from-brand/30 via-panel-2 to-brand-2/20",
-          fallbackClassName,
+      <span className={cn("relative block size-full bg-black", fallbackClassName)}>
+        <img
+          src={episode == null ? "/images/affiche-indisponible.png" : "/images/apercu-indisponible.png"}
+          alt={episode == null ? "Affiche non disponible" : "Aperçu de l’épisode non disponible"}
+          loading="lazy"
+          decoding="async"
+          className="size-full object-contain"
+        />
+        {episode != null && (
+          <span className="absolute right-2 top-2 z-[1] rounded-full bg-brand px-2 py-1 text-[10px] font-bold text-white">
+            Ép. {episode}
+          </span>
         )}
-        aria-hidden="true"
-      >
-        <span className="text-3xl font-black text-white/20">{alt.slice(0, 1).toUpperCase()}</span>
-      </div>
+      </span>
     );
   }
-
   return (
-    // eslint-disable-next-line @next/next/no-img-element
     <img
       src={src}
       alt={alt}
       loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      data-thumbnail={cached ? "cached" : state}
+      ref={(image) => {
+        if (image?.complete && state === "pending") image.naturalWidth ? ready() : setState("failed");
+      }}
+      onLoad={ready}
+      onError={() => setState("failed")}
       className={cn("h-full w-full object-cover", className)}
     />
   );

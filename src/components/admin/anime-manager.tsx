@@ -132,14 +132,8 @@ export function AnimeManager({ initialAnimeId }: { initialAnimeId?: string } = {
       ...draft,
       genres: draft.genres.split(",").map((item) => item.trim()).filter(Boolean),
       autresNoms: draft.autresNoms.split(",").map((item) => item.trim()).filter(Boolean),
-      seasons: draft.seasons.map((season) => ({
-        ...season,
-        episodes: season.episodes.map((episode) => ({
-          ...episode,
-          vo: episode.vo.filter((source) => source.lien.trim()),
-          vf: episode.vf.filter((source) => source.lien.trim()),
-        })),
-      })),
+      // Les saisons et épisodes viennent de TMDB : on ne les modifie pas ici.
+      seasons: draft.seasons,
     };
     try {
       const response = await fetch("/api/administration/animes", {
@@ -248,100 +242,18 @@ export function AnimeManager({ initialAnimeId }: { initialAnimeId?: string } = {
             </div>
           </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl font-black text-white">Saisons et épisodes <span className="text-sm font-medium text-muted">({draft.seasons.length})</span></h2>
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Une fiche peut venir de TMDB comme série alors que c'est un
-                  film : sans ce réglage, ses « saisons » ne pouvaient pas être
-                  retirées, elles revenaient à chaque enregistrement. */}
-              <button type="button" onClick={() => {
-                if (!window.confirm("Vider toutes les saisons et épisodes de cette fiche ? (les corrections de saisons sont mémorisées)")) return;
-                updateDraft({ seasons: [] });
-                setExpandedSeasons({});
-                setEpisodePages({});
-              }} className="h-10 rounded-xl border border-red-400/30 px-3 text-xs font-semibold text-red-200 hover:bg-red-500/10">Vider toutes les saisons</button>
-              <button type="button" onClick={() => {
-                const nextIndex = draft.seasons.length;
-                updateDraft({ seasons: [...draft.seasons, { slug: `saison-${nextIndex + 1}`, name: `Saison ${nextIndex + 1}`, affiche: "", episodes: [] }] });
-                setExpandedSeasons((current) => ({ ...current, [nextIndex]: true }));
-              }} className={secondaryButton}>＋ Ajouter une saison</button>
-            </div>
-          </div>
+          <section className="rounded-3xl border border-line bg-panel/40 p-5 sm:p-6">
+            <p className="text-sm text-muted">
+              Les saisons et épisodes sont récupérés automatiquement depuis TMDB et ne sont pas modifiables ici.
+              Seule la fiche (titre, synopsis, affiche, bannière, logo, genres…) peut être corrigée.
+            </p>
+            <p className="mt-2 text-xs text-muted/70">
+              {draft.seasons.length} saison{draft.seasons.length > 1 ? "s" : ""} ·{" "}
+              {draft.seasons.reduce((sum, s) => sum + s.episodes.length, 0)} épisode{draft.seasons.reduce((sum, s) => sum + s.episodes.length, 0) > 1 ? "s" : ""} détectés.
+            </p>
+          </section>
+          {/* Ancien bloc des saisons/épisodes supprimé. */}
 
-          {draft.seasons.map((season, seasonIndex) => {
-            const isExpanded = expandedSeasons[seasonIndex] ?? seasonIndex === 0;
-            const pageSize = 20;
-            const pageCount = Math.max(1, Math.ceil(season.episodes.length / pageSize));
-            const page = Math.min(episodePages[seasonIndex] ?? 0, pageCount - 1);
-            const visibleEpisodes = season.episodes
-              .map((episode, episodeIndex) => ({ episode, episodeIndex }))
-              .slice(page * pageSize, (page + 1) * pageSize);
-            return (
-            <section key={`${seasonIndex}-${season.name}`} className="rounded-3xl border border-line bg-panel/40 p-4 sm:p-6">
-              <div className="flex flex-wrap items-end gap-3">
-                <Field label="Nom de la saison"><input value={season.name} onChange={(e) => updateSeason(seasonIndex, { name: e.target.value })} className={inputClass} /></Field>
-                <Field label="Affiche de saison (URL)" wide><input value={season.affiche} onChange={(e) => updateSeason(seasonIndex, { affiche: e.target.value })} className={inputClass} /></Field>
-                <button type="button" onClick={() => updateDraft({ seasons: draft.seasons.filter((_, index) => index !== seasonIndex) })} className="h-10 rounded-xl border border-red-400/30 px-3 text-xs font-semibold text-red-200 hover:bg-red-500/10">Supprimer la saison</button>
-              </div>
-              {season.affiche && <div className="mt-3 rounded-xl border border-line bg-black/25 p-3"><p className="mb-2 text-[11px] font-semibold text-muted">Aperçu de l’affiche de saison</p><img src={season.affiche} alt={`Affiche de ${season.name}`} className="h-40 w-28 rounded-lg object-cover" /></div>}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-black/15 px-3 py-2">
-                <p className="text-xs font-semibold text-white">{season.episodes.length} épisode{season.episodes.length === 1 ? "" : "s"}</p>
-                <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedSeasons((current) => ({ ...current, [seasonIndex]: !isExpanded }))} className="text-xs font-semibold text-brand-2 hover:text-white">
-                  {isExpanded ? "Replier les épisodes" : "Afficher les épisodes"}
-                </button>
-              </div>
-              {isExpanded && <>
-              <div className="mt-4 space-y-4">
-                {visibleEpisodes.map(({ episode, episodeIndex }) => (
-                  <article key={`${episodeIndex}-${episode.number}`} className="rounded-2xl border border-line bg-black/20 p-4">
-                    <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-bold text-white">Épisode {episode.number}</h3><button type="button" onClick={() => updateSeason(seasonIndex, { episodes: season.episodes.filter((_, index) => index !== episodeIndex) })} className="text-xs text-red-200 hover:text-red-100">Supprimer</button></div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="Numéro"><input type="number" min="1" value={episode.number} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { number: Number(e.target.value) })} className={inputClass} /></Field>
-                      <Field label="Titre de l’épisode"><input value={episode.titre} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { titre: e.target.value })} className={inputClass} /></Field>
-                      <Field label="Image de l’épisode (URL)" wide><input value={episode.still} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { still: e.target.value })} className={inputClass} /></Field>
-                      <Field label="Date de diffusion"><input value={episode.airDate} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { airDate: e.target.value })} placeholder="AAAA-MM-JJ" className={inputClass} /></Field>
-                      <Field label="Durée (minutes)"><input type="number" min="1" value={episode.runtime} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { runtime: e.target.value })} className={inputClass} /></Field>
-                      <Field label="Synopsis de l’épisode" wide><textarea rows={2} value={episode.overview} onChange={(e) => updateEpisode(seasonIndex, episodeIndex, { overview: e.target.value })} className={inputClass} /></Field>
-                    </div>
-                    <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                      {(["vf", "vo"] as const).map((language) => (
-                        <div key={language} className="rounded-xl border border-line p-3">
-                          <div className="mb-3 flex items-center justify-between"><h4 className="text-xs font-bold uppercase tracking-wide text-brand-2">Liens {language === "vo" ? "VOSTFR" : "VF"}</h4><button type="button" onClick={() => updateEpisode(seasonIndex, episodeIndex, { [language]: [...episode[language], { lecteur: "", lien: "" }] })} className="text-[11px] font-semibold text-white/80 hover:text-white">＋ Ajouter un lien</button></div>
-                          {episode[language].map((source, sourceIndex) => (
-                            <div key={sourceIndex} className="mb-2 grid gap-2 sm:grid-cols-[130px_minmax(0,1fr)_auto]">
-                              <input aria-label="Nom du lecteur" placeholder="Lecteur" value={source.lecteur} onChange={(e) => {
-                                const values = [...episode[language]]; values[sourceIndex] = { ...source, lecteur: e.target.value };
-                                updateEpisode(seasonIndex, episodeIndex, { [language]: values });
-                              }} className={inputClass} />
-                              <input aria-label="Lien de lecture" placeholder="https://…" value={source.lien} onChange={(e) => {
-                                const values = [...episode[language]]; values[sourceIndex] = { ...source, lien: e.target.value };
-                                updateEpisode(seasonIndex, episodeIndex, { [language]: values });
-                              }} className={inputClass} />
-                              <button type="button" aria-label="Supprimer le lien" onClick={() => updateEpisode(seasonIndex, episodeIndex, { [language]: episode[language].filter((_, index) => index !== sourceIndex) })} className="h-10 px-2 text-xs text-red-200">Retirer</button>
-                            </div>
-                          ))}
-                          {!episode[language].length && <p className="text-[11px] text-muted">Aucun lien pour le moment.</p>}
-                        </div>
-                      ))}
-                    </div>
-                  </article>
-                ))}
-              </div>
-              {season.episodes.length > pageSize && (
-                <div className="mt-4 flex items-center justify-between rounded-xl border border-line px-3 py-2 text-xs">
-                  <button type="button" disabled={page === 0} onClick={() => setEpisodePages((current) => ({ ...current, [seasonIndex]: page - 1 }))} className="font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35">← Précédents</button>
-                  <span className="text-muted">Page {page + 1} / {pageCount} · épisodes {page * pageSize + 1}–{Math.min((page + 1) * pageSize, season.episodes.length)}</span>
-                  <button type="button" disabled={page >= pageCount - 1} onClick={() => setEpisodePages((current) => ({ ...current, [seasonIndex]: page + 1 }))} className="font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35">Suivants →</button>
-                </div>
-              )}
-              <button type="button" onClick={() => {
-                const nextEpisode = emptyEpisode((season.episodes.at(-1)?.number ?? 0) + 1);
-                updateSeason(seasonIndex, { episodes: [...season.episodes, nextEpisode] });
-                setEpisodePages((current) => ({ ...current, [seasonIndex]: Math.floor(season.episodes.length / pageSize) }));
-              }} className={`${secondaryButton} mt-4`}>＋ Ajouter un épisode</button>
-              </>}
-            </section>
-          );})}
           <div className="sticky bottom-4 flex justify-end"><button type="submit" className="h-11 rounded-full bg-brand px-6 text-sm font-bold text-white shadow-lg transition hover:brightness-110">Enregistrer la fiche</button></div>
         </form>
       )}

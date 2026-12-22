@@ -14,7 +14,7 @@
 
 import { MongoClient } from "mongodb";
 
-const UA = "AnimeVision/1.0 (+introdb-sync)";
+const UA = "CornFlix/1.0 (+introdb-sync)";
 const TMDB_KEY = process.env.TMDB_API_KEY;
 const MONGO = process.env.MONGODB_URI;
 const DB = process.env.MONGODB_DB || "animevision";

@@ -251,7 +251,7 @@ export async function fetchIntroSegments(options: {
   for (const endpoint of INTRODB_ENDPOINTS) {
     try {
       const response = await fetch(`${endpoint}?${query}`, {
-        headers: { Accept: "application/json", "User-Agent": "AnimeVision/1.0" },
+        headers: { Accept: "application/json", "User-Agent": "CornFlix/1.0" },
         cache: "no-store",
         signal: options.signal ?? AbortSignal.timeout(6_000),
       });

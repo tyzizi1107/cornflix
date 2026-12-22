@@ -113,7 +113,7 @@ if (catalogueFile) {
   catalogue = JSON.parse(await readFile(catalogueFile, "utf8"));
 } else {
   const response = await fetch(API_URL, {
-    headers: { Accept: "application/json", "User-Agent": "AnimeVision catalogue sync/1.0" },
+    headers: { Accept: "application/json", "User-Agent": "CornFlix catalogue sync/1.0" },
     signal: AbortSignal.timeout(60_000),
   });
   if (!response.ok) throw new Error(`FrAnime HTTP ${response.status}.`);

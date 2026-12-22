@@ -1,5 +1,6 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import { CloseIcon } from "@/components/icons";
 import { NotificationsPanelContent } from "@/components/announcements/notifications-panel-content";
@@ -37,8 +38,8 @@ export function NotificationsPopup({ open, onClose }: { open: boolean; onClose: 
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-[200] flex justify-end">
+  return createPortal(
+    <div className="fixed inset-0 z-[210] flex justify-end overflow-hidden">
       {/* Fond cliquable, en fondu */}
       <button
         type="button"
@@ -51,7 +52,7 @@ export function NotificationsPopup({ open, onClose }: { open: boolean; onClose: 
         role="dialog"
         aria-modal="true"
         aria-label="Notifications"
-        className="relative flex h-full w-full max-w-[420px] flex-col overflow-hidden border-l border-line bg-[#0f0b16] shadow-[-30px_0_80px_-30px_rgba(0,0,0,0.9)] transition-transform duration-[320ms] ease-out"
+        className="relative flex h-full w-full max-w-[420px] flex-col overflow-hidden border-l border-line bg-bg shadow-[-30px_0_80px_-30px_rgba(0,0,0,0.9)] transition-transform duration-[320ms] ease-out"
         style={{ transform: shown ? "translateX(0)" : "translateX(100%)" }}
       >
         <header className="flex items-center justify-end gap-4 px-3 pb-1 pt-3">
@@ -68,6 +69,7 @@ export function NotificationsPopup({ open, onClose }: { open: boolean; onClose: 
           <NotificationsPanelContent />
         </div>
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }

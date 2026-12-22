@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { currentSeasonSlugs, getAnimeDetail, getAllAnimesSnapshot, getCatalogueOverride, parseCatalogId, saveAdminOverride, searchSummaries } from "@/lib/animes";
 import type { AdminOverride } from "@/lib/catalogue-db";
 import { getSessionUser } from "@/lib/auth";
@@ -116,6 +117,13 @@ export async function PUT(request: Request) {
   const clean = JSON.parse(JSON.stringify(override)) as AdminOverride;
   const saved = await saveAdminOverride(id, clean);
   if (!saved) return jsonError(404, "Cette fiche n'est pas dans le catalogue : elle ne peut pas être corrigée.");
+  // Invalider les caches pour que les images et infos apparaissent partout.
+  revalidatePath("/");
+  revalidatePath("/catalogue");
+  revalidatePath(`/anime/${id}`);
+  revalidatePath(`/serie/${id}`);
+  revalidatePath(`/movie/${id}`);
+  revalidateTag("home-data");
   const anime = await getAnimeDetail(id);
   return NextResponse.json({ anime }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -126,6 +134,12 @@ export async function DELETE(request: Request) {
   if (user?.role !== "admin") return jsonError(403, "Accès réservé à l'administration.");
   const id = new URL(request.url).searchParams.get("id") ?? "";
   if (!id || !(await saveAdminOverride(id, null))) return jsonError(404, "Fiche introuvable.");
+  revalidatePath("/");
+  revalidatePath("/catalogue");
+  revalidatePath(`/anime/${id}`);
+  revalidatePath(`/serie/${id}`);
+  revalidatePath(`/movie/${id}`);
+  revalidateTag("home-data");
   const anime = await getAnimeDetail(id);
   return NextResponse.json({ anime }, { headers: { "Cache-Control": "no-store" } });
 }

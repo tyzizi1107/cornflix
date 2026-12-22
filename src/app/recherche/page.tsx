@@ -3,8 +3,8 @@ import type { Metadata } from "next";
 import { SearchOpen } from "@/components/search-open";
 
 export const metadata: Metadata = {
-  title: "Recherche",
-  description: "Recherchez un film, une série ou un anime disponible sur AnimeVision.",
+  title: "CornFlix",
+  description: "Recherchez un film, une série ou un anime disponible sur CornFlix.",
 };
 
 export const dynamic = "force-dynamic";
