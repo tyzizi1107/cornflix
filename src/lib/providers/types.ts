@@ -257,6 +257,9 @@ export async function fetchText(
       },
       cache: "no-store",
     });
+    if (process.env.PROVIDER_DEBUG === "1" && [401, 403, 429, 451, 503].includes(response.status)) {
+      console.warn(`[providers:http] ${new URL(url).hostname} HTTP ${response.status}`);
+    }
     absorbCookies(url, response);
     const body = await response.text();
     return {

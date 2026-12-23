@@ -775,7 +775,12 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     ...context, providerSite: configs.get(provider.id)?.site,
   }, async pair => {
     const { stream, resolved } = pair;
-    const tracks = resolved.tracks ?? stream.tracks;
+    const tracks = {
+      ...stream.tracks,
+      ...resolved.tracks,
+      audio: resolved.tracks?.audio ?? stream.tracks?.audio,
+      audioLanguages: resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages,
+    };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   }));
   let deadline: ReturnType<typeof setTimeout>;
@@ -787,6 +792,13 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   clearTimeout(deadline);
   clearTimeout(previewTimer);
   const streams = collect();
+  if (process.env.PROVIDER_DEBUG === "1") {
+    const candidates = results.filter(pair => pair.stream.language === "vf");
+    const confirmed = candidates.filter(({ stream, resolved }) => audioIndex(
+      resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages ?? [], "vf",
+    ) >= 0).length;
+    console.info(`[providers] ${id} VF : ${candidates.length} résolus, ${confirmed} avec preuve de langue, ${streams.filter(item => item.language === "vf").length} publiés`);
+  }
 
   // Mémorise la disponibilité (fiche + épisode) pour masquer les contenus vides.
   if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || complete)) {

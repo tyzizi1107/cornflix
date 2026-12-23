@@ -11,7 +11,7 @@ import { audioCode, singleVersion } from "../audio-language";
 
 import { createDecipheriv } from "node:crypto";
 
-import { BASE_HEADERS, BROWSER_UA, fetchText, type ProviderStream } from "./types";
+import { BASE_HEADERS, BROWSER_UA, fetchText, type ProviderStream, type ProviderTracks } from "./types";
 import { extractVoeSource } from "./voe";
 
 export type ResolvedStream = {
@@ -55,6 +55,7 @@ async function resolveLulustream(url: string, signal?: AbortSignal): Promise<Res
         headers: { "User-Agent": BROWSER_UA },
         quality: qualities.at(-1) ?? null,
         qualities,
+        tracks: playlistAudioTracks(master?.ok ? master.text : undefined),
       };
     }
   }
@@ -115,6 +116,13 @@ export function masterAudioTracks(master: string): Array<{ name: string; lang: s
   return tracks;
 }
 
+function playlistAudioTracks(master?: string): ProviderTracks | undefined {
+  const tracks = masterAudioTracks(master ?? "");
+  if (!tracks.length) return undefined;
+  const codes = tracks.map(track => track.lang);
+  return { audio: tracks.map(track => track.name), audioLanguages: codes, playback: singleVersion(codes) };
+}
+
 /** Master HLS → première variante (URL absolue) pour connaître la qualité. */
 function firstVariant(master: string, base: string): { url: string; quality: string | null } | null {
   const lines = master.split(/\r?\n/).map((line) => line.trim());
@@ -146,7 +154,7 @@ const resolveAnsembed: Resolver = async (url, signal) => {
   const master = await fetchText(media, { signal, timeoutMs: 5_000, headers });
   const variant = master?.ok ? firstVariant(master.text, media) : null;
   const qualities = master?.ok ? masterQualities(master.text) : [];
-  return { url: media, type: "hls", headers, quality: variant?.quality ?? null, qualities };
+  return { url: media, type: "hls", headers, quality: variant?.quality ?? null, qualities, tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
 };
 
 /**
@@ -220,6 +228,7 @@ const resolveByse: Resolver = async (url, signal) => {
       headers,
       quality: qualities[0] ?? (media.label && /^\d+p$/.test(media.label) ? media.label : null),
       qualities,
+      tracks: playlistAudioTracks(master?.ok ? master.text : undefined),
     };
   } catch {
     return null;
@@ -294,7 +303,7 @@ const resolveUqload: Resolver = async (url, signal) => {
     if (type !== "hls") return { url: absolute, type, headers, quality: null };
     const master = await fetchText(absolute, { signal, timeoutMs: 5_000, headers });
     const variant = master?.ok ? firstVariant(master.text, absolute) : null;
-    return { url: absolute, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [] };
+    return { url: absolute, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
   }
   return null;
 };
@@ -326,7 +335,7 @@ const resolveVoe: Resolver = async (url, signal) => {
   if (type !== "hls") return { url: media, type, headers, quality: null };
   const master = await fetchText(media, { signal, timeoutMs: 5_000, headers });
   const variant = master?.ok ? firstVariant(master.text, media) : null;
-  return { url: media, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [] };
+  return { url: media, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
 };
 
 const resolveVidhide: Resolver = async (url, signal) => {
@@ -346,7 +355,7 @@ const resolveVidhide: Resolver = async (url, signal) => {
     const headers = { Referer: new URL(url).origin + "/", Origin: new URL(url).origin };
     const master = await fetchText(absolute, { signal, timeoutMs: 5_000, headers });
     const variant = master?.ok ? firstVariant(master.text, absolute) : null;
-    return { url: absolute, type: "hls", headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [] };
+    return { url: absolute, type: "hls", headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
   }
   return null;
 };
@@ -542,26 +551,28 @@ export async function resolveProviderStream(
 ): Promise<ResolvedStream | null> {
   // Hébergeur connu comme mort : inutile de consommer le budget du provider.
   if (isDeadHost(stream.url)) return null;
-  // Un flux déjà direct mais sans extension (Cinestream : `/api/s/<jeton>`)
-  // porte son type : sans cette branche il n'était ni reconnu ni résolu.
-  if (stream.format && /^https?:\/\//i.test(stream.url)) {
-    return {
-      url: stream.url,
-      type: stream.format,
-      headers: stream.headers ?? {},
-      quality: null,
-      // uqload via Miaw donne déjà ses résolutions (360p / 720p / 1080p).
-      qualities: stream.qualities ?? [],
+  // Certains fournisseurs (Cinestream, Nébule, Purstream) donnent directement
+  // une playlist. Sans la lire, ses vraies pistes audio n'étaient jamais connues.
+  const directType = stream.format && /^https?:\/\//i.test(stream.url)
+    ? stream.format
+    : isPlayableUrl(stream.url) ? streamType(stream.url) : null;
+  if (directType) {
+    const headers = stream.headers ?? {};
+    const direct: ResolvedStream = {
+      url: stream.url, type: directType, headers, quality: null,
+      qualities: stream.qualities ?? [], tracks: stream.tracks,
     };
-  }
-  if (isPlayableUrl(stream.url)) {
-    return {
-      url: stream.url,
-      type: streamType(stream.url),
-      headers: stream.headers ?? {},
-      quality: null,
-      qualities: stream.qualities ?? [],
-    };
+    if (directType === "hls" && stream.language === "vf" && !stream.tracks?.audioLanguages?.length) {
+      const master = await fetchText(stream.url, { headers, signal, redirect: "follow", timeoutMs: 4_000 });
+      if (master) {
+        if (!master.ok || !master.text.includes("#EXTM3U")) return null;
+        const qualities = masterQualities(master.text);
+        const audio = playlistAudioTracks(master.text);
+        if (qualities.length) direct.qualities = qualities;
+        if (audio) direct.tracks = { ...stream.tracks, ...audio };
+      }
+    }
+    return direct;
   }
   // Lecteur « maison » d'AniCloud : on suit sa redirection, puis on résout
   // l'URL réelle comme n'importe quel embed.
