@@ -1,4 +1,5 @@
 import { audioIndex, singleVersion } from "../audio-language";
+import { impersonateRequest } from "../impersonate";
 import { readPageData } from "../miaw-page";
 import { resolveProviderStream, unpackScripts, masterAudioTracks } from "./resolvers";
 import { playlistVideoCodec, resolveHeiwaStreams } from "./miaw-extra";
@@ -63,37 +64,57 @@ async function resolveUqloadEmbed(pageUrl: string, signal?: AbortSignal): Promis
   return null;
 }
 
-/** Blink ne donne pas d’extension. Valider le conteneur sans télécharger le film. */
+function parseBlinkMp4(bytes: Buffer, contentRange: string, url: string) {
+  if (!/^bytes 0-8191\/\d+$/i.test(contentRange)) return null;
+  if (bytes.length !== 8192 || bytes.toString("ascii", 4, 8) !== "ftyp") return null;
+  // Dans la première description vidéo, la largeur et la hauteur suivent
+  // le type de codec. Ne pas confondre avec les marques du bloc ftyp.
+  const video = bytes.indexOf("vide");
+  const stsd = video < 0 ? -1 : bytes.indexOf("stsd", video);
+  const entry = stsd + 16;
+  const valid = stsd >= 0 && entry + 32 <= bytes.length;
+  const codec = valid ? bytes.toString("ascii", entry, entry + 4) : "";
+  const height = valid ? bytes.readUInt16BE(entry + 30) : 0;
+  return {
+    url,
+    qualities: height >= 144 && height <= 4320 ? [`${height}p`] : [],
+    tracks: codec === "hvc1" || codec === "hev1" ? { videoCodec: codec } : undefined,
+  };
+}
+
+/**
+ * Blink ne donne pas d’extension. Valider le conteneur sans télécharger le film.
+ *
+ * En production, `miaw.tv/api/blink/v/…` est derrière Cloudflare : le `fetch`
+ * Node reçoit 403 depuis Render. On retente alors avec l'empreinte navigateur,
+ * sinon tous les lecteurs Blink (souvent la seule VF d'un film) disparaissent.
+ */
 async function resolveBlinkMp4(pageUrl: string, signal: AbortSignal) {
   const request = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+  const headers = { Accept: "video/mp4", Range: "bytes=0-8191" };
   try {
-    const response = await fetch(pageUrl, {
-      signal: request, cache: "no-store",
-      headers: { Accept: "video/mp4", Range: "bytes=0-8191" },
-    });
-    try {
-      if (response.status !== 206 || !/^bytes 0-8191\/\d+$/i.test(response.headers.get("content-range") ?? "")) return null;
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length !== 8192 || bytes.toString("ascii", 4, 8) !== "ftyp") return null;
-      // Dans la première description vidéo, la largeur et la hauteur suivent
-      // le type de codec. Ne pas confondre avec les marques du bloc ftyp.
-      const video = bytes.indexOf("vide");
-      const stsd = video < 0 ? -1 : bytes.indexOf("stsd", video);
-      const entry = stsd + 16;
-      const valid = stsd >= 0 && entry + 32 <= bytes.length;
-      const codec = valid ? bytes.toString("ascii", entry, entry + 4) : "";
-      const height = valid ? bytes.readUInt16BE(entry + 30) : 0;
-      return {
-        url: response.url,
-        qualities: height >= 144 && height <= 4320 ? [`${height}p`] : [],
-        tracks: codec === "hvc1" || codec === "hev1" ? { videoCodec: codec } : undefined,
-      };
-    } finally {
-      if (!response.bodyUsed) await response.body?.cancel();
+    const response = await fetch(pageUrl, { signal: request, cache: "no-store", headers });
+    if (![401, 403, 429, 451, 503].includes(response.status)) {
+      try {
+        if (response.status !== 206) return null;
+        const bytes = Buffer.from(await response.arrayBuffer());
+        return parseBlinkMp4(bytes, response.headers.get("content-range") ?? "", response.url);
+      } finally {
+        if (!response.bodyUsed) await response.body?.cancel();
+      }
     }
+    try { await response.body?.cancel(); } catch { /* réponse bloquée */ }
   } catch {
     return null;
   }
+  const relayed = await impersonateRequest(pageUrl, {
+    headers,
+    timeoutMs: 6000,
+    signal,
+    followRedirects: true,
+  });
+  if (!relayed || relayed.status !== 206) return null;
+  return parseBlinkMp4(relayed.body, relayed.headers["content-range"] ?? "", relayed.finalUrl || pageUrl);
 }
 
 // Une playlist peut répondre 200 alors que ses segments sont inaccessibles.

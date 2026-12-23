@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 
 import { singleVersion } from "../audio-language";
+import { impersonateRequest } from "../impersonate";
 import { masterAudioTracks, masterQualities } from "./resolvers";
 import { BASE_HEADERS, fetchText, type ProviderTracks } from "./types";
 
@@ -463,10 +464,11 @@ async function probeFrameMp4(
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const requestHeaders = { ...BASE_HEADERS, Range: "bytes=0-1023", ...headers };
   try {
     const request = AbortSignal.any([signal, AbortSignal.timeout(2_500)]);
     const response = await fetch(url, {
-      headers: { ...BASE_HEADERS, Range: "bytes=0-1023", ...headers },
+      headers: requestHeaders,
       signal: request,
       redirect: "follow",
       cache: "no-store",
@@ -474,10 +476,19 @@ async function probeFrameMp4(
     const contentType = response.headers.get("content-type") ?? "";
     const ok = response.ok && (response.status === 206 || /video|octet-stream/i.test(contentType));
     try { await response.body?.cancel(); } catch { /* ignore */ }
-    return ok;
+    if (ok) return true;
+    if (![401, 403, 429, 451, 503].includes(response.status)) return false;
   } catch {
     return false;
   }
+  const relayed = await impersonateRequest(url, {
+    headers: requestHeaders,
+    timeoutMs: 2500,
+    signal,
+    followRedirects: true,
+  });
+  if (!relayed || relayed.status < 200 || relayed.status >= 300) return false;
+  return relayed.status === 206 || /video|octet-stream/i.test(relayed.headers["content-type"] ?? "");
 }
 
 async function probeFrameSource(

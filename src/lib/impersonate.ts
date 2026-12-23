@@ -67,6 +67,67 @@ function cachePath(asset: string): string {
 let binaryPromise: Promise<string | null> | null = null;
 let lastFailure = 0;
 
+/**
+ * Nombre maximal de processus curl-impersonate simultanés.
+ *
+ * Sur Render (petite instance : peu de CPU et ~512 Mo de RAM), lancer tous les
+ * providers et tous leurs lecteurs en parallèle démarrait des dizaines de
+ * binaires statiques en même temps : les processus saturaient la mémoire et le
+ * CPU, les requêtes prenaient 3 à 10 fois plus longtemps et les providers
+ * expiraient avant de renvoyer leurs flux (d'où des VF manquantes). On borne
+ * donc la concurrence ; les appels du proxy vidéo passent en priorité devant
+ * les appels de scraping pour ne pas ralentir la lecture.
+ */
+const MAX_CONCURRENT_IMPERSONATIONS = Math.max(
+  1,
+  Number.parseInt(process.env.CURL_IMPERSONATE_CONCURRENCY ?? "", 10) || 3,
+);
+let activeImpersonations = 0;
+type SlotWaiter = {
+  resolve: (acquired: boolean) => void;
+  signal?: AbortSignal | null;
+  onAbort?: () => void;
+};
+const slotQueue: SlotWaiter[] = [];
+
+function acquireImpersonationSlot(priority: boolean, signal?: AbortSignal | null): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  if (activeImpersonations < MAX_CONCURRENT_IMPERSONATIONS) {
+    activeImpersonations += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const waiter: SlotWaiter = { resolve, signal };
+    if (signal) {
+      waiter.onAbort = () => {
+        const index = slotQueue.indexOf(waiter);
+        if (index >= 0) slotQueue.splice(index, 1);
+        resolve(false);
+      };
+      signal.addEventListener("abort", waiter.onAbort, { once: true });
+    }
+    if (priority) slotQueue.unshift(waiter);
+    else slotQueue.push(waiter);
+  });
+}
+
+function releaseImpersonationSlot(): void {
+  activeImpersonations = Math.max(0, activeImpersonations - 1);
+  while (slotQueue.length > 0) {
+    const waiter = slotQueue.shift()!;
+    if (waiter.signal && waiter.onAbort) {
+      waiter.signal.removeEventListener("abort", waiter.onAbort);
+    }
+    if (waiter.signal?.aborted) {
+      waiter.resolve(false);
+      continue;
+    }
+    activeImpersonations += 1;
+    waiter.resolve(true);
+    return;
+  }
+}
+
 /** Précharge le binaire sans bloquer : le premier rendu serveur peut le lancer. */
 export function warmImpersonation(): void {
   if (process.env.NEXT_PHASE === "phase-production-build") return;
@@ -245,6 +306,8 @@ export type ImpersonateOptions = {
   timeoutMs?: number;
   signal?: AbortSignal | null;
   followRedirects?: boolean;
+  /** Passe devant la file d'attente (proxy vidéo, lecture en cours). */
+  priority?: boolean;
 };
 
 /**
@@ -258,6 +321,12 @@ export async function impersonateRequest(
   const binary = await ensureImpersonateBinary();
   if (!binary) return null;
   if (options.signal?.aborted) return null;
+  const acquired = await acquireImpersonationSlot(Boolean(options.priority), options.signal);
+  if (!acquired) return null;
+  if (options.signal?.aborted) {
+    releaseImpersonationSlot();
+    return null;
+  }
 
   const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 10_000, 90_000));
   const headers = coherentHeaders(normalizeHeaders(options.headers));
@@ -342,6 +411,7 @@ export async function impersonateRequest(
       finalUrl,
     };
   } finally {
+    releaseImpersonationSlot();
     rmSync(directory, { recursive: true, force: true });
   }
 }

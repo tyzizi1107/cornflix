@@ -100,6 +100,9 @@ async function relayWithImpersonation(
     headers,
     followRedirects: true,
     timeoutMs: TIMEOUT_MS,
+    // Le proxy relaie la vidéo en cours de lecture : il ne doit pas attendre
+    // derrière les requêtes de scraping encore en vol.
+    priority: true,
   });
   if (relayed) {
     return {

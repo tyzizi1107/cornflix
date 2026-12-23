@@ -32,10 +32,35 @@ import { resolveProviderStream, type ResolvedStream } from "./resolvers";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
-export const PROVIDER_TIMEOUT_MS = 22_000;
+export const PROVIDER_TIMEOUT_MS = 30_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
-export const TOTAL_BUDGET_MS = 26_000;
+export const TOTAL_BUDGET_MS = 50_000;
 const startedAt = Date.now();
+
+/**
+ * Ordre de passage des providers.
+ *
+ * Sur Render (CPU/mémoire limités et empreinte navigateur lancée en processus),
+ * interroger les onze providers en même temps saturait l'instance : Miaw et
+ * Purstream — qui fournissent l'essentiel des VF — dépassaient leur budget et
+ * disparaissaient de la réponse. On lance donc d'abord Miaw et Purstream seuls
+ * (le lecteur reçoit leurs flux immédiatement en mode progressif), puis les
+ * autres providers par petits groupes de trois.
+ */
+const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream"]);
+const PROVIDER_PRIORITY = [
+  "miaw",
+  "purstream",
+  "cinestream",
+  "anime-sama",
+  "franime",
+  "coflix",
+  "lumixx",
+  "anicloud",
+  "webflix",
+  "cineregal",
+];
+const PROVIDER_WAVE_SIZE = 3;
 
 export type ProviderDefinition = {
   id: string;
@@ -132,7 +157,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "anime",
-    timeoutMs: 22_000,
+    timeoutMs: 28_000,
     extract: extractAnimeSamaStreams,
   },
   {
@@ -143,7 +168,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
-    timeoutMs: 20_000,
+    timeoutMs: 28_000,
     extract: extractMiawStreams,
   },
   {
@@ -158,7 +183,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     languages: ["vf", "vostfr"],
     category: "anime",
     // Recherche + fiche + épisodes + lecteurs : ~4 requêtes sérialisées.
-    timeoutMs: 18_000,
+    timeoutMs: 22_000,
     extract: extractAnicloudStreams,
   },
   {
@@ -171,7 +196,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
-    timeoutMs: 16_000,
+    timeoutMs: 20_000,
     extract: extractWebflixStreams,
   },
   {
@@ -186,7 +211,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     languages: ["vf", "vostfr"],
     category: "general",
     // Deux pages vidzy vérifiées en parallèle : ~1 s.
-    timeoutMs: 12_000,
+    timeoutMs: 15_000,
     extract: extractCineregalStreams,
   },
   {
@@ -212,7 +237,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
-    timeoutMs: 20_000,
+    timeoutMs: 24_000,
     altHosts: [LUMIOO_BACKUP_HOST, LUMIOO_HOST, NEBULE_HOST],
     sources: lumioSourceDefaults("lumixx"),
     extract: (context) => withLumioConfig("lumixx", context),
@@ -228,7 +253,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "anime",
-    timeoutMs: 22_000,
+    timeoutMs: 28_000,
     extract: extractFranimeStreams,
   },
   {
@@ -238,7 +263,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
-    timeoutMs: 14_000,
+    timeoutMs: 18_000,
     extract: extractPurstreamStreams,
   },
   {
@@ -251,7 +276,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf", "vostfr"],
     category: "general",
-    timeoutMs: 26_000,
+    timeoutMs: 30_000,
     extract: extractCoflixStreams,
   },
   {
@@ -264,7 +289,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     mediaTypes: ["tv", "movie"],
     languages: ["vf"],
     category: "general",
-    timeoutMs: 24_000,
+    timeoutMs: 28_000,
     extract: extractCinestreamStreams,
   },
 ] satisfies ProviderDefinition[] as ProviderDefinition[]);
@@ -779,7 +804,17 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, publishedLanguages.has(pair.stream.language) ? 160 : 90);
     }
   };
-  const work = providers.map(provider => runProvider(provider, {
+  const rankOfProvider = (provider: ProviderDefinition) => {
+    const rank = PROVIDER_PRIORITY.indexOf(provider.id);
+    return rank < 0 ? PROVIDER_PRIORITY.length : rank;
+  };
+  const firstWave = providers
+    .filter(provider => FIRST_WAVE_PROVIDERS.has(provider.id))
+    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
+  const remaining = providers
+    .filter(provider => !FIRST_WAVE_PROVIDERS.has(provider.id))
+    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
+  const runOne = (provider: ProviderDefinition) => runProvider(provider, {
     ...context, providerSite: configs.get(provider.id)?.site,
   }, async pair => {
     const { stream, resolved } = pair;
@@ -790,12 +825,29 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       audioLanguages: resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages,
     };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
-  }));
+  });
+  const wavesStartedAt = Date.now();
+  const runWaves = async () => {
+    const flags: boolean[] = [];
+    if (firstWave.length > 0) {
+      flags.push(...await Promise.all(firstWave.map(runOne)));
+    }
+    let ranAll = true;
+    for (let index = 0; index < remaining.length; index += PROVIDER_WAVE_SIZE) {
+      if (Date.now() - wavesStartedAt >= TOTAL_BUDGET_MS) {
+        ranAll = false;
+        break;
+      }
+      const batch = remaining.slice(index, index + PROVIDER_WAVE_SIZE);
+      flags.push(...await Promise.all(batch.map(runOne)));
+    }
+    return { flags, ranAll };
+  };
   let deadline: ReturnType<typeof setTimeout>;
   let allProvidersHealthy = false;
   const complete = await Promise.race([
-    Promise.all(work).then(flags => {
-      allProvidersHealthy = flags.every(Boolean);
+    runWaves().then(({ flags, ranAll }) => {
+      allProvidersHealthy = ranAll && flags.every(Boolean);
       return true;
     }),
     new Promise<false>(resolve => { deadline = setTimeout(() => resolve(false), TOTAL_BUDGET_MS); }),
