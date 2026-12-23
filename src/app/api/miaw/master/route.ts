@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import type { AnimeLanguage } from "@/lib/anime-types";
+import { fetchText } from "@/lib/providers/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -84,18 +85,18 @@ export async function GET(request: Request) {
   if (hit && Date.now() - hit.at < TTL) return NextResponse.json(hit.info);
 
   try {
-    const response = await fetch(target, {
+    const response = await fetchText(target, {
       // Le CDN de Miaw refuse de servir un master sans le Referer du site.
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         Referer: "https://miaw.tv/",
         Accept: "*/*",
       },
-      cache: "no-store",
-      signal: AbortSignal.timeout(12_000),
+      redirect: "follow",
+      timeoutMs: 12_000,
     });
-    if (!response.ok) return NextResponse.json({ languages: [], qualities: [] } satisfies MasterInfo);
-    const info = parseMaster(await response.text());
+    if (!response?.ok) return NextResponse.json({ languages: [], qualities: [] } satisfies MasterInfo);
+    const info = parseMaster(response.text);
     // Un fichier sans variante de qualité reste jouable : on ne met en cache
     // que ce qui a du sens.
     if (info.qualities.length > 0 || info.languages.length > 0) cache.set(target, { at: Date.now(), info });

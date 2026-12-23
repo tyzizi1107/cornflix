@@ -2,6 +2,7 @@ import { readPageData } from "./miaw-page";
 import { COLLECTIONS, getDb } from "./mongodb";
 import type { CatalogueEntry } from "./miaw-plan";
 import { getProviderConfig } from "./providers/config";
+import { fetchText } from "./providers/types";
 
 type Episode = {
   id: string;
@@ -66,9 +67,9 @@ export async function homeUpdates(refresh = false): Promise<Updates> {
       // dernière copie même si la source ne répond plus, pendant une journée.
       const ttl = refresh ? 600_000 : 3_600_000;
       if (last?.site === site && Date.now() - last.at < ttl) return last.data;
-      const response = await fetch(site, { signal: AbortSignal.timeout(15000), cache: "no-store" });
-      if (!response.ok) throw new Error(String(response.status));
-      const data = parseHomeUpdates(await response.text());
+      const response = await fetchText(site, { redirect: "follow", timeoutMs: 15_000 });
+      if (!response?.ok) throw new Error(String(response?.status ?? 0));
+      const data = parseHomeUpdates(response.text);
       if (!data.episodes.length) throw new Error("Liste des épisodes absente");
       const snapshot = { at: Date.now(), site, data };
       last = snapshot;

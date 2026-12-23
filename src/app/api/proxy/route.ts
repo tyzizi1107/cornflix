@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { NextResponse } from "next/server";
 
+import { impersonateRequest } from "@/lib/impersonate";
 import { decodeProxyHeadersValue, decodeProxyTarget, encodeProxyHeadersValue, encodeProxyTarget } from "@/lib/proxy-headers";
 
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ const IMPERSONATE_PYTHON = process.env.CURL_CFFI_PYTHON ?? "python3";
 type RelayResult = { ok: boolean; status: number; contentType: string; body: Buffer; headers: Record<string, string> };
 
 /** Relaie une URL via `curl_cffi` (empreinte TLS Chrome). `null` = indisponible. */
-function relayWithImpersonation(
+function relayWithPython(
   url: string,
   options: { referer?: string | null; origin?: string | null; userAgent?: string | null; range?: string | null },
 ): Promise<RelayResult | null> {
@@ -85,6 +86,36 @@ function relayWithImpersonation(
   });
 }
 
+/** Relaie via `curl-impersonate` (binaire Node), puis `curl_cffi` si présent. */
+async function relayWithImpersonation(
+  url: string,
+  options: { referer?: string | null; origin?: string | null; userAgent?: string | null; range?: string | null },
+): Promise<RelayResult | null> {
+  const headers: Record<string, string> = { Accept: "*/*" };
+  if (options.referer) headers.Referer = options.referer;
+  if (options.origin) headers.Origin = options.origin;
+  if (options.userAgent) headers["User-Agent"] = options.userAgent;
+  if (options.range) headers.Range = options.range;
+  const relayed = await impersonateRequest(url, {
+    headers,
+    followRedirects: true,
+    timeoutMs: TIMEOUT_MS,
+  });
+  if (relayed) {
+    return {
+      ok: relayed.status >= 200 && relayed.status < 300,
+      status: relayed.status,
+      contentType: relayed.headers["content-type"] ?? "",
+      body: relayed.body,
+      headers: {
+        "content-range": relayed.headers["content-range"] ?? "",
+        "accept-ranges": relayed.headers["accept-ranges"] ?? "",
+      },
+    };
+  }
+  return relayWithPython(url, options);
+}
+
 /**
  * Un master à variantes ne doit être renvoyé intact que si ses URI RELATIVES
  * se résolvent depuis la racine de son dossier. Vidzy nomme `master.m3u8`
@@ -106,15 +137,22 @@ function isMasterPlaylist(body: string, url: URL): boolean {
   return /\/\.urlset\/master\.m3u8$/i.test(url.pathname);
 }
 
-function rewritePlaylist(body: string, baseUrl: string, requestUrl: URL): string {
+function rewritePlaylist(
+  body: string,
+  baseUrl: string,
+  requestUrl: URL,
+  inherited: { referer?: string | null; origin?: string | null } = {},
+): string {
   const proxyFor = (target: string) => {
     const absolute = new URL(target, baseUrl);
     const params = new URLSearchParams({ u: encodeProxyTarget(absolute.toString()) });
     // Les en-têtes de source repartent ENCODÉS (`h`) : segments et clés ne
-    // portent plus le nom du site dans leur URL.
+    // portent plus le nom du site dans leur URL. On reprend les en-têtes
+    // DÉJÀ DÉCODÉS (paramètre `h` du master compris), sinon les playlists
+    // enfants perdaient le Referer/Origin du parent.
     const packed = encodeProxyHeadersValue({
-      referer: requestUrl.searchParams.get("referer"),
-      origin: requestUrl.searchParams.get("origin"),
+      referer: inherited.referer ?? requestUrl.searchParams.get("referer"),
+      origin: inherited.origin ?? requestUrl.searchParams.get("origin"),
     });
     if (packed) params.set("h", packed);
     const userAgent = requestUrl.searchParams.get("user-agent");
@@ -150,6 +188,37 @@ function rewritePlaylist(body: string, baseUrl: string, requestUrl: URL): string
       return proxyFor(trimmed);
     })
     .join("\n");
+}
+
+/** Construit la réponse du proxy à partir d'un relais avec empreinte. */
+function relayResponse(
+  relayed: RelayResult,
+  target: URL,
+  rawRequested: boolean,
+  requestUrl: URL,
+  inherited: { referer?: string | null; origin?: string | null },
+): NextResponse {
+  const isPlaylist = isPlaylistUrl(target, relayed.contentType);
+  const raw = rawRequested && isMasterPlaylist(relayed.body.toString("utf8"), target);
+  if (isPlaylist) {
+    return new NextResponse(raw ? relayed.body.toString("utf8") : rewritePlaylist(relayed.body.toString("utf8"), target.toString(), requestUrl, inherited), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
+  }
+  const passthrough = new Headers({
+    "Content-Type": relayed.contentType || "application/octet-stream",
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "private, max-age=300",
+  });
+  for (const [key, value] of Object.entries(relayed.headers)) {
+    if (value) passthrough.set(key, value);
+  }
+  return new NextResponse(new Uint8Array(relayed.body), { status: relayed.status, headers: passthrough });
 }
 
 /**
@@ -231,7 +300,7 @@ export async function GET(request: Request) {
       referer,
       origin,
       userAgent: headers["User-Agent"],
-      range,
+      range: headers.Range ?? null,
     });
     if (relayed) {
       if (!relayed.ok && relayed.status !== 206) {
@@ -244,27 +313,7 @@ export async function GET(request: Request) {
       // `application/vnd.apple.mpegurl` par défaut sur tout son domaine (cas
       // uqload/Miaw) : le réécrire rendait 230 o de texte au lieu de la vidéo,
       // et hls.js tombait en `fragParsingError`.
-      const isPlaylist = isPlaylistUrl(target, relayed.contentType);
-      const raw = rawRequested && isMasterPlaylist(relayed.body.toString("utf8"), target);
-      if (isPlaylist) {
-        return new NextResponse(raw ? relayed.body.toString("utf8") : rewritePlaylist(relayed.body.toString("utf8"), target.toString(), requestUrl), {
-          status: 200,
-          headers: {
-            "Content-Type": "application/vnd.apple.mpegurl",
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
-          },
-        });
-      }
-      const passthrough = new Headers({
-        "Content-Type": relayed.contentType || "application/octet-stream",
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "private, max-age=300",
-      });
-      for (const [key, value] of Object.entries(relayed.headers)) {
-        if (value) passthrough.set(key, value);
-      }
-      return new NextResponse(new Uint8Array(relayed.body), { status: relayed.status, headers: passthrough });
+      return relayResponse(relayed, target, rawRequested, requestUrl, { referer, origin });
     }
   }
 
@@ -277,6 +326,21 @@ export async function GET(request: Request) {
     });
 
     if (!response.ok && response.status !== 206) {
+      // Cloudflare peut refuser une IP datacenter (403/503) alors que
+      // l'empreinte TLS d'un vrai navigateur passe : on retente avant de
+      // rendre l'erreur au lecteur.
+      if ([403, 429, 503].includes(response.status)) {
+        try { await response.body?.cancel(); } catch { /* corps déjà consommé */ }
+        const relayed = await relayWithImpersonation(target.toString(), {
+          referer,
+          origin,
+          userAgent: headers["User-Agent"],
+          range: headers.Range ?? null,
+        });
+        if (relayed && (relayed.ok || relayed.status === 206)) {
+          return relayResponse(relayed, target, rawRequested, requestUrl, { referer: headers.Referer, origin: headers.Origin });
+        }
+      }
       // 403 renvoyé par le CDN Vidzy = jeton expiré ou limite du plan gratuit
       // (`play_limit_box` dans l'embed). On le transmet tel quel pour que le
       // lecteur puisse redemander un embed neuf au lieu de boucler.
@@ -290,7 +354,7 @@ export async function GET(request: Request) {
     if (isPlaylist) {
       const body = await response.text();
       const raw = rawRequested && isMasterPlaylist(body, target);
-      return new NextResponse(raw ? body : rewritePlaylist(body, response.url || target.toString(), requestUrl), {
+      return new NextResponse(raw ? body : rewritePlaylist(body, response.url || target.toString(), requestUrl, { referer: headers.Referer, origin: headers.Origin }), {
         status: 200,
         headers: {
           "Content-Type": "application/vnd.apple.mpegurl",

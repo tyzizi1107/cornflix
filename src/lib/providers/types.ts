@@ -163,18 +163,10 @@ export type ProviderResult = {
   durationMs: number;
 };
 
-// Version de Chrome volontairement « ancienne » : certains CDN (Vidzy) servent
-// une playlist de variantes à la place de la playlist de segments dès que le
-// User-Agent annonce une version de navigateur récente, et le lecteur échoue
-// alors sur « Missing Target Duration ».
-export const BROWSER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+import { BASE_HEADERS, BROWSER_UA } from "./constants";
+import { impersonateRequest } from "../impersonate";
 
-export const BASE_HEADERS: Record<string, string> = {
-  "User-Agent": BROWSER_UA,
-  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-  "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-};
+export { BASE_HEADERS, BROWSER_UA } from "./constants";
 
 export function normalizeTitle(value: string): string {
   return value
@@ -208,11 +200,10 @@ export function countArrayEntries(source: string): number {
  */
 const cookieJars = new Map<string, Map<string, string>>();
 
-export function absorbCookies(url: string, response: Response): void {
+export function absorbCookieLines(url: string, raw: string[]): void {
   try {
-    const host = new URL(url).host;
-    const raw = response.headers.getSetCookie?.() ?? [];
     if (raw.length === 0) return;
+    const host = new URL(url).host;
     const jar = cookieJars.get(host) ?? new Map<string, string>();
     for (const line of raw) {
       const pair = line.split(";")[0]?.trim();
@@ -226,6 +217,10 @@ export function absorbCookies(url: string, response: Response): void {
   }
 }
 
+export function absorbCookies(url: string, response: Response): void {
+  absorbCookieLines(url, response.headers.getSetCookie?.() ?? []);
+}
+
 export function cookieHeaderFor(url: string): string {
   try {
     const jar = cookieJars.get(new URL(url).host);
@@ -236,7 +231,17 @@ export function cookieHeaderFor(url: string): string {
   }
 }
 
-/** `fetch` avec timeout et en-têtes par défaut ; null en cas d'échec. */
+/** Statuts pour lesquels on retente avec une empreinte TLS de navigateur. */
+const IMPERSONATE_STATUSES = new Set([401, 403, 429, 451, 503]);
+
+/**
+ * `fetch` avec timeout et en-têtes par défaut ; null en cas d'échec.
+ *
+ * En production (Render, IP datacenter), Cloudflare répond parfois 403
+ * « Just a moment… » à `fetch` alors que la même requête passe en local. Sur
+ * ces statuts, on retente avec `curl-impersonate` (empreinte Chrome réelle)
+ * avant de rendre la réponse bloquée.
+ */
 export async function fetchText(
   url: string,
   init: RequestInit & { timeoutMs?: number } = {},
@@ -246,15 +251,16 @@ export async function fetchText(
   const signal = rest.signal ? AbortSignal.any([rest.signal as AbortSignal, timeout]) : timeout;
   try {
     const jarCookie = cookieHeaderFor(url);
+    const requestHeaders: Record<string, string> = {
+      ...BASE_HEADERS,
+      ...(jarCookie ? { Cookie: jarCookie } : {}),
+      ...(headers as Record<string, string> | undefined),
+    };
     const response = await fetch(url, {
       ...rest,
       signal,
       redirect: rest.redirect ?? "manual",
-      headers: {
-        ...BASE_HEADERS,
-        ...(jarCookie ? { Cookie: jarCookie } : {}),
-        ...(headers as Record<string, string> | undefined),
-      },
+      headers: requestHeaders,
       cache: "no-store",
     });
     if (process.env.PROVIDER_DEBUG === "1" && [401, 403, 429, 451, 503].includes(response.status)) {
@@ -262,6 +268,29 @@ export async function fetchText(
     }
     absorbCookies(url, response);
     const body = await response.text();
+    if (IMPERSONATE_STATUSES.has(response.status)) {
+      const relayed = await impersonateRequest(url, {
+        method: rest.method,
+        headers: requestHeaders,
+        body: rest.body,
+        timeoutMs,
+        signal: rest.signal ?? null,
+        followRedirects: rest.redirect === "follow",
+      });
+      if (relayed) {
+        if (process.env.PROVIDER_DEBUG === "1") {
+          console.warn(`[providers:http] ${new URL(url).hostname} empreinte navigateur → HTTP ${relayed.status}`);
+        }
+        absorbCookieLines(url, relayed.setCookies);
+        return {
+          ok: relayed.status >= 200 && relayed.status < 300,
+          status: relayed.status,
+          text: relayed.text,
+          url: relayed.finalUrl || url,
+          location: relayed.headers.location ?? null,
+        };
+      }
+    }
     return {
       ok: response.ok,
       status: response.status,

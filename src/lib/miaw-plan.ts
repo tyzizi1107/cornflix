@@ -19,7 +19,7 @@
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
 import { getAdminOverrides } from "@/lib/catalogue-db";
 import type { AnimeSummary } from "@/lib/anime-types";
-import type { MediaType } from "@/lib/providers/types";
+import { fetchText, type MediaType } from "@/lib/providers/types";
 
 const SITE = "https://miaw.tv";
 const UA =
@@ -112,13 +112,14 @@ async function fetchListPage(
 ): Promise<CatalogueEntry[]> {
   const url = `${site}/${kind}?sort=${sort}&page=${page}`;
   try {
-    const response = await fetch(url, {
+    const response = await fetchText(url, {
       headers: { "User-Agent": UA, Accept: "text/html" },
       signal: signal ?? AbortSignal.timeout(15_000),
-      cache: "no-store",
+      redirect: "follow",
+      timeoutMs: 15_000,
     });
-    if (!response.ok) return [];
-    return parseMiawList(await response.text());
+    if (!response?.ok) return [];
+    return parseMiawList(response.text);
   } catch {
     return [];
   }
@@ -362,13 +363,13 @@ export async function miawSearch(query: string): Promise<CatalogueEntry[]> {
   if (hit && Date.now() - hit.at < SEARCH_TTL) return hit.items;
   let items: CatalogueEntry[] = [];
   try {
-    const response = await fetch(`${SITE}/api/search?q=${encodeURIComponent(q)}`, {
+    const response = await fetchText(`${SITE}/api/search?q=${encodeURIComponent(q)}`, {
       headers: { "User-Agent": UA, Accept: "application/json" },
-      signal: AbortSignal.timeout(12_000),
-      cache: "no-store",
+      redirect: "follow",
+      timeoutMs: 12_000,
     });
-    if (response.ok) {
-      const body = (await response.json()) as { data?: { titles?: MiawSearchHit[] } };
+    if (response?.ok) {
+      const body = JSON.parse(response.text) as { data?: { titles?: MiawSearchHit[] } };
       items = (body.data?.titles ?? [])
         .filter((item) => item.available !== false && Number(item.id) > 0)
         .map((item) => ({

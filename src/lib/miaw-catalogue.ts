@@ -17,6 +17,7 @@
  */
 
 import { COLLECTIONS, getDb } from "./mongodb";
+import { fetchText } from "./providers/types";
 
 const SITE = "https://miaw.tv";
 const UA =
@@ -67,7 +68,8 @@ function fetchOpts(signal?: AbortSignal) {
   return {
     headers: { "User-Agent": UA, Accept: "text/html,application/xml" },
     signal: signal ?? AbortSignal.timeout(FETCH_TIMEOUT),
-    cache: "no-store" as const,
+    redirect: "follow" as const,
+    timeoutMs: FETCH_TIMEOUT,
   };
 }
 
@@ -80,9 +82,9 @@ function parseSitemapUrl(url: string): { kind: "series" | "movie"; slug: string 
 
 /** Télécharge le sitemap et rend toutes les fiches (film + série). */
 export async function fetchMiawSitemap(signal?: AbortSignal): Promise<MiawEntry[]> {
-  const response = await fetch(`${SITE}/sitemap.xml`, fetchOpts(signal));
-  if (!response.ok) return [];
-  const xml = await response.text();
+  const response = await fetchText(`${SITE}/sitemap.xml`, fetchOpts(signal));
+  if (!response?.ok) return [];
+  const xml = response.text;
   const entries: MiawEntry[] = [];
   for (const block of xml.split("</url>")) {
     const loc = /<loc>([^<]+)<\/loc>/.exec(block)?.[1];
@@ -101,9 +103,9 @@ export async function fetchMiawSitemap(signal?: AbortSignal): Promise<MiawEntry[
  */
 export async function resolveMiawSlug(kind: "series" | "movie", slug: string, signal?: AbortSignal): Promise<number | null> {
   const url = kind === "movie" ? `${SITE}/film/${slug}` : `${SITE}/series/${slug}`;
-  const response = await fetch(url, fetchOpts(signal));
-  if (!response.ok) return null;
-  const html = (await response.text()).replace(/\\"/g, '"');
+  const response = await fetchText(url, fetchOpts(signal));
+  if (!response?.ok) return null;
+  const html = response.text.replace(/\\"/g, '"');
   // `"tmdbId"` apparaît aussi dans les sagas et les rails de la page
   // (Avengers, etc.). Seul `"target":{"kind":…,"tmdbId":…}` désigne la fiche :
   // il est unique et porte le bon type de média.
@@ -237,9 +239,9 @@ export async function listMiawRecent(options: { pages?: number; signal?: AbortSi
     const out: string[] = [];
     for (let page = 1; page <= pages; page += 1) {
       try {
-        const response = await fetch(`${SITE}${path}&page=${page}`, fetchOpts(options.signal));
-        if (!response.ok) continue;
-        const html = await response.text();
+        const response = await fetchText(`${SITE}${path}&page=${page}`, fetchOpts(options.signal));
+        if (!response?.ok) continue;
+        const html = response.text;
         for (const match of html.matchAll(/href="\/(series|film)\/([a-z0-9][a-z0-9-]{1,60})"/g)) {
           out.push(`${match[1] === "film" ? "movie" : "series"}:${match[2]}`);
         }

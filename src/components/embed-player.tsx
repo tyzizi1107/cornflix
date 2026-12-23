@@ -35,7 +35,7 @@ import { partyItemFromHref } from "@/lib/watch-party";
 import { useWatchParty } from "@/components/use-watch-party";
 import { WatchPartyPanel } from "@/components/watch-party-panel";
 import { cn } from "@/lib/utils";
-import { BROWSER_UA as BROWSER_UA_CLIENT } from "@/lib/providers/types";
+import { BROWSER_UA as BROWSER_UA_CLIENT } from "@/lib/providers/constants";
 
 
 

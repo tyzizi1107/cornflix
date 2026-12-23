@@ -6,6 +6,7 @@
  */
 import type { CalendarDay, CalendarEntry } from "./calendar";
 import { serverEnv } from "@/lib/server-env";
+import { fetchText } from "@/lib/providers/types";
 
 export const CALENDAR_DAYS = [
   "Lundi",
@@ -437,7 +438,7 @@ async function fetchMoviesAndSeriesForWeek(
 async function fetchFranimeCalendarEntries(resolve: (title: string) => TmdbMatch | Promise<TmdbMatch>): Promise<FranimeItem[]> {
   const out: FranimeItem[] = [];
   try {
-    const res = await fetch(FRANIME_CALENDAR, {
+    const res = await fetchText(FRANIME_CALENDAR, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
@@ -445,10 +446,11 @@ async function fetchFranimeCalendarEntries(resolve: (title: string) => TmdbMatch
         Referer: "https://franime.fr/",
         Origin: "https://franime.fr",
       },
-      signal: AbortSignal.timeout(15000),
+      redirect: "follow",
+      timeoutMs: 15_000,
     });
-    if (!res.ok) return out;
-    const data = await res.json();
+    if (!res?.ok) return out;
+    const data = JSON.parse(res.text);
     const rows = Array.isArray(data?.data) ? data.data : [];
     const uniqueTitles = [...new Set(rows.map((r: any) => String(r.title_anime ?? "").trim()).filter(Boolean))] as string[];
     const matches = new Map<string, TmdbMatch>();

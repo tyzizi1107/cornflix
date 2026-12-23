@@ -2,6 +2,7 @@ import type { AnimeSeason } from "./anime-types";
 import type { CatalogueEntry } from "./miaw-plan";
 import { readPageData } from "./miaw-page";
 import { catalogueCollection } from "./catalogue-db";
+import { fetchText } from "./providers/types";
 
 export type SeasonCopy = { checked: number; season: AnimeSeason };
 type Series = Pick<CatalogueEntry, "id" | "slug" | "tmdbId">;
@@ -66,9 +67,9 @@ export async function collectSeasons(site: string, series: CatalogueEntry, prefe
   const read = async (n?: number) => {
     const url = new URL("/series/" + series.slug, site);
     if (n) url.searchParams.set("saison", String(n));
-    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) });
-    if (!response.ok) return null;
-    return parseSeason(await response.text(), series, n);
+    const response = await fetchText(url.href, { redirect: "follow", signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]), timeoutMs: 12_000 });
+    if (!response?.ok) return null;
+    return parseSeason(response.text, series, n);
   };
   let added = 0;
   const save = async (page: ReturnType<typeof parseSeason>) => {

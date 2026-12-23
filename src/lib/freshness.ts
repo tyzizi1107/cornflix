@@ -26,6 +26,7 @@ import { COLLECTIONS } from "./mongodb";
 import { clearAnimeCaches, getAnimeDetail } from "./animes";
 import { refreshMiawCatalogue } from "./miaw-catalogue";
 import { refreshCalendarAvailable } from "./calendar-scraper";
+import { fetchText } from "./providers/types";
 
 const FRANIME_API = "https://api.franime.fr/api/";
 const ANIME_SAMA_PLANNING = "https://animes-sama.fr/planning";
@@ -132,9 +133,9 @@ export type FreshnessState = {
 
 async function fetchJson<T>(url: string, headers: Record<string, string>, timeoutMs: number): Promise<T | null> {
   try {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
-    if (!response.ok) return null;
-    return (await response.json()) as T;
+    const response = await fetchText(url, { headers, redirect: "follow", timeoutMs });
+    if (!response?.ok) return null;
+    return JSON.parse(response.text) as T;
   } catch {
     return null;
   }
@@ -219,13 +220,13 @@ export async function fetchAnimeSamaPlanning(): Promise<AnimeSamaNewEpisode[] | 
   let origin = "";
   for (const site of new Set([config?.site || "https://anime-sama.tv", ANIME_SAMA_PLANNING])) {
     try {
-      const response = await fetch(new URL("/planning", site), {
-        headers: ANIME_SAMA_HEADERS, signal: AbortSignal.timeout(8000), cache: "no-store",
+      const response = await fetchText(new URL("/planning", site).href, {
+        headers: ANIME_SAMA_HEADERS, redirect: "follow", timeoutMs: 8_000,
       });
-      if (!response.ok) continue;
-      html = await response.text();
+      if (!response?.ok) continue;
+      html = response.text;
       if (html.includes("planning-card")) {
-        origin = new URL(response.url).origin;
+        origin = new URL(response.url || site).origin;
         break;
       }
     } catch { /* essayer la seconde adresse */ }
@@ -316,14 +317,13 @@ export async function fetchAnimeSamaPlanning(): Promise<AnimeSamaNewEpisode[] | 
 /** Nombre d'épisodes publiés sur une page de saison Anime-Sama. */
 async function animeSamaEpisodeCount(url: string): Promise<number> {
   try {
-    const response = await fetch(url, {
+    const response = await fetchText(url, {
       headers: ANIME_SAMA_HEADERS,
-      signal: AbortSignal.timeout(12_000),
+      timeoutMs: 12_000,
       redirect: "follow",
-      cache: "no-store",
     });
-    if (!response.ok) return 0;
-    const html = await response.text();
+    if (!response?.ok) return 0;
+    const html = response.text;
     const raw = /window\.__EPISODE_NUMBERS\s*=\s*\[([^\]]*)\]/i.exec(html)?.[1];
     if (raw) {
       return raw.split(",").map((value) => Number(value.trim().replace(/^["']|["']$/g, ""))).filter((value) => Number.isFinite(value)).length;
