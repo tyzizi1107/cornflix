@@ -99,8 +99,7 @@ type AudioGraph = {
 
 function audioBoostLabel(value: number): string {
   if (value <= 1) return "Normal";
-  if (value === 1.5) return "+50 %";
-  return `×${String(value).replace(".", ",")}`;
+  return `+${Math.round((value - 1) * 100)} %`;
 }
 
 const HIDE_CONTROLS_MS = 3_000;
@@ -2187,9 +2186,9 @@ function EpisodePlayer({
                     label: audioBoostLabel(value),
                     hint: value === 1
                       ? "Volume d'origine"
-                      : value === 3
+                      : value >= 2.5
                         ? "Amplification maximale · risque de saturation"
-                        : `Son amplifié ${value === 1.5 ? "de 50 %" : `×${String(value).replace(".", ",")}`}`,
+                        : `Son amplifié de ${Math.round((value - 1) * 100)} %`,
                     active: Math.abs(audioBoost - value) < 0.01,
                   }))}
                   speeds={SPEED_STEPS.map((value) => ({

@@ -257,7 +257,7 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
                   data-choice="" aria-pressed={preferences.playerAudioBoost === boost}
                   className={cn("rounded-xl border px-2 py-2 text-xs font-bold transition", preferences.playerAudioBoost === boost ? "border-brand bg-brand text-white" : "border-line bg-bg text-ink hover:border-brand")}
                 >
-                  {boost === 1 ? "Normal" : `×${String(boost).replace(".", ",")}`}
+                  {boost === 1 ? "Normal" : `+${Math.round((boost - 1) * 100)} %`}
                 </button>
               ))}
             </div>
