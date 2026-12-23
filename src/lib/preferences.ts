@@ -34,7 +34,7 @@ export type Preferences = {
   playerControlsSize: "compact" | "normal" | "grand";
   /** Vitesse de lecture par défaut (1 = normale). */
   playerSpeed: number;
-  /** Amplification du son du lecteur (1 = normale, jusqu'à 2,5 = +150 %). */
+  /** Amplification du son du lecteur (1 = normale, jusqu'à 3 = maximum). */
   playerAudioBoost: number;
   reduceMotion: boolean;
   notifications: {
@@ -73,7 +73,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
 };
 
 /** Niveaux d'amplification proposés dans le lecteur et les préférences. */
-export const PLAYER_AUDIO_BOOST_LEVELS = [1, 1.5, 2, 2.5] as const;
+export const PLAYER_AUDIO_BOOST_LEVELS = [1, 1.5, 2, 3] as const;
 
 function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
@@ -81,9 +81,7 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
 
 function normalizeAudioBoost(value: unknown): number {
   const numeric = Number(value);
-  // Ancien niveau ×3 : on conserve l'intention en le ramenant au maximum actuel.
-  const migrated = Math.abs(numeric - 3) < 0.01 ? 2.5 : numeric;
-  return PLAYER_AUDIO_BOOST_LEVELS.find((level) => Math.abs(level - migrated) < 0.01) ?? 1;
+  return PLAYER_AUDIO_BOOST_LEVELS.find((level) => Math.abs(level - numeric) < 0.01) ?? 1;
 }
 
 const LEGACY_DEFAULT_ORDER = [

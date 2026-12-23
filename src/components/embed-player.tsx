@@ -99,6 +99,7 @@ type AudioGraph = {
 
 function audioBoostLabel(value: number): string {
   if (value <= 1) return "Normal";
+  if (value === 3) return "+150 %";
   return `+${Math.round((value - 1) * 100)} %`;
 }
 
@@ -2186,7 +2187,7 @@ function EpisodePlayer({
                     label: audioBoostLabel(value),
                     hint: value === 1
                       ? "Volume d'origine"
-                      : value >= 2.5
+                      : value === 3
                         ? "Amplification maximale · risque de saturation"
                         : `Son amplifié de ${Math.round((value - 1) * 100)} %`,
                     active: Math.abs(audioBoost - value) < 0.01,
