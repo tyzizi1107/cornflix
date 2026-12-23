@@ -25,6 +25,7 @@ import { episodeKey, resumeTarget } from "@/lib/resume";
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
 import { PlayerSettings, type SettingsChoice } from "@/components/player-settings";
+import { PlayerProgress } from "@/components/player-progress";
 import { capturePlayerFrame, PlayerGlass } from "@/components/player-glass";
 import { useLibrary } from "@/lib/library";
 
@@ -1796,7 +1797,6 @@ function EpisodePlayer({
     return Array.from(present);
   }, [streams]);
 
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   /** Saison réellement jouée : celle de l'URL. Elle ne suit pas le sélecteur du volet. */
   const playingSeason = isMovie ? undefined : seasons.find((item) => item.slug === activeSeasonSlug)
     ?? seasons.find((item) => item.slug === seasonName)
@@ -2054,20 +2054,14 @@ function EpisodePlayer({
       >
         {/* Progression sur toute la largeur, temps dans la rangée de commandes. */}
         <div className="px-4 sm:px-6" style={{ fontFamily: PLAYER_FONT }}>
-          <input
-            type="range"
-            min={0}
-            max={duration || 0}
-            step={0.1}
-            value={currentTime}
-            aria-label="Progression"
+          <PlayerProgress
+            videoRef={videoRef}
+            playableUrl={source?.masterUrl ?? source?.proxyUrl ?? null}
+            isHls={isHls}
+            duration={duration}
+            currentTime={currentTime}
             disabled={partyFollowing}
-            onChange={(event) => {
-              const video = videoRef.current;
-              if (video) video.currentTime = Number(event.target.value);
-            }}
-            style={{ ["--played" as string]: `${progressPercent}%` }}
-            className="player-progress"
+            formatTime={formatTime}
           />
         </div>
 
