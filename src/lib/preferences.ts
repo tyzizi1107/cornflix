@@ -34,6 +34,8 @@ export type Preferences = {
   playerControlsSize: "compact" | "normal" | "grand";
   /** Vitesse de lecture par défaut (1 = normale). */
   playerSpeed: number;
+  /** Amplification du son du lecteur (1 = normale, jusqu'à 3 = ×3). */
+  playerAudioBoost: number;
   reduceMotion: boolean;
   notifications: {
     announcements: boolean;
@@ -61,6 +63,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   playerResume: true,
   playerControlsSize: "normal",
   playerSpeed: 1,
+  playerAudioBoost: 1,
   reduceMotion: false,
   notifications: {
     announcements: true,
@@ -69,8 +72,16 @@ export const DEFAULT_PREFERENCES: Preferences = {
   },
 };
 
+/** Niveaux d'amplification proposés dans le lecteur et les préférences. */
+export const PLAYER_AUDIO_BOOST_LEVELS = [1, 1.5, 2, 3] as const;
+
 function asBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
+}
+
+function normalizeAudioBoost(value: unknown): number {
+  const numeric = Number(value);
+  return PLAYER_AUDIO_BOOST_LEVELS.find((level) => Math.abs(level - numeric) < 0.01) ?? 1;
 }
 
 const LEGACY_DEFAULT_ORDER = [
@@ -159,6 +170,7 @@ export function normalizePreferences(input: unknown): Preferences {
     playerResume: asBoolean(raw.playerResume, DEFAULT_PREFERENCES.playerResume),
     playerControlsSize: raw.playerControlsSize === "compact" || raw.playerControlsSize === "grand" ? raw.playerControlsSize : "normal",
     playerSpeed: [0.75, 1, 1.25, 1.5, 1.75, 2].includes(Number(raw.playerSpeed)) ? Number(raw.playerSpeed) : 1,
+    playerAudioBoost: normalizeAudioBoost(raw.playerAudioBoost),
     reduceMotion: asBoolean(raw.reduceMotion, DEFAULT_PREFERENCES.reduceMotion),
     notifications: {
       announcements: asBoolean(notifications.announcements, DEFAULT_PREFERENCES.notifications.announcements),

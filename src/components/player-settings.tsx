@@ -17,6 +17,7 @@ type SectionId =
   | "langue"
   | "source"
   | "qualite"
+  | "boost"
   | "vitesse"
   | "cadrage";
 
@@ -36,6 +37,7 @@ type SettingsPanelProps = {
   languages: SettingsChoice[];
   sources: SettingsChoice[];
   qualities: SettingsChoice[];
+  boosts: SettingsChoice[];
   framings: SettingsChoice[];
   speeds: SettingsChoice[];
   toggles: SettingsToggle[];
@@ -46,6 +48,7 @@ type SettingsPanelProps = {
   onPreviewSource?: (key: string) => void;
   onPreviewLanguage?: (key: string) => void;
   onQuality: (key: string) => void;
+  onBoost: (key: string) => void;
   onFraming: (key: string) => void;
   onSpeed: (key: string) => void;
   onToggle: (key: string) => void;
@@ -113,6 +116,12 @@ const SECTIONS: Section[] = [
     id: "qualite",
     label: "Qualité",
     value: (props) => activeLabel(props.qualities, "Automatique"),
+    group: "video",
+  },
+  {
+    id: "boost",
+    label: "Boost du son",
+    value: (props) => activeLabel(props.boosts, "Normal"),
     group: "video",
   },
   {
@@ -185,6 +194,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
   const sections = SECTIONS.filter((entry) => {
     if (entry.id === "source") return props.sources.length > 0;
     if (entry.id === "qualite") return props.hasQualities && props.qualities.length > 0;
+    if (entry.id === "boost") return props.boosts.length > 0;
     if (entry.id === "langue") return props.languages.length > 1;
     if (entry.id === "vitesse") return props.speeds.length > 0;
     if (entry.id === "cadrage") return props.framings.length > 0;
@@ -206,6 +216,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
     langue: props.languages,
     source: props.sources,
     qualite: props.qualities,
+    boost: props.boosts,
     cadrage: props.framings,
     vitesse: props.speeds,
   };
@@ -214,6 +225,7 @@ export function PlayerSettings(props: SettingsPanelProps) {
     langue: props.onLanguage,
     source: props.onSource,
     qualite: props.onQuality,
+    boost: props.onBoost,
     cadrage: props.onFraming,
     vitesse: props.onSpeed,
   };

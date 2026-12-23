@@ -40,6 +40,7 @@ type PreferencesApi = {
     reprendreLecture: boolean;
     tailleCommandes: Preferences["playerControlsSize"];
     vitesseLecture: Preferences["playerSpeed"];
+    boostAudio: Preferences["playerAudioBoost"];
   };
   animationsReduites: boolean;
   notifications: { annonces: boolean; nouveauxEpisodes: boolean; infolettre: boolean };
@@ -75,6 +76,7 @@ function preferencesVersApi(preferences: Preferences): PreferencesApi {
       reprendreLecture: preferences.playerResume,
       tailleCommandes: preferences.playerControlsSize,
       vitesseLecture: preferences.playerSpeed,
+      boostAudio: preferences.playerAudioBoost,
     },
     animationsReduites: preferences.reduceMotion,
     notifications: {
@@ -114,6 +116,7 @@ function preferencesDepuisApi(value: unknown): Preferences {
     playerResume: (raw.lecteur as Record<string, unknown> | undefined)?.reprendreLecture,
     playerControlsSize: (raw.lecteur as Record<string, unknown> | undefined)?.tailleCommandes,
     playerSpeed: (raw.lecteur as Record<string, unknown> | undefined)?.vitesseLecture,
+    playerAudioBoost: (raw.lecteur as Record<string, unknown> | undefined)?.boostAudio,
     reduceMotion: raw.animationsReduites,
     notifications: {
       announcements: notifications.annonces,

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Panel, PanelHeader, SaveButton, Toggle, type StatusMessage } from "@/components/account/ui";
 import { useAuth } from "@/components/auth/auth-provider";
-import { DEFAULT_PREFERENCES, type HomeSectionId, type HomeSectionPreference, type Preferences } from "@/lib/preferences";
+import { DEFAULT_PREFERENCES, PLAYER_AUDIO_BOOST_LEVELS, type HomeSectionId, type HomeSectionPreference, type Preferences } from "@/lib/preferences";
 import { HOME_SECTION_OPTIONS, type HomeSectionOption } from "@/lib/home-sections";
 import { SearchSelect } from "@/components/search-select";
 import { cn } from "@/lib/utils";
@@ -241,6 +241,23 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
                   className={cn("rounded-xl border px-3 py-2 text-xs font-bold transition", preferences.playerSpeed === speed ? "border-brand bg-brand text-white" : "border-line bg-bg text-ink hover:border-brand")}
                 >
                   {speed === 1 ? "Normale" : `${String(speed).replace(".", ",")}×`}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mt-4">
+            <p className="mb-1 text-sm font-bold text-ink">Boost du son</p>
+            <p className="mb-2 text-xs leading-relaxed text-muted">Amplifie le son au-delà de 100 % pour les vidéos trop faibles. Réglable aussi dans le menu du lecteur.</p>
+            <div className="grid grid-cols-4 gap-2">
+              {PLAYER_AUDIO_BOOST_LEVELS.map((boost) => (
+                <button
+                  key={boost}
+                  type="button"
+                  onClick={() => update("playerAudioBoost", boost)}
+                  data-choice="" aria-pressed={preferences.playerAudioBoost === boost}
+                  className={cn("rounded-xl border px-2 py-2 text-xs font-bold transition", preferences.playerAudioBoost === boost ? "border-brand bg-brand text-white" : "border-line bg-bg text-ink hover:border-brand")}
+                >
+                  {boost === 1 ? "Normal" : `×${String(boost).replace(".", ",")}`}
                 </button>
               ))}
             </div>
