@@ -120,7 +120,7 @@ const SECTIONS: Section[] = [
   },
   {
     id: "boost",
-    label: "Boost du son",
+    label: "Amplification du volume",
     value: (props) => activeLabel(props.boosts, "Normal"),
     group: "video",
   },

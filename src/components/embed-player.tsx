@@ -87,7 +87,7 @@ type Props = {
 /** Les vitesses proposées, du plus lent au plus rapide. */
 const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
-/** Boost du son conservé localement pour les visiteurs non connectés. */
+/** Amplification du volume conservée localement pour les visiteurs non connectés. */
 const AUDIO_BOOST_STORAGE_KEY = "cornflix-player-audio-boost";
 
 type AudioGraph = {
@@ -455,7 +455,7 @@ function EpisodePlayer({
   const [muted, setMuted] = useState(false);
   /** Vitesse de lecture : part de la préférence du compte, modifiable ici. */
   const [speed, setSpeed] = useState(1);
-  /** Boost du son : amplification Web Audio au-delà de 100 %. */
+  /** Amplification du volume : gain Web Audio au-delà de 100 %. */
   const [audioBoost, setAudioBoost] = useState(1);
   const audioBoostRef = useRef(1);
   const audioBoostChanged = useRef(false);
@@ -1443,7 +1443,7 @@ function EpisodePlayer({
   }, [user]);
 
   /**
-   * Change le boost du son et l'applique immédiatement. Le niveau est
+   * Change l'amplification du volume et l'applique immédiatement. Le niveau est
    * mémorisé sur le compte (ou en local pour un visiteur non connecté).
    */
   const changeAudioBoost = useCallback((value: number) => {

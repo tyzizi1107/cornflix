@@ -246,7 +246,7 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
             </div>
           </div>
           <div className="mt-4">
-            <p className="mb-1 text-sm font-bold text-ink">Boost du son</p>
+            <p className="mb-1 text-sm font-bold text-ink">Amplification du volume</p>
             <p className="mb-2 text-xs leading-relaxed text-muted">Amplifie le son au-delà de 100 % pour les vidéos trop faibles. Réglable aussi dans le menu du lecteur.</p>
             <div className="grid grid-cols-4 gap-2">
               {PLAYER_AUDIO_BOOST_LEVELS.map((boost) => (
