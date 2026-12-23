@@ -1,4 +1,4 @@
-import { audioIndex, singleVersion } from "../audio-language";
+import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-language";
 /**
  * Adaptateur des providers : interroge toutes les sources compatibles en
  * parallèle (une par média : animes, films, séries), chacune avec son propre
@@ -677,8 +677,15 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       // La VOSTFR doit venir d'un lecteur annoncé comme tel sur le site.
       // Une piste audio étrangère seule ne prouve jamais l'existence de sous-titres.
       if (stream.language === "vostfr" && (stream.needsTrackProof || singleVersion(codes) === "vf")) continue;
-      // Certains lecteurs annoncent à tort une VF. Garder la preuve audio.
-      if (stream.language === "vf" && audioIndex(codes, "vf") < 0) continue;
+      // Certains lecteurs annoncent à tort une VF : on garde la preuve audio
+      // quand le provider ne nomme pas la langue, et on écarte tout flux dont
+      // les pistes déclarées contredisent le français. En revanche, beaucoup
+      // de masters HLS/MP4 valides (Blink, uqload, directs) n'annoncent aucune
+      // piste audio : les exiger faisait disparaître leur VF de la réponse.
+      if (stream.language === "vf" && (
+        contradictsFrenchAudio(codes)
+        || (stream.needsTrackProof && audioIndex(codes, "vf") < 0)
+      )) continue;
       // Dédoublonnage : même URL de média, ou même média + langue déjà couverts.
       // On ne déduplique PAS sur le premier label du CDN : deux lecteurs
       // distincts (uqload `_n` et ansembed `_n`) peuvent partager le même CDN

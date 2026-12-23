@@ -3,7 +3,7 @@ import { impersonateRequest } from "../impersonate";
 import { readPageData } from "../miaw-page";
 import { resolveProviderStream, unpackScripts, masterAudioTracks } from "./resolvers";
 import { playlistVideoCodec, resolveHeiwaStreams } from "./miaw-extra";
-import { BASE_HEADERS, BROWSER_UA, fetchText, normalizeTitle, hasCompatibleReleaseYear, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+import { BASE_HEADERS, BROWSER_UA, fetchText, hostRequiresImpersonation, normalizeTitle, hasCompatibleReleaseYear, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 const SITE = "https://miaw.tv";
 const MOVIEZ = "https://api.moviez.ac";
@@ -90,26 +90,28 @@ function parseBlinkMp4(bytes: Buffer, contentRange: string, url: string) {
  * sinon tous les lecteurs Blink (souvent la seule VF d'un film) disparaissent.
  */
 async function resolveBlinkMp4(pageUrl: string, signal: AbortSignal) {
-  const request = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
   const headers = { Accept: "video/mp4", Range: "bytes=0-8191" };
-  try {
-    const response = await fetch(pageUrl, { signal: request, cache: "no-store", headers });
-    if (![401, 403, 429, 451, 503].includes(response.status)) {
-      try {
-        if (response.status !== 206) return null;
-        const bytes = Buffer.from(await response.arrayBuffer());
-        return parseBlinkMp4(bytes, response.headers.get("content-range") ?? "", response.url);
-      } finally {
-        if (!response.bodyUsed) await response.body?.cancel();
+  if (!hostRequiresImpersonation(pageUrl)) {
+    const request = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+    try {
+      const response = await fetch(pageUrl, { signal: request, cache: "no-store", headers });
+      if (![401, 403, 429, 451, 503].includes(response.status)) {
+        try {
+          if (response.status !== 206) return null;
+          const bytes = Buffer.from(await response.arrayBuffer());
+          return parseBlinkMp4(bytes, response.headers.get("content-range") ?? "", response.url);
+        } finally {
+          if (!response.bodyUsed) await response.body?.cancel();
+        }
       }
+      try { await response.body?.cancel(); } catch { /* réponse bloquée */ }
+    } catch {
+      // Réseau ou timeout : on tente quand même l'empreinte navigateur.
     }
-    try { await response.body?.cancel(); } catch { /* réponse bloquée */ }
-  } catch {
-    return null;
   }
   const relayed = await impersonateRequest(pageUrl, {
     headers,
-    timeoutMs: 6000,
+    timeoutMs: 8000,
     signal,
     followRedirects: true,
   });

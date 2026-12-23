@@ -563,9 +563,12 @@ export async function resolveProviderStream(
       qualities: stream.qualities ?? [], tracks: stream.tracks,
     };
     if (directType === "hls" && stream.language === "vf" && !stream.tracks?.audioLanguages?.length) {
+      // Lire le master sert à connaître ses vraies pistes audio/sous-titres.
+      // Un échec réseau ou un refus ne doit pas jeter le flux : le proxy
+      // saura peut-être le lire, et beaucoup de masters n'ont de toute façon
+      // pas de piste `EXT-X-MEDIA:TYPE=AUDIO`.
       const master = await fetchText(stream.url, { headers, signal, redirect: "follow", timeoutMs: 4_000 });
-      if (master) {
-        if (!master.ok || !master.text.includes("#EXTM3U")) return null;
+      if (master?.ok && master.text.includes("#EXTM3U")) {
         const qualities = masterQualities(master.text);
         const audio = playlistAudioTracks(master.text);
         if (qualities.length) direct.qualities = qualities;

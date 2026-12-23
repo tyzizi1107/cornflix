@@ -235,6 +235,46 @@ export function cookieHeaderFor(url: string): string {
 const IMPERSONATE_STATUSES = new Set([401, 403, 429, 451, 503]);
 
 /**
+ * Hôtes connus pour refuser l'empreinte TLS de Node depuis cette machine.
+ *
+ * Une fois qu'un hôte a répondu 403/503 à `fetch` puis que l'empreinte
+ * navigateur a fonctionné, on s'en souvient quelques minutes : les appels
+ * suivants (API de recherche, page de lecture, lecteurs Blink…) partent
+ * directement par `curl-impersonate` au lieu de payer un aller-retour 403
+ * supplémentaire à chaque requête. Sur Render, cela divise le temps de
+ * résolution Miaw et évite que les providers expirent avant de publier leur VF.
+ */
+const IMPERSONATE_HOST_TTL_MS = 10 * 60_000;
+const impersonationHosts = new Map<string, number>();
+
+function hostKeyOf(url: string): string | null {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function hostRequiresImpersonation(url: string): boolean {
+  const host = hostKeyOf(url);
+  if (!host) return false;
+  const until = impersonationHosts.get(host);
+  if (until === undefined) return false;
+  if (Date.now() >= until) {
+    impersonationHosts.delete(host);
+    return false;
+  }
+  return true;
+}
+
+function rememberImpersonationHost(url: string): void {
+  const host = hostKeyOf(url);
+  if (!host) return;
+  impersonationHosts.set(host, Date.now() + IMPERSONATE_HOST_TTL_MS);
+  if (impersonationHosts.size > 128) impersonationHosts.delete(impersonationHosts.keys().next().value!);
+}
+
+/**
  * `fetch` avec timeout et en-têtes par défaut ; null en cas d'échec.
  *
  * En production (Render, IP datacenter), Cloudflare répond parfois 403
@@ -256,19 +296,7 @@ export async function fetchText(
       ...(jarCookie ? { Cookie: jarCookie } : {}),
       ...(headers as Record<string, string> | undefined),
     };
-    const response = await fetch(url, {
-      ...rest,
-      signal,
-      redirect: rest.redirect ?? "manual",
-      headers: requestHeaders,
-      cache: "no-store",
-    });
-    if (process.env.PROVIDER_DEBUG === "1" && [401, 403, 429, 451, 503].includes(response.status)) {
-      console.warn(`[providers:http] ${new URL(url).hostname} HTTP ${response.status}`);
-    }
-    absorbCookies(url, response);
-    const body = await response.text();
-    if (IMPERSONATE_STATUSES.has(response.status)) {
+    const relay = async () => {
       const relayed = await impersonateRequest(url, {
         method: rest.method,
         headers: requestHeaders,
@@ -277,19 +305,39 @@ export async function fetchText(
         signal,
         followRedirects: rest.redirect === "follow",
       });
-      if (relayed) {
-        if (process.env.PROVIDER_DEBUG === "1") {
-          console.warn(`[providers:http] ${new URL(url).hostname} empreinte navigateur → HTTP ${relayed.status}`);
-        }
-        absorbCookieLines(url, relayed.setCookies);
-        return {
-          ok: relayed.status >= 200 && relayed.status < 300,
-          status: relayed.status,
-          text: relayed.text,
-          url: relayed.finalUrl || url,
-          location: relayed.headers.location ?? null,
-        };
+      if (!relayed) return null;
+      if (relayed.status >= 200 && relayed.status < 400) rememberImpersonationHost(url);
+      if (process.env.PROVIDER_DEBUG === "1") {
+        console.warn(`[providers:http] ${new URL(url).hostname} empreinte navigateur → HTTP ${relayed.status}`);
       }
+      absorbCookieLines(url, relayed.setCookies);
+      return {
+        ok: relayed.status >= 200 && relayed.status < 300,
+        status: relayed.status,
+        text: relayed.text,
+        url: relayed.finalUrl || url,
+        location: relayed.headers.location ?? null,
+      };
+    };
+    if (hostRequiresImpersonation(url)) {
+      const relayed = await relay();
+      if (relayed) return relayed;
+    }
+    const response = await fetch(url, {
+      ...rest,
+      signal,
+      redirect: rest.redirect ?? "manual",
+      headers: requestHeaders,
+      cache: "no-store",
+    });
+    if (process.env.PROVIDER_DEBUG === "1" && IMPERSONATE_STATUSES.has(response.status)) {
+      console.warn(`[providers:http] ${new URL(url).hostname} HTTP ${response.status}`);
+    }
+    absorbCookies(url, response);
+    const body = await response.text();
+    if (IMPERSONATE_STATUSES.has(response.status)) {
+      const relayed = await relay();
+      if (relayed) return relayed;
     }
     return {
       ok: response.ok,

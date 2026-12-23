@@ -65,6 +65,7 @@ type HeiwaJeton = { challenge?: string; bits?: number };
  * (VF + VOSTFR) ne relancent pas le PoW pour rien.
  */
 const heiwaLinksCache = new Map<string, { at: number; links: HeiwaLink[] }>();
+const heiwaLinksInflight = new Map<string, Promise<HeiwaLink[]>>();
 const heiwaStreamsCache = new Map<string, { at: number; streams: MiawExtraStream[] }>();
 const heiwaInflight = new Map<string, Promise<MiawExtraStream[]>>();
 
@@ -126,17 +127,23 @@ async function heiwaLinks(
   const url = `${HEIWA_SITE}/api/v1/media/${kind}/${encodeURIComponent(tmdbId)}/links${query}`;
   const cached = heiwaLinksCache.get(url);
   if (cached && Date.now() - cached.at < 60_000) return cached.links;
-  const response = await fetchText(url, { headers: heiwaApiHeaders(), signal, timeoutMs: 4_500 });
-  if (!response?.ok) return [];
-  try {
-    const payload = JSON.parse(response.text) as HeiwaLinksPayload;
-    const links = Array.isArray(payload.links) ? payload.links : [];
-    heiwaLinksCache.set(url, { at: Date.now(), links });
-    if (heiwaLinksCache.size > 128) heiwaLinksCache.delete(heiwaLinksCache.keys().next().value!);
-    return links;
-  } catch {
-    return [];
-  }
+  const pending = heiwaLinksInflight.get(url);
+  if (pending) return pending;
+  const task = (async () => {
+    const response = await fetchText(url, { headers: heiwaApiHeaders(), signal, timeoutMs: 4_500 });
+    if (!response?.ok) return [];
+    try {
+      const payload = JSON.parse(response.text) as HeiwaLinksPayload;
+      const links = Array.isArray(payload.links) ? payload.links : [];
+      heiwaLinksCache.set(url, { at: Date.now(), links });
+      if (heiwaLinksCache.size > 128) heiwaLinksCache.delete(heiwaLinksCache.keys().next().value!);
+      return links;
+    } catch {
+      return [];
+    }
+  })().finally(() => heiwaLinksInflight.delete(url));
+  heiwaLinksInflight.set(url, task);
+  return task;
 }
 
 async function heiwaPlay(
