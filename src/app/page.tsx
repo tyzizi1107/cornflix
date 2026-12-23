@@ -1,32 +1,62 @@
+import { watchSourceDetail } from "@/lib/watch-data";
 import { HeroPlaceholder } from "@/components/page-placeholders";
-import { Suspense, type ReactNode } from "react";
+import { Suspense } from "react";
 import { HomeRanking } from "@/components/home-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
+import { homePins } from "@/lib/miaw-plan";
 import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
 import { ContinueWatching } from "@/components/continue-watching";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
-import { HomePromo } from "@/components/home-promo";
+import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
 import { RecentEpisodes } from "@/components/recent-episodes";
 import { SectionRow } from "@/components/section-row";
 import { classifyMediaType, isFilm, firstPlayable, watchHref, type AnimeSummary } from "@/lib/anime-types";
-import { catalogueBrowserData, getAnimeDetail, getHomeData } from "@/lib/animes";
+import { catalogueBrowserData, getHomeData } from "@/lib/animes";
 import { shelfSectionId, type HomeSectionId } from "@/lib/home-sections";
 import { unstable_cache } from "next/cache";
 
 export const dynamic = "force-dynamic";
 
+const cachedPins = unstable_cache(homePins, ["home-pins"], {
+  revalidate: 300, tags: ["home-layout", "home-data"],
+});
+
 export default async function HomePage() {
-  const [home, layout, catalogue] = await Promise.all([
-    getHomeData(),
-    cachedHomeLayout().catch(() => emptyLayout),
-    catalogueBrowserData().catch(() => ({ items: [] as AnimeSummary[] })),
-  ]);
+  const [home, layout] = await Promise.all([getHomeData(), cachedHomeLayout().catch(() => emptyLayout)]);
+  const pending = cachedShelves(home, layout);
+  let pins = await cachedPins(layout.hero).catch(() => []);
+  if (pins.length !== layout.hero.length) {
+    const { items } = await catalogueBrowserData().catch(() => ({ items: [] as AnimeSummary[] }));
+    pins = layout.hero.flatMap(id => items.find(item => item.id === id) ?? []);
+  }
+  return (
+    <main className="overflow-hidden pb-20">
+      <Suspense fallback={<HeroPlaceholder />}>
+        <HomeHero pool={home.heroPool ?? home.featured ?? home.trending} pins={pins} />
+      </Suspense>
+      <Suspense fallback={<div className="mx-auto mt-8 h-48 w-[92%] rounded-xl bg-black" />}>
+        <Shelves home={home} layout={layout} pending={pending} />
+      </Suspense>
+    </main>
+  );
+}
+
+type Home = Awaited<ReturnType<typeof getHomeData>>;
+type Row = { title: string; items: AnimeSummary[]; href?: string };
+
+// Seules les cartes visibles sont conservées dans le cache disque de Next.
+// Les données du compte et la reprise de lecture restent côté client.
+const cachedShelves = unstable_cache(selectShelves, ["home-shelves-v1"], {
+  revalidate: 300, tags: ["home-layout", "home-data"],
+});
+
+async function selectShelves(home: Home, layout: typeof emptyLayout) {
+  const catalogue = await catalogueBrowserData();
   const byId = new Map(catalogue.items.map((item) => [item.id, item]));
   const resolve = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
-  const pins = resolve(layout.hero);
   const ranked = (catalogue.items.length ? catalogue.items : home.trending)
     .filter((item) => item.affiche && item.score > 0)
     .sort((a, b) => b.score - a.score);
@@ -48,15 +78,8 @@ export default async function HomePage() {
   const titleFor = (id: HomeSectionId, fallback: string) => explicitTitle(id) ?? fallback;
   const customIds = (id: HomeSectionId) => sectionMap.get(id)?.ids ?? [];
   const used = new Set([...groups.flatMap((group) => group.items), ...home.recent].map((item) => item.id));
-  function shelf(title: string, items: AnimeSummary[], href?: string) {
-    if (!items.length) return null;
-    return (
-      <SectionRow title={title} href={href}>
-        {items.map((anime) => (
-          <AnimeCard key={anime.id} anime={anime} />
-        ))}
-      </SectionRow>
-    );
+  function shelf(title: string, items: AnimeSummary[], href?: string): Row | null {
+    return items.length ? { title, items, href } : null;
   }
   function discover(title: string, matches: (item: AnimeSummary) => boolean, href?: string) {
     const picks = ranked.filter((item) => !used.has(item.id) && matches(item)).slice(0, 12);
@@ -105,7 +128,7 @@ export default async function HomePage() {
       matches: (item) => item.genres.some((g) => /famil/i.test(g)),
     },
   ];
-  const discoverSections: Record<string, ReactNode> = {};
+  const discoverSections: Record<string, Row> = {};
   for (const def of discoverDefs) {
     const title = titleFor(def.id, def.title);
     const custom = customIds(def.id);
@@ -120,7 +143,7 @@ export default async function HomePage() {
     const content = discover(title, def.matches, def.href);
     if (content) discoverSections[def.id] = content;
   }
-  const shelfSections: Record<string, ReactNode> = {};
+  const shelfSections: Record<string, Row> = {};
   for (const row of layout.shelves) {
     const items = resolve(row.ids);
     const content = row.enabled ? shelf(row.title, items) : null;
@@ -129,12 +152,29 @@ export default async function HomePage() {
   const trendingCustom = resolve(customIds("trending"));
   const promoCustom = resolve(customIds("promo"));
   const calendarCustom = resolve(customIds("calendar"));
-  return (
-    <main className="overflow-hidden pb-20">
-      <Suspense fallback={<HeroPlaceholder />}>
-        <HomeHero pool={home.heroPool ?? home.featured ?? home.trending} pins={pins} />
-      </Suspense>
+  return { groups, trendingCustom, promoCustom, calendarCustom, tiles: promoTiles(ranked),
+    rows: { ...discoverSections, ...shelfSections } };
+}
 
+async function Shelves({ home, layout, pending }: {
+  home: Home;
+  layout: typeof emptyLayout;
+  pending: ReturnType<typeof selectShelves>;
+}) {
+  const { groups, trendingCustom, promoCustom, calendarCustom, tiles, rows } = await pending;
+  const explicitTitle = (id: HomeSectionId) => layout.sections.find(section => section.id === id)?.title?.trim() || undefined;
+  const titleFor = (id: HomeSectionId, fallback: string) => explicitTitle(id) ?? fallback;
+  function shelf(title: string, items: AnimeSummary[], href?: string) {
+    if (!items.length) return null;
+    return (
+      <SectionRow title={title} href={href}>
+        {items.map((anime) => (
+          <AnimeCard key={anime.id} anime={anime} />
+        ))}
+      </SectionRow>
+    );
+  }
+  return (
       <HomeSections
         layoutSections={layout.sections}
         sections={{
@@ -143,18 +183,16 @@ export default async function HomePage() {
             : <HomeRanking groups={groups} title={titleFor("trending", "Top 10 des mieux notés")} />,
           promo: promoCustom.length
             ? shelf(titleFor("promo", "Explorer par genre"), promoCustom)
-            : <HomePromo animes={ranked} title={titleFor("promo", "Explorer par genre")} />,
+            : <HomePromo tiles={tiles} title={titleFor("promo", "Explorer par genre")} />,
           calendar: calendarCustom.length
             ? shelf(titleFor("calendar", "Calendrier du jour"), calendarCustom)
             : <CalendarTeaser title={explicitTitle("calendar")} />,
           recentEpisodes: <RecentEpisodes title={titleFor("recentEpisodes", "Derniers épisodes ajoutés")} />,
           recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
           continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre la lecture")} />,
-          ...discoverSections,
-          ...shelfSections,
+          ...Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, shelf(row.title, row.items, row.href)])),
         }}
       />
-    </main>
   );
 }
 
@@ -178,7 +216,7 @@ async function HomeHero({ pool, pins }: { pool: AnimeSummary[]; pins: AnimeSumma
 // Les données de reprise sont lues côté client. Le cache ne contient que les fiches publiques.
 const heroItem = unstable_cache(
   async (anime: AnimeSummary): Promise<HeroItem> => {
-    const detail = await getAnimeDetail(anime.id);
+    const detail = await watchSourceDetail(anime.id);
     const playable = detail ? firstPlayable(detail) : null;
     return {
       anime: detail
@@ -197,13 +235,15 @@ const heroItem = unstable_cache(
         : anime,
       // Les saisons voyagent avec l'élément : le hero retrouve ainsi
       // l'épisode déjà commencé pour proposer « Reprendre ».
-      seasons: detail?.index ?? [],
+      seasons: detail?.index.map(({ name, slug, episodes }) => ({
+        name, slug, episodes: episodes.map(({ number, hasVo, hasVf }) => ({ number, hasVo, hasVf })),
+      })) ?? [],
       playHref:
         playable && detail
           ? watchHref(detail.id, playable.season.slug, playable.episode.number, playable.language)
           : undefined,
     };
   },
-  ["home-hero-item-v1"],
+  ["home-hero-item-v2"],
   { revalidate: 300, tags: ["home-data"] },
 );

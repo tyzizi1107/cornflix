@@ -242,14 +242,20 @@ export function MovieLoading() {
 export function PartyLoading() {
   return (
     <Frame>
-      <div className="grid gap-8 rounded-[2rem] bg-panel p-6 sm:p-10 lg:grid-cols-[1fr_390px] lg:p-14">
-        <div className="h-52 rounded-2xl bg-black" />
-        <div className="h-52 rounded-2xl bg-black" />
+      <div className="space-y-4">
+        <div className="h-11 w-56 rounded bg-black" />
+        <div className="h-4 w-[min(100%,520px)] rounded bg-black" />
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        {Array.from({ length: 2 }, (_, index) => (
+          <div key={index} className="flex h-[270px] flex-col justify-between rounded-[24px] border border-line bg-panel p-5 sm:p-8">
+            <div className="space-y-3"><div className="h-7 w-48 rounded bg-black" /><div className="h-4 w-3/4 rounded bg-black" /></div>
+            <div className="h-12 rounded-xl bg-black" />
+          </div>
+        ))}
       </div>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-        {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className="aspect-[2/3] rounded-xl bg-black" />
-        ))}
+        {Array.from({ length: 8 }, (_, i) => <div key={i} className="aspect-[2/3] rounded-xl bg-black" />)}
       </div>
     </Frame>
   );

@@ -3,10 +3,10 @@
  *
  * Le lecteur ne peut pas les deviner. On croise donc deux choses :
  *
- * 1. **Le générique de fin** se trouve dans les sous-titres qu'on récupère
- *    déjà (`lib/subtitles/thesubtitledb.ts`) : les cartons « À suivre »,
- *    « Générique », « Ending »… ou une plage de 40 s sans réplique après la
- *    20e minute. C'est la mesure la plus fiable, elle vient du fichier même.
+ * 1. **Le générique de fin** se trouve dans les sous-titres du flux : les
+ *    cartons « À suivre », « Générique », « Ending »… ou une plage de 40 s
+ *    sans réplique après la 20e minute. C'est la mesure la plus fiable, elle
+ *    vient du fichier même.
  * 2. **L'ouverture**, quand elle est connue, vient d'AniList : son API publique
  *    donne pour beaucoup d'animes le début et la fin du générique d'ouverture
  *    en secondes, épisode par épisode (une série peut changer d'opening en

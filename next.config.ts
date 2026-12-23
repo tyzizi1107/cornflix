@@ -3,6 +3,7 @@ import type { NextConfig } from "next";
 import pageCache from "./src/lib/page-cache.json";
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ["192.168.1.24"],
   /**
    * `mongodb` est un paquet Node (net, crypto, os…) : il ne doit jamais être
    * embarqué par le bundler. Sans ça, `next dev` échoue au chargement de

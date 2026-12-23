@@ -1,3 +1,4 @@
+import { readPageData } from "./miaw-page";
 import { COLLECTIONS, getDb } from "./mongodb";
 import type { CatalogueEntry } from "./miaw-plan";
 import { getProviderConfig } from "./providers/config";
@@ -10,15 +11,6 @@ type Episode = {
   image: string | null;
   type: "anime" | "serie";
 };
-
-export function readPageData(html: string) {
-  // Les fragments Next peuvent être coupés en plein milieu d’une carte.
-  let data = "";
-  for (const match of html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)) {
-    try { data += JSON.parse(match[1]); } catch { /* fragment incomplet */ }
-  }
-  return data;
-}
 
 export function parseHomeUpdates(html: string) {
   const data = readPageData(html);

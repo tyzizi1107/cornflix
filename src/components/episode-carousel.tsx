@@ -7,7 +7,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { ScrollRow } from "@/components/scroll-row";
 import { watchHref, type SeasonIndex } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
-import { PosterImage } from "./poster-image";
+import { SeasonPosters } from "./season-posters";
 import { SearchIcon, CloseIcon, CheckIcon } from "./icons";
 import { normalizeTitle } from "@/lib/title-search";
 import { remainingTime } from "@/lib/utils";
@@ -115,55 +115,6 @@ export function EpisodeCarousel({ animeId, seasons, language }: Props) {
           <SeasonRow key={season.slug} animeId={animeId} season={season} preferredLanguage={language} complete={complete} />
         ))}
       </div>
-    </section>
-  );
-}
-
-function SeasonPosters({ seasons, focused, onSelect }: {
-  seasons: SeasonIndex[];
-  focused?: string;
-  onSelect: (slug: string) => void;
-}) {
-  const active = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const card = active.current;
-    const row = card?.parentElement;
-    if (!card || !row) return;
-    const bounds = row.getBoundingClientRect();
-    const rect = card.getBoundingClientRect();
-    if (rect.left < bounds.left || rect.right > bounds.right) {
-      row.scrollLeft += rect.left - bounds.left - (bounds.width - rect.width) / 2;
-    }
-  }, [focused]);
-
-  return (
-    <section aria-label="Saisons" className="mt-9">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Saisons</h2>
-        <button type="button" onClick={() => onSelect("all")} aria-pressed={!focused}
-          className="text-sm font-semibold text-muted hover:text-white aria-pressed:text-brand-2">
-          Toutes les saisons
-        </button>
-      </div>
-      <ScrollRow label="les saisons" mobileGutter className="py-1">
-        {seasons.map((season, index) => {
-          const selected = focused === season.slug;
-          const match = /^(?:Saison\s*|S)(\d+)\b\s*[-–—:]?\s*/i.exec(season.name);
-          const title = match ? season.name.slice(match[0].length) : season.name;
-          const label = `Saison ${match ? Number(match[1]) : index + 1}`;
-          return (
-            <button type="button" key={season.slug} ref={selected ? active : null}
-              aria-pressed={selected} onClick={() => onSelect(season.slug)}
-              className="group/season w-28 shrink-0 snap-start self-start rounded-xl text-left sm:w-36 lg:w-40">
-              <span className="relative block aspect-[2/3] overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
-                <PosterImage src={season.affiche || null} alt="" className="object-contain!" />
-              </span>
-              <span className="mt-3 block text-sm font-bold group-aria-pressed/season:text-brand-2 sm:text-base">{label}</span>
-              {title && <span className="block truncate text-xs text-muted sm:text-sm" title={title}>{title}</span>}
-            </button>
-          );
-        })}
-      </ScrollRow>
     </section>
   );
 }

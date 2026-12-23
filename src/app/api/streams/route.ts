@@ -1,10 +1,68 @@
 import { NextResponse } from "next/server";
-import { watchDetail } from "@/lib/watch-data";
+import { watchSourceDetail, watchTitles } from "@/lib/watch-data";
 import { parseCatalogId } from "@/lib/animes";
-import { getStreams, type StreamQuery } from "@/lib/providers";
+import { orderStreams } from "@/lib/providers/stream-order";
+import { getStreams, type StreamQuery, type ReadyStream, type StreamsResponse } from "@/lib/providers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+type Listener = (items: ReadyStream[]) => void;
+type Lookup = {
+  result: Promise<StreamsResponse | null>;
+  listeners: Set<Listener>;
+  preview?: ReadyStream[];
+  expires: number;
+};
+
+// Les adresses signées sont temporaires. Mutualiser seulement les recherches
+// identiques et ne conserver ni erreur ni réponse vide.
+const recent = new Map<string, Lookup>();
+async function progressiveStreams(query: StreamQuery, notify: Listener, signal: AbortSignal) {
+  const { seasons, force, preferLanguage, sourceOrder, ...params } = query;
+  const parsed = parseCatalogId(query.id);
+  const key = JSON.stringify({
+    ...params,
+    id: parsed && !parsed.documentId ? `${parsed.mediaType}-${parsed.tmdbId}` : query.id,
+  });
+  const forCaller = (items: ReadyStream[]) => orderStreams(items, { preferLanguage, sourceOrder });
+  const listener: Listener = items => notify(forCaller(items));
+  const now = Date.now();
+  for (const [k, item] of recent) if (item.expires <= now) recent.delete(k);
+  if (force) recent.delete(key);
+  let lookup = recent.get(key);
+  if (!lookup) {
+    const listeners = new Set<Listener>();
+    const entry: Lookup = {
+      listeners, expires: now + 45_000,
+      result: getStreams({ ...query, preferLanguage: null, sourceOrder: null }, items => {
+        entry.preview = items;
+        for (const listener of listeners) listener(items);
+      }),
+    };
+    recent.set(key, entry);
+    if (recent.size > 24) recent.delete(recent.keys().next().value!);
+    const forget = () => { if (recent.get(key) === entry) recent.delete(key); };
+    entry.result.then(result => {
+      entry.preview = undefined;
+      if (!result?.streams.length) forget();
+      else entry.expires = Date.now() + 45_000;
+    }, forget);
+    lookup = entry;
+  }
+  const active = lookup;
+  const remove = () => { active.listeners.delete(listener); };
+  if (!signal.aborted) {
+    active.listeners.add(listener);
+    signal.addEventListener("abort", remove, { once: true });
+    if (active.preview) listener(active.preview);
+  }
+  try {
+    const result = await active.result;
+    return result ? { ...result, streams: forCaller(result.streams) } : null;
+  }
+  finally { remove(); signal.removeEventListener("abort", remove); }
+}
 
 /**
  * GET /api/streams?id=tv-123&season=1&episode=3
@@ -58,7 +116,8 @@ export async function GET(request: Request) {
   try {
     // Toujours avec l'identifiant CANONIQUE : la table des numéros peut se
     // remplir pendant la requête, et un `954` lu trop tôt désignerait `tv-954`.
-    const detail = await watchDetail(canonicalId);
+    void watchTitles(canonicalId).catch(() => undefined);
+    const detail = await watchSourceDetail(canonicalId);
     // Les épisodes TMDB portent désormais leur numéro de SÉRIE (One Piece :
     // S23E1 = 1156). C'est la seule source fiable : le résolveur maison
     // retombait sur le numéro affiché pour les saisons en dessous de 1000.
@@ -67,8 +126,8 @@ export async function GET(request: Request) {
     // Les épisodes sont numérotés en continu (196, 197…) : on cible la
     // position dans la saison, pas le numéro affiché.
     const position = Math.max(1, episode);
-    const wantedEpisodeData = wantedSeasonData?.episodes[position - 1]
-      ?? wantedSeasonData?.episodes.find((item) => item.number === episode);
+    const wantedEpisodeData = wantedSeasonData?.episodes.find((item) => item.number === episode)
+      ?? wantedSeasonData?.episodes[position - 1];
     const fromTmdb = Number(wantedEpisodeData?.absoluteNumber);
     if (process.env.PROVIDER_DEBUG === "1") console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
       "| slug:", wantedSeasonData?.slug,
@@ -89,8 +148,10 @@ export async function GET(request: Request) {
     seasonLengths = seasonsForLayout.map((item) => item.episodes.length);
     total = seasonLengths.reduce((sum, length) => sum + length, 0);
   } catch {
-    absoluteEpisode = null;
+    absoluteEpisode = remake ? remake.start + Math.max(1, episode) - 1
+      : Number.isFinite(requestedAbsoluteEpisode) && requestedAbsoluteEpisode > 0 ? requestedAbsoluteEpisode : null;
   }
+  if (absoluteEpisode === null && canonicalId.startsWith("movie-")) absoluteEpisode = 1;
   // Les lecteurs attendent une numérotation ABSOLUE continue (One Piece : la saga
   // « Elbaf » = épisodes 1156…1180), différente des numéros des données
   // d'épisode de `anime-seasons`. Un numéro affiché ≥ 1000 est déjà absolu ;
@@ -134,7 +195,7 @@ export async function GET(request: Request) {
             if (!cancelled) output.enqueue(encoder.encode(JSON.stringify(payload) + "\n"));
           };
           try {
-            const result = await getStreams(query, streams => send({ streams, partial: true }));
+            const result = await progressiveStreams(query, streams => send({ streams, partial: true }), request.signal);
             send(result ?? { streams: [] });
           } catch {
             send({ error: "Sources temporairement indisponibles.", streams: [] });

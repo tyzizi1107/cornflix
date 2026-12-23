@@ -4,6 +4,10 @@ import { remainingTime } from "@/lib/utils";
 import { PosterImage } from "@/components/poster-image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
+import { warmWatch } from "@/lib/warm-watch";
+import { episodeKey as savedEpisodeKey, resumeTarget } from "@/lib/resume";
 import { FigPlayIcon } from "@/components/figma-icons";
 import { SectionRow } from "@/components/section-row";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -23,7 +27,8 @@ export function ContinueWatching({
   limit?: number;
   title?: string;
 }) {
-  const { progress, clear } = useLibrary();
+  const { progress, positions, clear } = useLibrary();
+  const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
   const showEpisodeDetails = user?.preferences.showEpisodeDetails ?? true;
@@ -91,6 +96,23 @@ export function ContinueWatching({
     return anime ? [{ anime, entry }] : [];
   });
 
+  // Préparer le programme le plus récemment regardé dès que le compte
+  // fournit sa progression, même si les affiches de la section chargent encore.
+  const first = entries[0];
+  const firstHref = first ? `${watchHref(first[0], first[1].season, first[1].episode)}?lang=${first[1].season === "film" ? "vf" : first[1].language}` : null;
+  const firstPosition = first && user?.preferences.playerResume
+    ? resumeTarget(positions[savedEpisodeKey(first[0], first[1].season, first[1].episode)])
+    : 0;
+  useEffect(() => {
+    if (!firstHref) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      router.prefetch(firstHref, { kind: PrefetchKind.FULL });
+      warmWatch(firstHref, { prepareVideo: true, position: firstPosition, priority: 2, shouldContinue: () => active });
+    }, 350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [firstHref, firstPosition, router]);
+
   if (!visible.length && idsKey && resolved !== episodesKey) return <EpisodePlaceholders title={title} count={entries.length}/>;
   if (visible.length === 0) return null;
 
@@ -102,6 +124,10 @@ export function ContinueWatching({
       {visible.map(({ anime, entry }) => {
         const detail = episodeDetails[episodeKey(anime.id, entry.season, entry.episode)];
         const remaining = remainingTime(entry);
+        const href = `${watchHref(anime.id, entry.season, entry.episode)}?lang=${isFilm(anime.type) ? "vf" : entry.language}`;
+        const position = user?.preferences.playerResume
+          ? resumeTarget(positions[savedEpisodeKey(anime.id, entry.season, entry.episode)])
+          : 0;
         const seasonName = detail?.seasonName || entry.seasonName || "Saison";
         // Part de l'épisode déjà vue, d'après la position et la durée réelles.
         const percent = typeof entry.position === "number" && entry.position >= 5
@@ -110,7 +136,8 @@ export function ContinueWatching({
         return (
         <div key={anime.id} className="group group/cw relative w-[300px] shrink-0 snap-start lg:w-[calc((100%-40px)/3)]">
           <Link
-            href={watchHref(anime.id, entry.season, entry.episode, entry.language)}
+            href={href}
+            data-watch-position={position}
             className="block"
           >
             <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">

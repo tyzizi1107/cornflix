@@ -58,6 +58,8 @@ export type ProviderStream = {
 };
 
 export type ProviderTracks = {
+  videoCodec?: string;
+  directWebVtt?: boolean;
   /** Sous-titres disponibles (VTT), par langue. */
   subtitles?: Array<{
     language: string;

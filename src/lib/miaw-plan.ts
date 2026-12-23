@@ -211,18 +211,18 @@ export async function miawPlanAll(): Promise<CatalogueEntry[]> {
 }
 
 /** Lit la copie Mongo du plan (écrite par la veille). */
-async function readPlanFromDb(sort: CatalogueSort): Promise<CatalogueEntry[] | null> {
+async function readPlanFromDb(sort: CatalogueSort, limit = 0): Promise<CatalogueEntry[] | null> {
   try {
     const db = await getDb();
     const collection = db.collection<MiawDoc>(COLLECTIONS.miawPlan);
     const total = await collection.estimatedDocumentCount();
     if (total === 0) return null;
-    let docs = await collection.find({ sort }).sort({ rank: 1 }).toArray();
+    let docs = await collection.find({ sort }).sort({ rank: 1 }).limit(limit).toArray();
     // Repli sur le catalogue COMPLET (`all`) : les tris `az` / `recent` ne
     // couvrent qu'une partie des films (Miaw plafonne leur pagination), alors
     // que `all` réunit les trois tris — 8 325 fiches mesurées.
     if (docs.length < 100) {
-      docs = await collection.find({ sort: "all" }).sort({ rank: 1 }).toArray();
+      docs = await collection.find({ sort: "all" }).sort({ rank: 1 }).limit(limit).toArray();
     }
     if (docs.length < 100) return null;
     return docs.map((doc) => ({
@@ -547,9 +547,9 @@ export async function tmdbLogo(mediaType: MediaType, tmdbId: number): Promise<st
 }
 
 /** Ajoute le logo TMDB à une série de fiches (en parallèle, borné). */
-async function withLogos(entries: CatalogueEntry[]): Promise<AnimeSummary[]> {
+async function withLogos(entries: CatalogueEntry[], includeLogos = true): Promise<AnimeSummary[]> {
   const summaries = entries.map(entryToSummary);
-  await Promise.all(
+  if (includeLogos) await Promise.all(
     entries.map(async (entry, index) => {
       const url = await tmdbLogo(entry.mediaType, entry.tmdbId);
       if (url) summaries[index]!.logo = url;
@@ -643,10 +643,26 @@ export async function miawCataloguePage(options: {
  * Les nouveautés de Miaw : les fiches les plus récemment ajoutées à son
  * catalogue, séries et films mêlés.
  */
+/** Le hero épinglé ne doit pas attendre la lecture de tout le catalogue. */
+export async function homePins(ids: string[]) {
+  if (!ids.length) return [];
+  const collection = await miawPlanCollection();
+  const docs = await collection.find({ sort: "all", id: { $in: ids } }).toArray();
+  const byId = new Map(docs.map(doc => [doc.id, doc]));
+  return withLogos(ids.flatMap(id => byId.get(id) ?? []), false);
+}
+
+async function homeEntries(sort: "recent" | "rating", limit: number) {
+  const size = Math.max(1, Math.min(200, limit));
+  const cached = memory().lists[sort];
+  if (cached && Date.now() - cached.at < LIST_TTL) return cached.items.slice(0, size);
+  const items = await readPlanFromDb(sort, Math.max(100, size));
+  return (items ?? await miawPlan(sort)).slice(0, size);
+}
+
 export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
-  const plan = await miawPlan("recent");
-  const entries = plan.slice(0, Math.max(1, Math.min(200, limit)));
-  const summaries = await withLogos(entries);
+  const entries = await homeEntries("recent", limit);
+  const summaries = await withLogos(entries, false);
   const sourceDates = new Map<string, number>();
 
   if (entries.length > 0) {
@@ -654,7 +670,7 @@ export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
     try {
       const db = await getDb();
       const collection = db.collection<{ _id: string; updated: string | null }>(COLLECTIONS.miawCatalogue);
-      let docs = await collection.find(
+      const docs = await collection.find(
         { _id: { $in: sourceKeys } },
         { projection: { _id: 1, updated: 1 } },
       ).toArray();
@@ -666,16 +682,8 @@ export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
       const refreshState = globalThis as typeof globalThis & { __miawSourceDateRefreshAt?: number };
       if (hasMissing && Date.now() - (refreshState.__miawSourceDateRefreshAt ?? 0) >= 60 * 60_000) {
         refreshState.__miawSourceDateRefreshAt = Date.now();
-        try {
-          const { refreshMiawCatalogue } = await import("./miaw-catalogue");
-          await refreshMiawCatalogue();
-          docs = await collection.find(
-            { _id: { $in: sourceKeys } },
-            { projection: { _id: 1, updated: 1 } },
-          ).toArray();
-        } catch {
-          // La date reste absente si le site source est temporairement inaccessible.
-        }
+        // Les dates manquantes seront disponibles au prochain rafraîchissement.
+        void import("./miaw-catalogue").then(m => m.refreshMiawCatalogue()).catch(() => undefined);
       }
 
       for (const doc of docs) {
@@ -696,8 +704,7 @@ export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
 
 /** Les mieux notées du plan (`?sort=rating` chez Miaw). */
 export async function miawTopRated(limit = 12): Promise<AnimeSummary[]> {
-  const plan = await miawPlan("rating");
-  return withLogos(plan.slice(0, Math.max(1, Math.min(200, limit))));
+  return withLogos(await homeEntries("rating", limit), false);
 }
 
 export const __miawPlanInternals = { parseMiawList, SITE };

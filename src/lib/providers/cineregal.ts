@@ -86,6 +86,7 @@ export async function extractCineregalStreams(context: ProviderContext): Promise
       provider: "cineregal",
       source: `CineRegal · vidzy`,
       language: entry.language,
+      needsTrackProof: true,
       title: `${context.exactTitle ?? context.titles[0] ?? ""}${mediaType === "tv" ? ` S${seasonNumber}E${episodeNumber}` : ""} ${entry.language === "vf" ? "VF" : "VOSTFR"}`.trim(),
       // vidzy.org renvoie l'iframe vidzy.cc : c'est ce Referer que le résolveur
       // et le CDN attendent (même chemin que les autres providers vidzy).

@@ -147,18 +147,6 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
                 onChange={value => update("preferredLanguage", value as Preferences["preferredLanguage"])}
                 options={[{ value: "auto", label: "Automatique · VOSTFR puis VF" }, { value: "vostfr", label: "VOSTFR" }, { value: "vf", label: "VF" }]} />
             </div>
-            <div>
-              <p className="mb-2 text-sm font-semibold">Sous-titres</p>
-              <SearchSelect label="Sous-titres" icon={null} value={String(preferences.subtitlesAuto)}
-                onChange={value => update("subtitlesAuto", value === "null" ? null : value === "true")}
-                options={[{ value: "null", label: "Automatiques · selon la version" }, { value: "true", label: "Toujours" }, { value: "false", label: "Jamais" }]} />
-            </div>
-            <div>
-              <p className="mb-2 text-sm font-semibold">Langue des sous-titres</p>
-              <SearchSelect label="Langue des sous-titres" icon={null} value={preferences.subtitleLanguage}
-                onChange={value => update("subtitleLanguage", value)}
-                options={[{value:"auto",label:"Automatique · français en priorité"}, {value:"fre",label:"Français"}, {value:"eng",label:"Anglais"}, {value:"spa",label:"Espagnol"}, {value:"por",label:"Portugais"}, {value:"ita",label:"Italien"}, {value:"ger",label:"Allemand"}]} />
-            </div>
           </div>
           <div className="mt-4 border-t border-line pt-1">
             <Toggle

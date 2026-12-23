@@ -1,3 +1,4 @@
+import { serverEnv } from "@/lib/server-env";
 /** Repli IMDb/TVmaze pour compléter les épisodes que TMDB n'a pas renseignés. */
 
 export type EpisodeMetadataFallback = {
@@ -31,7 +32,7 @@ function imdbSeason(imdbId: string, season: number): Promise<Map<number, Episode
   if (cached) return cached;
   const request = (async () => {
     const result = new Map<number, EpisodeMetadataFallback>();
-    const apiKey = process.env.OMDB_API_KEY?.trim();
+    const apiKey = serverEnv("OMDB_API_KEY")?.trim();
     if (!apiKey) return result;
     try {
       const url = new URL("https://www.omdbapi.com/");

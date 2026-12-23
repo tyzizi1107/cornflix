@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import { loadRecentEpisodes } from "@/lib/load-recent-episodes";
 import { useAuth } from "./auth/auth-provider";
 
+import { warmWatch } from "@/lib/warm-watch";
 import { loadCalendar } from "@/lib/load-calendar";
 import { PAGE_CACHE_MS, recentlyVisited, rememberPage } from "@/lib/visited-pages";
 
@@ -26,7 +27,8 @@ export function RoutePreloader() {
       .connection;
     if (network?.saveData || network?.effectiveType?.includes("2g")) return;
 
-    function warm(href: string) {
+    function warm(href: string, position = 0) {
+      if (/^\/(watch|regarder)\//.test(href)) warmWatch(href, { prepareVideo: true, position, priority: 3 });
       if (document.hidden || recentlyVisited(href) || href === location.pathname + location.search) return;
       const key = (user?.id ?? "guest") + ":" + href;
       const now = Date.now();
@@ -86,11 +88,12 @@ export function RoutePreloader() {
       const url = new URL(target, location.href);
       if (url.origin !== location.origin || /^\/(api|_next|deconnexion)(\/|$)/.test(url.pathname)) return;
       const href = url.pathname + url.search;
+      const position = Number(link.dataset.watchPosition ?? 0);
       cancelHover();
       if (event.type === "pointerover") {
         if ((event as PointerEvent).pointerType === "touch") return;
-        hover = window.setTimeout(() => warm(href), 130);
-      } else warm(href);
+        hover = window.setTimeout(() => warm(href, position), 130);
+      } else warm(href, position);
     }
     document.addEventListener("visibilitychange", resume);
     document.addEventListener("pointerover", intent);

@@ -243,6 +243,7 @@ async function buildStream(
     provider: "vidzy",
     source: "Vidzy",
     language,
+    needsTrackProof: true,
     title: `${title ?? context.titles[0] ?? "Vidzy"} ${language === "vf" ? "VF" : "VOSTFR"}`,
     seasonNumber: context.mediaType === "movie" ? undefined : Math.max(1, Number(context.season ?? 1)),
     episodeNumber: context.mediaType === "movie" ? undefined : Math.max(1, Number(context.episode ?? 1)),

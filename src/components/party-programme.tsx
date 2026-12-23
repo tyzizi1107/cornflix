@@ -1,15 +1,41 @@
 "use client";
 
-import { SearchSelect } from "./search-select";
+import { EpisodeCard } from "./episode-card";
+import { SeasonPosters } from "./season-posters";
+import { ScrollRow } from "./scroll-row";
+import { ArrowLeftIcon, CheckIcon, PlayIcon, PlusIcon, SearchIcon, SkipNextIcon } from "./icons";
 import { useEffect, useState } from "react";
 import type { SearchHit } from "@/app/api/recherche/route";
-import { partyItemFromHref, type PartyItem } from "@/lib/watch-party";
+import { partyItemFromHref, partyMediaPath, type PartyItem } from "@/lib/watch-party";
 import type { useWatchParty } from "./use-watch-party";
 import { useAuth } from "./auth/auth-provider";
 import { PosterImage } from "./poster-image";
+import { getClientCached, peekClientCache } from "@/lib/client-cache";
+import { normalizeTitle } from "@/lib/title-search";
+import type { EpisodeAvailability, SeasonIndex } from "@/lib/anime-types";
 
-type Season = { slug: string; name: string; episodes: { number: number; titre?: string; still?: string }[] };
-type Results = { hits?: SearchHit[]; seasons?: Season[] };
+type Episode = Pick<EpisodeAvailability, "number" | "titre" | "still" | "runtime" | "airDate">;
+type Season = Pick<SeasonIndex, "slug" | "name" | "affiche"> & { episodes: Episode[] };
+type ProgrammeDetails = { title?: string; poster?: string | null; backdrop?: string | null; seasons: Season[] };
+type Results = Partial<ProgrammeDetails> & { hits?: SearchHit[] };
+
+function detailUrl(id: string) {
+  return "/api/watch-party/episodes?id=" + encodeURIComponent(id);
+}
+
+function loadProgrammeDetails(id: string) {
+  const url = detailUrl(id);
+  return getClientCached<ProgrammeDetails>(url, 90_000, async () => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Fiche indisponible");
+    return response.json();
+  });
+}
+
+function mediaParts(media: string) {
+  const parts = partyMediaPath(media)?.split("/");
+  return parts ? { id: decodeURIComponent(parts[2]), slug: decodeURIComponent(parts[3]), number: Number(parts[4]) } : null;
+}
 
 export function PartyProgramme({
   party,
@@ -30,7 +56,7 @@ export function PartyProgramme({
   const [notice, setNotice] = useState("");
   const term = query.trim();
   const url = series
-    ? "/api/watch-party/episodes?id=" + encodeURIComponent(series.id)
+    ? detailUrl(series.id)
     : term.length >= 2
       ? "/api/recherche?limit=16&q=" + encodeURIComponent(term)
       : "";
@@ -42,9 +68,10 @@ export function PartyProgramme({
     const timer = setTimeout(
       async () => {
         try {
-          const response = await fetch(url, { signal: controller.signal });
-          if (!response.ok) throw new Error();
-          const data = await response.json();
+          const data = series ? await loadProgrammeDetails(series.id) : await fetch(url, { signal: controller.signal }).then(response => {
+            if (!response.ok) throw new Error();
+            return response.json();
+          });
           if (!controller.signal.aborted) setResult(data);
         } catch {
           if (!controller.signal.aborted) setError(true);
@@ -59,7 +86,7 @@ export function PartyProgramme({
   }, [url, series, retry]);
   if (!room) return null;
   const state = (media: string) =>
-    media === room.media ? "En cours" : room.queue.some((item) => item.media === media) ? "✓ Ajouté" : "";
+    media === room.media ? "En cours" : room.queue.some((item) => item.media === media) ? "Ajouté" : "";
   const add = async (item: PartyItem) => {
     if (pending || state(item.media)) return;
     setNotice("");
@@ -67,15 +94,15 @@ export function PartyProgramme({
   };
   const next =
     nextHref && partyItemFromHref(nextHref, "Épisode " + nextHref.split("?")[0].split("/").at(-1), room.language);
-  const season = result?.seasons?.find((s) => s.slug === slug) ?? result?.seasons?.[0];
-  const episodes = season?.episodes.filter(
-    (ep) =>
-      String(ep.number).includes(filter.trim()) || ep.titre?.toLowerCase().includes(filter.trim().toLowerCase()),
-  );
+  const playing = mediaParts(room.media);
+  const currentSeason = series?.id === playing?.id ? playing?.slug : undefined;
+  const season = result?.seasons?.find(s => s.slug === (slug || currentSeason)) ?? result?.seasons?.[0];
+  const episodeQuery = normalizeTitle(filter);
+  const episodes = season?.episodes.filter(ep => !episodeQuery || String(ep.number).includes(episodeQuery) || normalizeTitle(ep.titre ?? "").includes(episodeQuery));
   const field =
-    "w-full min-w-0 rounded-xl border border-line bg-bg px-3 py-2.5 text-sm outline-none focus:border-brand";
-  const row =
-    "group flex w-full items-center gap-2 rounded-2xl border border-line bg-bg-soft p-2 text-left text-sm transition hover:border-brand disabled:opacity-60";
+    "w-full min-w-0 rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/35 focus:border-white/35";
+  const addControl =
+    "grid size-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/80 transition group-[:enabled:hover]:border-brand group-[:enabled:hover]:bg-brand group-[:enabled:hover]:text-white";
   if (room.queue.length >= 12)
     return (
       <p role="status" className="text-xs text-muted">
@@ -83,35 +110,40 @@ export function PartyProgramme({
       </p>
     );
   return (
-    <div className="space-y-2">
-      {next && !state(next.media) && (
+    <div className="space-y-3">
+      {next && !series && !term && !state(next.media) && (
         <button
           type="button"
           disabled={pending}
           onClick={() => add(next)}
-          className="w-full rounded-xl bg-brand py-2.5 text-sm font-semibold text-white"
+          className="group flex w-full items-center gap-3 rounded-2xl border border-brand/35 bg-brand/[0.09] p-3 text-left transition hover:border-brand hover:bg-brand/20 disabled:opacity-50"
         >
-          + Ajouter l’épisode suivant
+          <SkipNextIcon className="size-4 shrink-0 text-[#ffabab]" />
+          <span className="min-w-0 flex-1"><span className="block text-[13px] font-semibold text-white">Ajouter l’épisode suivant</span><span className="mt-1 block text-[11px] text-white/50">{next.title}</span></span>
+          <span className={addControl}><PlusIcon className="size-4" /></span>
         </button>
       )}
       {series ? (
         <>
           <button
             type="button"
-            className="text-xs font-semibold text-brand-2"
+            className="inline-flex items-center gap-1.5 rounded-lg py-1 text-xs font-semibold text-white/60 hover:text-white"
             onClick={() => {
               setSeries(null);
               setNotice("");
             }}
           >
-            ← Résultats
+            <ArrowLeftIcon className="size-4" /> Résultats
           </button>
-          <p className="text-sm font-bold">{series.title}</p>
+          <div className="flex items-center gap-2.5 rounded-xl bg-white/[0.04] p-2"><span className="aspect-[2/3] w-9 shrink-0 overflow-hidden rounded-md"><PosterImage src={series.poster ?? null} alt="" className="size-full object-cover" /></span><p className="line-clamp-2 text-sm font-semibold">{series.title}</p></div>
           {season && (
             <>
-              <SearchSelect label="Saison" icon={null} value={season.slug}
-                options={result.seasons.map(s => ({ value: s.slug, label: s.name }))}
-                onChange={value => { setSlug(value); setFilter(""); }} />
+              {result.seasons.length > 1 && <SeasonPosters seasons={result.seasons} focused={season.slug} compact
+                onSelect={value => { setSlug(value); setFilter(""); }} />}
+              <div className="pt-1">
+                <h3 className="text-base font-bold">Épisodes</h3>
+                <p className="mt-1 text-xs text-muted">{season.name} · {season.episodes.length} épisode{season.episodes.length === 1 ? "" : "s"}</p>
+              </div>
               <input
                 type="search"
                 aria-label="Filtrer les épisodes"
@@ -124,21 +156,24 @@ export function PartyProgramme({
           )}
         </>
       ) : (
-        <input
-          type="search"
-          aria-label="Rechercher un programme"
-          className={field}
-          placeholder="Rechercher un film, une série, un animé…"
-          maxLength={120}
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setNotice("");
-          }}
-        />
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-white/40" />
+          <input
+            type="search"
+            aria-label="Rechercher un programme"
+            className={field + " pl-9"}
+            placeholder="Film, série ou animé"
+            maxLength={120}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setNotice("");
+            }}
+          />
+        </div>
       )}
       {notice && (
-        <p role="status" className="text-xs text-ink">
+        <p role="status" className="rounded-lg bg-white/[0.05] px-2.5 py-2 text-xs text-white/75">
           {notice}
         </p>
       )}
@@ -152,44 +187,46 @@ export function PartyProgramme({
         </p>
       ) : null}
       {url && result && (
-        <div key={url + slug + filter} className="max-h-64 space-y-1 overflow-y-auto overscroll-contain">
-          {!series &&
-            result.hits?.map((hit) => {
-              const film = hit.type === "film";
-              const media = JSON.stringify([hit.id, "film", 1]);
-              const label = film ? state(media) : "";
-              return (
-                <button
-                  key={hit.id}
-                  type="button"
-                  disabled={film && (pending || !!label)}
-                  className={row}
-                  onClick={() => {
-                    if (film) void add({ media, title: hit.title, language: room.language });
-                    else {
-                      setSeries(hit);
-                      setSlug("");
-                      setFilter("");
-                      setNotice("");
-                    }
-                  }}
-                >
-                  <span className="h-14 w-10 shrink-0 overflow-hidden rounded-md">
-                    <PosterImage src={hit.poster?.replace(/\/t\/p\/(original|w500)\//, "/t/p/w154/") ?? null} alt="" className="size-full object-cover" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <strong className="line-clamp-2">{hit.title}</strong>
-                    <span className="text-xs text-muted">
-                      {film ? "Film" : hit.type === "anime" ? "Animé" : "Série"}
-                      {hit.year ? " · " + hit.year : ""}
+        <div key={url + slug + filter} className={series ? "space-y-5" : "space-y-2"}>
+          {!series && <h4 className="px-1 text-[11px] font-semibold text-white/45">Résultats de recherche</h4>}
+          {!series && result.hits?.length > 0 && (
+            <ScrollRow label="les résultats" mobileGutter className="py-1">
+              {result.hits.map((hit) => {
+                const film = hit.type === "film";
+                const media = JSON.stringify([hit.id, "film", 1]);
+                const label = film ? state(media) : "";
+                return (
+                  <button
+                    key={hit.id}
+                    type="button"
+                    disabled={film && (pending || !!label)}
+                    aria-label={`${hit.title} · ${label || (film ? "Ajouter" : "Choisir un épisode")}`}
+                    aria-pressed={film ? !!label : undefined}
+                    title={hit.title}
+                    className="group/season w-[clamp(3.5rem,15dvh,6rem)] shrink-0 self-start snap-start rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-2 disabled:cursor-default"
+                    onClick={() => {
+                      if (film) void add({ media, title: hit.title, language: room.language });
+                      else {
+                        setSeries(hit);
+                        setSlug("");
+                        setFilter("");
+                        setNotice("");
+                      }
+                    }}
+                  >
+                    <span className="relative block aspect-[2/3] overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
+                      <PosterImage src={hit.poster?.replace(/\/t\/p\/(original|w500)\//, "/t/p/w342/") ?? null} alt="" className="object-contain!" />
+                      {label && <span className="absolute right-2 top-2 grid size-6 place-items-center rounded-full bg-brand text-white"><CheckIcon className="size-3.5" /></span>}
                     </span>
-                  </span>
-                  <span className="shrink-0 rounded-full bg-brand px-2.5 py-2 text-xs font-semibold text-white group-[:enabled:hover]:bg-white group-[:enabled:hover]:text-brand">
-                    {label || (film ? "+ Ajouter" : "Épisodes ›")}
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="mt-2 block truncate text-xs font-bold group-aria-pressed/season:text-brand-2">{hit.title}</span>
+                    <span className="block truncate text-[10px] text-muted">
+                      {label || (film ? "Film" : hit.type === "anime" ? "Animé" : "Série")}{!label && hit.year ? ` · ${hit.year}` : ""}
+                    </span>
+                  </button>
+                );
+              })}
+            </ScrollRow>
+          )}
           {series &&
             episodes?.map((ep) => {
               const media = JSON.stringify([series.id, season.slug, ep.number]);
@@ -197,9 +234,11 @@ export function PartyProgramme({
               return (
                 <button
                   type="button"
-                  className={row}
+                  className="group/cw block w-full rounded-xl text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-2 disabled:cursor-default aria-[current=true]:[&>div:first-child]:ring-2 aria-[current=true]:[&>div:first-child]:ring-brand"
                   key={ep.number}
                   disabled={pending || !!label}
+                  aria-current={label === "En cours" ? "true" : undefined}
+                  aria-label={`Épisode ${ep.number}${ep.titre ? ` · ${ep.titre}` : ""} · ${label || "Ajouter au programme"}`}
                   onClick={() =>
                     add({
                       media,
@@ -208,14 +247,11 @@ export function PartyProgramme({
                     })
                   }
                 >
-                  <span className="relative aspect-video w-[28%] shrink-0 overflow-hidden rounded-lg">
-                    <PosterImage episode={ep.number} src={ep.still ?? null} alt="" className={user?.preferences.hideEpisodeImages ? "scale-110 blur-xl" : undefined} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <strong>Ép. {ep.number}</strong>
-                    <span className="line-clamp-2 text-xs text-muted">{ep.titre}</span>
-                  </span>
-                  <span className="shrink-0 rounded-full bg-brand px-2.5 py-2 text-xs font-semibold text-white group-[:enabled:hover]:bg-white group-[:enabled:hover]:text-brand">{label || "+ Ajouter"}</span>
+                  <EpisodeCard episode={ep} seasonName={season.name}
+                    showEpisodeDetails={user?.preferences.showEpisodeDetails ?? true}
+                    hideEpisodeImages={user?.preferences.hideEpisodeImages ?? false}
+                    isCurrent={label === "En cours"}
+                    action={{ icon: label ? <CheckIcon className="size-5" /> : <PlusIcon className="size-5" />, label: label || "Ajouter au programme" }} />
                 </button>
               );
             })}
@@ -225,5 +261,59 @@ export function PartyProgramme({
         </div>
       )}
     </div>
+  );
+}
+
+/** Les programmes déjà ajoutés utilisent les mêmes aperçus que le sélecteur. */
+export function ProgrammeQueueCard({ entry, index, playable = false }: { entry: PartyItem; index: number; playable?: boolean }) {
+  const { user } = useAuth();
+  const media = mediaParts(entry.media);
+  const id = media?.id;
+  const [detail, setDetail] = useState<ProgrammeDetails | undefined>(() => id ? peekClientCache<ProgrammeDetails>(detailUrl(id)) : undefined);
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    loadProgrammeDetails(id).then(value => {
+      if (!cancelled) setDetail(value);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [id]);
+
+  const season = detail?.seasons?.find(item => item.slug === media?.slug);
+  const episode = season?.episodes.find(item => item.number === media?.number);
+  const label = playable ? "Lancer le titre suivant" : index === 0 ? "Prochain programme" : `Programme ${index + 1}`;
+  const order = playable ? <PlayIcon className="size-5" /> : <span className="text-sm font-bold tabular-nums">{String(index + 1).padStart(2, "0")}</span>;
+  const showTitles = user?.preferences.showEpisodeDetails ?? true;
+  const heading = episode && detail?.title
+    ? `${detail.title} · Épisode ${episode.number}${showTitles && episode.titre ? ` · ${episode.titre}` : ""}`
+    : entry.title;
+
+  return (
+    <>
+      {media && media.slug !== "film" ? (
+        <EpisodeCard
+          episode={episode ?? { number: media.number }}
+          heading={heading}
+          seasonName={season?.name ?? entry.title}
+          isCurrent={false}
+          showEpisodeDetails={showTitles}
+          hideEpisodeImages={user?.preferences.hideEpisodeImages ?? false}
+          action={{ icon: order, label }}
+        />
+      ) : (
+        <>
+          <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
+            <PosterImage src={detail?.backdrop || detail?.poster || null} alt="" />
+            <div className="absolute inset-0 bg-gradient-to-b from-transparent to-black/85" />
+            <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
+              <span className="grid size-10 place-items-center rounded-full bg-brand text-white">{order}</span>
+              <span className="text-xs font-medium text-white">{label}</span>
+            </div>
+          </div>
+          <h4 className="mt-3 truncate text-base font-semibold text-white">{entry.title}</h4>
+        </>
+      )}
+      {entry.language && <span className="mt-2 inline-block rounded-md bg-white/[0.08] px-1.5 py-1 text-[10px] font-semibold text-white/65">{entry.language.toUpperCase()}</span>}
+    </>
   );
 }

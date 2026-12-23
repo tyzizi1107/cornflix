@@ -19,6 +19,7 @@
 // l'exécution est fait dynamiquement (voir `openWatchClient`). Sinon le
 // bundler suit `mongodb` depuis l'instrumentation et échoue sur `net`,
 // `crypto`, `os`…
+import { serverEnv } from "@/lib/server-env";
 import type { Db } from "mongodb";
 import { catalogueCollection, catalogueCollectionFor } from "./catalogue-db";
 import { COLLECTIONS } from "./mongodb";
@@ -892,7 +893,7 @@ export function startWatchLoop(): void {
 
 /** Ouvre une connexion Mongo hors du serveur (script `npm run veille`). */
 export async function openWatchClient(): Promise<{ client: import("mongodb").MongoClient; db: Db }> {
-  const uri = process.env.MONGODB_URI;
+  const uri = serverEnv("MONGODB_URI");
   if (!uri) throw new Error("MONGODB_URI absent de .env.local.");
   const { MongoClient } = await import("mongodb");
   const client = new MongoClient(uri);

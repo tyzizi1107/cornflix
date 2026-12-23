@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { EmbedPlayer } from "@/components/embed-player";
-import { detailHref, isAnimeLanguage, type AnimeLanguage } from "@/lib/anime-types";
+import { detailHref, isAnimeLanguage, isFilm, type AnimeLanguage } from "@/lib/anime-types";
 import { watchDetail, watchTitles } from "@/lib/watch-data";
 import { parseCatalogId, seasonNumberFromSlug } from "@/lib/animes";
 
@@ -52,7 +52,7 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
   if (parsed) void watchTitles(parsed.documentId ?? `${parsed.mediaType}-${parsed.tmdbId}`).catch(() => undefined);
   // Un film n'a ni saison ni liste d'épisodes : le lecteur masque tout ce
   // vocabulaire (bouton « Liste des épisodes », sélecteur de saison).
-  const isMovie = parsed?.mediaType === "movie" || anime.type === "movie";
+  const isMovie = parsed?.mediaType === "movie" || isFilm(anime.type);
   const seasonNumberValue = parsed?.mediaType === "movie"
     ? 1
     : Number(/(\d+)$/.exec(season.slug)?.[1] ?? 1);
@@ -75,8 +75,6 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
       animeId={anime.id}
       initialPartyId={typeof query.party === "string" ? query.party : undefined}
       openParty={query.partyCreate === "1"}
-      // tmdbId : les sous-titres français se retrouvent par cet identifiant.
-      tmdbId={parseCatalogId(anime.id)?.tmdbId ?? null}
       // IntroDB : les vrais repères d'ouverture et de générique, par IMDb.
       imdbId={anime.imdbId ?? null}
       title={anime.titre}
@@ -88,6 +86,7 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
       episodeRuntimeMinutes={episode.runtime ?? null}
       episodeTitle={episode.titre ?? undefined}
       language={language}
+      explicitLanguage={isAnimeLanguage(query.lang)}
       languageHrefs={{
         vostfr: episode.availableLanguages?.includes("vostfr") ? hrefFor(episode.number, "vostfr") : undefined,
         vf: episode.availableLanguages?.includes("vf") ? hrefFor(episode.number, "vf") : undefined,
@@ -100,6 +99,7 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
       seasons={isMovie ? [] : anime.index.map((item) => ({
         slug: item.slug,
         name: item.name,
+        affiche: item.affiche ?? null,
         number: Number(/(\d+)$/.exec(item.slug)?.[1] ?? 0),
         episodes: item.episodes.map((entry) => ({
           number: entry.number,

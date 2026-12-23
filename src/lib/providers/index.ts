@@ -1,5 +1,4 @@
-import { subtitleLookup } from "../subtitles/verify";
-import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-language";
+import { audioIndex, singleVersion } from "../audio-language";
 /**
  * Adaptateur des providers : interroge toutes les sources compatibles en
  * parallèle (une par média : animes, films, séries), chacune avec son propre
@@ -25,7 +24,7 @@ import { extractCinestreamStreams } from "./cinestream";
 import { extractCoflixStreams } from "./coflix";
 import { extractFranimeStreams } from "./franime";
 import { extractMiawStreams } from "./miaw";
-import { bestDeclaredQuality, orderStreams } from "./stream-order";
+import { bestDeclaredQuality, bestQualityPixels, orderStreams } from "./stream-order";
 import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
 import { extractWebflixStreams } from "./webflix";
@@ -136,12 +135,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     extract: extractAnimeSamaStreams,
   },
   {
-    // Films et séries (VF « MULTI »). API JSON sans Cloudflare, flux HLS
-    // directs sur `free.finepulfe.xyz` : aucun embed à résoudre, donc la
-    // source la plus rapide des trois.
-    // Films, séries et animés, VF et VOSTFR. Le site rend ses lecteurs dans
-    // le HTML ; seuls les flux HLS directs et `api.moviez.ac` sont résolus
-    // (les iframes tierces sont ignorées). Voir `miaw.ts`.
+    // Films, séries et animés : playlists HLS et fichiers MP4 contrôlés par Miaw.
     id: "miaw",
     label: "Miaw",
     altHosts: ["https://miaw.tv"],
@@ -647,9 +641,11 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       }
       const tracks = resolved.tracks ?? stream.tracks;
       const codes = tracks?.audioLanguages ?? [];
-      if (stream.language === "vf" && contradictsFrenchAudio(codes)) continue;
-      // Ces lecteurs fabriquent les deux URL même si la version n'existe pas.
-      if (stream.language === "vf" && (stream.needsTrackProof || stream.provider === "cineregal" || stream.provider === "vidzy") && audioIndex(codes, "vf") < 0) continue;
+      // La VOSTFR doit venir d'un lecteur annoncé comme tel sur le site.
+      // Une piste audio étrangère seule ne prouve jamais l'existence de sous-titres.
+      if (stream.language === "vostfr" && (stream.needsTrackProof || singleVersion(codes) === "vf")) continue;
+      // Certains lecteurs annoncent à tort une VF. Garder la preuve audio.
+      if (stream.language === "vf" && audioIndex(codes, "vf") < 0) continue;
       // Dédoublonnage : même URL de média, ou même média + langue déjà couverts.
       // On ne déduplique PAS sur le premier label du CDN : deux lecteurs
       // distincts (uqload `_n` et ansembed `_n`) peuvent partager le même CDN
@@ -663,7 +659,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       // forme exposée. Les clients lisent `proxyUrl` (même valeur) et
       // `masterUrl` (également proxifié), plus jamais l'adresse du CDN ni le
       // nom du site source.
-      const playUrl = proxyUrlFor({ url: resolved.url, headers });
+      const playUrl = proxyUrlFor({ url: resolved.url, headers }, { mp4: resolved.type === "mp4" && stream.provider === "miaw" });
       streams.push({
         url: playUrl,
         // Pas de `raw` : Vidzy sert AUSSI une playlist de variantes nommée
@@ -737,20 +733,8 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       });
     }
 
-    // Une piste unique identifiée prime sur le libellé du fournisseur.
-    // Une URL signalée dans les deux versions sans piste identifiable ne prouve pas une VF.
-    const originals = new Set(streams.filter(item => item.language === "vostfr").map(item => item.url));
     const unique = new Set<string>();
     const verified = streams.filter(stream => {
-      const codes = stream.tracks?.audioLanguages ?? [];
-      const version = singleVersion(codes) ?? (codes.length < 2 ? stream.playback : null);
-      // Une VO trouvée sous une étiquette VF ne prouve pas la présence de sous-titres.
-      if (stream.language === "vf" && version === "vostfr") return false;
-      if (version) {
-        stream.language = version;
-        stream.languageLabel = version === "vf" ? "VF" : "VOSTFR";
-      }
-      if (stream.language === "vf" && originals.has(stream.url) && audioIndex(codes, "vf") < 0 && version !== "vf") return false;
       const key = stream.url + "|" + stream.language;
       if (unique.has(key) || (wantedLanguages && !wantedLanguages.has(stream.language))) return false;
       unique.add(key);
@@ -763,43 +747,36 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     return ordered;
   };
 
-  let missingSubtitles = false;
-  const french = subtitleLookup({ tmdbId: parsed.tmdbId, mediaType, season, episode, title: context.exactTitle });
   let done = false;
-  let sent = false;
+  let published = 0;
+  const publishedLanguages = new Set<string>();
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   const publish = () => {
-    if (!onReady || done || sent) return;
+    if (!onReady || done) return;
     const items = collect();
-    if (!items.some(item => item.language === query.preferLanguage)) return;
-    sent = true;
+    if (query.preferLanguage && !items.some(item => item.language === query.preferLanguage)) return;
+    if (items.length <= published) return;
+    published = items.length;
+    items.forEach(item => publishedLanguages.add(item.language));
     onReady(items);
   };
   const append = (pair: ResolvedPair) => {
     if (done) return;
     results.push(pair);
-    if (!onReady || sent || pair.stream.language !== query.preferLanguage) return;
-    // Laisser arriver les variantes HD sans attendre les hébergeurs silencieux.
-    if (!previewTimer) previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, 650);
+    if (!onReady || (!published && query.preferLanguage && pair.stream.language !== query.preferLanguage)) return;
+    // Une source HD peut démarrer tout de suite. Grouper les arrivées suivantes.
+    if (!publishedLanguages.has(pair.stream.language) && bestQualityPixels({ ...pair.resolved, language: pair.stream.language }) >= 1080 && !pair.stream.tracks?.videoCodec) {
+      publish();
+    } else if (!previewTimer) {
+      previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, publishedLanguages.has(pair.stream.language) ? 160 : 90);
+    }
   };
   const work = providers.map(provider => runProvider(provider, {
     ...context, providerSite: configs.get(provider.id)?.site,
   }, async pair => {
     const { stream, resolved } = pair;
     const tracks = resolved.tracks ?? stream.tracks;
-    if (stream.language === "vf" || singleVersion(tracks?.audioLanguages ?? []) === "vf") {
-      append(pair);
-      return;
-    }
-    // Une version incrustée ne doit pas recevoir un second texte décalé.
-    const embedded = stream.burnedInFrench || stream.provider === "anime-sama";
-    const subtitle = embedded ? null : await french(tracks);
-    // Sans sous-titre français vérifié, on garde quand même le flux VOSTFR :
-    // le masquer faisait disparaître la langue du sélecteur alors que la
-    // source la sert bien (One Piece S13 sur Franime, par exemple). Le fichier
-    // manquant est simplement signalé à la mise en cache de disponibilité.
-    if (!embedded && !subtitle) missingSubtitles = true;
-    append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: subtitle ? [subtitle] : [] } } });
+    append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   }));
   let deadline: ReturnType<typeof setTimeout>;
   const complete = await Promise.race([
@@ -812,7 +789,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   const streams = collect();
 
   // Mémorise la disponibilité (fiche + épisode) pour masquer les contenus vides.
-  if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || (complete && !missingSubtitles))) {
+  if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || complete)) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
       setAvailability(cacheKey, status, streams.length),

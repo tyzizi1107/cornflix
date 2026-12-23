@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { cn } from "@/lib/utils";
+import { PlayerGlass } from "./player-glass";
 
 export type SettingsChoice = {
   key: string;
@@ -16,8 +17,6 @@ type SectionId =
   | "langue"
   | "source"
   | "qualite"
-  | "sous-titres"
-  | "sync"
   | "vitesse"
   | "cadrage";
 
@@ -28,6 +27,8 @@ export type SettingsToggle = {
 };
 
 type SettingsPanelProps = {
+  videoRef: RefObject<HTMLVideoElement | null>;
+  glassFrameRef: RefObject<HTMLCanvasElement | null>;
   /** Langue regardée (VF / VOSTFR). */
   language: string;
   /** Numéro du lecteur en cours. */
@@ -36,20 +37,16 @@ type SettingsPanelProps = {
   sources: SettingsChoice[];
   qualities: SettingsChoice[];
   framings: SettingsChoice[];
-  subtitles: SettingsChoice[];
-  /** Décalage appliqué aux sous-titres externes, en secondes. */
-  subtitleOffset: number;
   speeds: SettingsChoice[];
   toggles: SettingsToggle[];
   hasQualities: boolean;
-  hasSubtitles: boolean;
   hasToggles: boolean;
   onLanguage: (key: string) => void;
   onSource: (key: string) => void;
+  onPreviewSource?: (key: string) => void;
+  onPreviewLanguage?: (key: string) => void;
   onQuality: (key: string) => void;
   onFraming: (key: string) => void;
-  onSubtitle: (key: string) => void;
-  onSubtitleOffset: (value: number) => void;
   onSpeed: (key: string) => void;
   onToggle: (key: string) => void;
   onClose: () => void;
@@ -188,8 +185,6 @@ export function PlayerSettings(props: SettingsPanelProps) {
   const sections = SECTIONS.filter((entry) => {
     if (entry.id === "source") return props.sources.length > 0;
     if (entry.id === "qualite") return props.hasQualities && props.qualities.length > 0;
-    if (entry.id === "sous-titres") return props.hasSubtitles && props.subtitles.length > 0;
-    if (entry.id === "sync") return props.hasSubtitles && props.subtitles.length > 0;
     if (entry.id === "langue") return props.languages.length > 1;
     if (entry.id === "vitesse") return props.speeds.length > 0;
     if (entry.id === "cadrage") return props.framings.length > 0;
@@ -197,6 +192,14 @@ export function PlayerSettings(props: SettingsPanelProps) {
   });
 
   const [open, setOpen] = useState<SectionId | null>(null);
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (previewTimer.current) clearTimeout(previewTimer.current); }, []);
+  const preview = (section: SectionId, choice?: SettingsChoice) => {
+    if (previewTimer.current) clearTimeout(previewTimer.current);
+    if (!choice || choice.active || choice.disabled) return;
+    const callback = section === "langue" ? props.onPreviewLanguage : section === "source" ? props.onPreviewSource : undefined;
+    if (callback) previewTimer.current = setTimeout(() => callback(choice.key), 120);
+  };
   const current = open && sections.some((entry) => entry.id === open) ? open : null;
 
   const choices: Record<SectionId, SettingsChoice[]> = {
@@ -204,8 +207,6 @@ export function PlayerSettings(props: SettingsPanelProps) {
     source: props.sources,
     qualite: props.qualities,
     cadrage: props.framings,
-    "sous-titres": props.subtitles,
-    sync: [],
     vitesse: props.speeds,
   };
 
@@ -214,8 +215,6 @@ export function PlayerSettings(props: SettingsPanelProps) {
     source: props.onSource,
     qualite: props.onQuality,
     cadrage: props.onFraming,
-    "sous-titres": props.onSubtitle,
-    sync: () => undefined,
     vitesse: props.onSpeed,
   };
 
@@ -226,9 +225,10 @@ export function PlayerSettings(props: SettingsPanelProps) {
       onPointerDown={(event) => event.stopPropagation()}
       role="dialog"
       aria-label="Paramètres du lecteur"
-      className="absolute bottom-full right-0 z-50 mb-3 w-[300px] overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-12px_rgba(0,0,0,.85)]"
+      className="player-settings-glass absolute bottom-full right-0 z-50 mb-3 w-[300px] overflow-hidden rounded-2xl border border-white/15 shadow-[0_24px_60px_-12px_rgba(0,0,0,.65)]"
     >
-      <div className="max-h-[340px] overflow-y-auto px-2 pb-2 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <PlayerGlass panelRef={panelRef} videoRef={props.videoRef} glassFrameRef={props.glassFrameRef} />
+      <div className="relative max-h-[340px] overflow-y-auto px-2 pb-2 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {current === null ? (
           (["video"] as const).map((group) => {
             const list = sections.filter((entry) => entry.group === group);
@@ -239,7 +239,12 @@ export function PlayerSettings(props: SettingsPanelProps) {
                   <button
                     key={entry.id}
                     type="button"
-                    onClick={() => setOpen(entry.id)}
+                    onClick={() => {
+                      setOpen(entry.id);
+                      preview(entry.id, choices[entry.id].find(choice => !choice.active && !choice.disabled));
+                    }}
+                    onPointerEnter={() => preview(entry.id, choices[entry.id].find(choice => !choice.active && !choice.disabled))}
+                    onFocus={() => preview(entry.id, choices[entry.id].find(choice => !choice.active && !choice.disabled))}
                     className="mb-0.5 flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-white/[0.06]"
                   >
                     <span className="min-w-0 flex-1">
@@ -269,37 +274,6 @@ export function PlayerSettings(props: SettingsPanelProps) {
               </span>
             </button>
 
-            {current === "sync" ? (
-              <div className="space-y-2 px-2 py-3">
-                <p className="text-center text-sm font-medium text-white">
-                  {sections.find((entry) => entry.id === current)?.value(props)}
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => props.onSubtitleOffset(Math.max(-600, Math.round((props.subtitleOffset - 0.5) * 10) / 10))}
-                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
-                  >
-                    Avancer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => props.onSubtitleOffset(0)}
-                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
-                  >
-                    Réinitialiser
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => props.onSubtitleOffset(Math.min(600, Math.round((props.subtitleOffset + 0.5) * 10) / 10))}
-                    className="rounded-lg bg-white/[0.08] px-2 py-2 text-xs text-white hover:bg-white/[0.14]"
-                  >
-                    Retarder
-                  </button>
-                </div>
-                <p className="text-center text-[11px] text-white/40">Réglage par pas de 0,5 seconde</p>
-              </div>
-            ) : (
             <div className="space-y-0.5">
               {choices[current].map((choice) => (
                 <button
@@ -310,6 +284,8 @@ export function PlayerSettings(props: SettingsPanelProps) {
                     handlers[current](choice.key);
                     if (current !== "langue") setOpen(null);
                   }}
+                  onPointerEnter={() => preview(current, choice)}
+                  onFocus={() => preview(current, choice)}
                   aria-pressed={choice.active}
                   disabled={choice.disabled}
                   className={cn(
@@ -332,7 +308,6 @@ export function PlayerSettings(props: SettingsPanelProps) {
                 </button>
               ))}
             </div>
-            )}
           </>
         )}
       </div>

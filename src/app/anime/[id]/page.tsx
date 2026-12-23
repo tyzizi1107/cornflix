@@ -7,9 +7,10 @@ import { InlineAnimeEditor } from "@/components/admin/inline-anime-editor";
 import { AnimeDetailHero } from "@/components/anime-detail-hero";
 import { SectionRow } from "@/components/section-row";
 import { firstPlayable, typeLabel, watchHref } from "@/lib/anime-types";
-import { getAnimeDetail, getSimilar } from "@/lib/animes";
+import { getSimilar } from "@/lib/animes";
+import { watchDetail } from "@/lib/watch-data";
 
-const loadDetail = cache(getAnimeDetail);
+const loadDetail = cache(watchDetail);
 
 type PageProps = { params: Promise<{ id: string }> };
 

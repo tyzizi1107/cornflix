@@ -17,13 +17,6 @@ export type Preferences = {
   calendarView: "timeline" | "grid";
   /** « auto » essaie la VOSTFR en premier et prend la VF si la VO manque. */
   preferredLanguage: "auto" | "vostfr" | "vf";
-  /**
-   * Sous-titres automatiques : `true` = toujours actifs, `false` = jamais,
-   * `null` = suivre la langue lue (VOSTFR sous-titré, VF sans sous-titres).
-   */
-  subtitlesAuto: boolean | null;
-  /** Langue des sous-titres (`fre`, `eng`…), `auto` = celle du flux. */
-  subtitleLanguage: string;
   showEpisodeDetails: boolean;
   hideEpisodeImages: boolean;
   homeSections: HomeSectionPreference[];
@@ -56,8 +49,6 @@ export const DEFAULT_PREFERENCES: Preferences = {
   defaultCatalogSort: "note",
   calendarView: "timeline",
   preferredLanguage: "auto",
-  subtitlesAuto: null,
-  subtitleLanguage: "auto",
   showEpisodeDetails: true,
   hideEpisodeImages: false,
   homeSections: HOME_SECTION_OPTIONS.map(({ id, defaultEnabled }) => ({ id, enabled: defaultEnabled })),
@@ -156,8 +147,6 @@ export function normalizePreferences(input: unknown): Preferences {
     defaultCatalogSort: raw.defaultCatalogSort === "recent" || raw.defaultCatalogSort === "az" ? raw.defaultCatalogSort : "note",
     calendarView: raw.calendarView === "grid" ? "grid" : "timeline",
     preferredLanguage: raw.preferredLanguage === "vf" || raw.preferredLanguage === "vostfr" ? raw.preferredLanguage : "auto",
-    subtitlesAuto: typeof raw.subtitlesAuto === "boolean" ? raw.subtitlesAuto : null,
-    subtitleLanguage: typeof raw.subtitleLanguage === "string" && /^[a-z]{2,3}$/i.test(raw.subtitleLanguage) ? raw.subtitleLanguage.toLowerCase() : "auto",
     showEpisodeDetails: asBoolean(raw.showEpisodeDetails, DEFAULT_PREFERENCES.showEpisodeDetails),
     hideEpisodeImages: asBoolean(raw.hideEpisodeImages, DEFAULT_PREFERENCES.hideEpisodeImages),
     homeSections,

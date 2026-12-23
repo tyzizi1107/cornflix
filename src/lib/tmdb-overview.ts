@@ -9,6 +9,7 @@
  * Rien n'est inventé : sans réponse de TMDB, le synopsis reste vide.
  */
 
+import { serverEnv } from "@/lib/server-env";
 import { imageUrl, localeParams, tmdbCached, tmdbTry } from "./tmdb";
 import type { MediaType } from "./tmdb";
 
@@ -115,7 +116,8 @@ async function translatedSynopsis(value: string, cacheKey: string): Promise<stri
       url.searchParams.set("q", chunk);
       url.searchParams.set("langpair", "en|fr");
       url.searchParams.set("mt", "1");
-      if (process.env.MYMEMORY_EMAIL) url.searchParams.set("de", process.env.MYMEMORY_EMAIL);
+      const email = serverEnv("MYMEMORY_EMAIL");
+      if (email) url.searchParams.set("de", email);
       const response = await fetch(url, { signal: AbortSignal.timeout(6_000), cache: "no-store" });
       if (!response.ok) return "";
       const result = await response.json() as { responseStatus?: number; responseData?: { translatedText?: string } };
@@ -161,7 +163,7 @@ function compatibleYear(candidate: unknown, expected: string): boolean {
 }
 
 async function imdbMetadata(imdbId: string | undefined, title: string, year: string): Promise<AlternateMetadata | null> {
-  const key = process.env.OMDB_API_KEY?.trim();
+  const key = serverEnv("OMDB_API_KEY")?.trim();
   if (!key || !imdbId) return null;
   try {
     const url = new URL("https://www.omdbapi.com/");

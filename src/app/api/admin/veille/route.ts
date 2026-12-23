@@ -1,3 +1,4 @@
+import { serverEnv } from "@/lib/server-env";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { jsonError } from "@/lib/api";
@@ -29,7 +30,7 @@ export async function GET() {
  * admin) ou cron système (`Authorization: Bearer $VEILLE_TOKEN`).
  */
 export async function POST(request: Request) {
-  const token = process.env.VEILLE_TOKEN?.trim();
+  const token = serverEnv("VEILLE_TOKEN")?.trim();
   const bearer = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
   const byToken = Boolean(token && bearer && bearer === token);
   if (!byToken) {

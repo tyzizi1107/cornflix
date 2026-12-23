@@ -218,7 +218,13 @@ export async function GET(request: Request) {
   if (referer) headers.Referer = referer;
   if (origin) headers.Origin = origin;
   const range = request.headers.get("range");
-  if (range) headers.Range = range;
+  const mp4 = requestUrl.searchParams.get("format") === "mp4";
+  const openRange = mp4 && range ? /^bytes=(\d+)-$/.exec(range) : null;
+  // Éviter qu’une seule requête ouverte englobe plusieurs Go et dépasse le délai du proxy.
+  if (openRange) {
+    const start = Number(openRange[1]);
+    headers.Range = `bytes=${start}-${start + 4 * 1024 * 1024 - 1}`;
+  } else if (range) headers.Range = range;
 
   if (IMPERSONATE_HOSTS.test(target.hostname)) {
     const relayed = await relayWithImpersonation(target.toString(), {
@@ -299,6 +305,7 @@ export async function GET(request: Request) {
       const value = response.headers.get(key);
       if (value) passthrough.set(key, value);
     }
+    if (mp4 && !contentType) passthrough.set("Content-Type", "video/mp4");
     passthrough.set("Access-Control-Allow-Origin", "*");
     passthrough.set("Cache-Control", "private, max-age=300");
     return new NextResponse(response.body, { status: response.status, headers: passthrough });

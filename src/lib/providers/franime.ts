@@ -567,6 +567,7 @@ async function extractRemakeStreams(
           tmdbSeason: wanted,
           tmdbEpisode: position,
         });
+        ctx.onStream?.(streams[streams.length - 1]);
         if (streams.length >= MAX_STREAMS) break;
       }
       if (streams.length >= MAX_STREAMS) break;
@@ -869,6 +870,7 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
           tmdbSeason: wantedSeason,
           tmdbEpisode: wantedEpisode,
         });
+        ctx.onStream?.(streams[streams.length - 1]);
         const key = language === "vf" ? "vf" : "vostfr";
         perLanguage[key] = (perLanguage[key] ?? 0) + 1;
         // 4 lecteurs vivants par langue : il en faut plusieurs pour que

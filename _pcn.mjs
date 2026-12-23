@@ -1,7 +1,15 @@
 import { MongoClient } from "mongodb";
-const uri = "mongodb+srv://tyz:wp1HOdlEyTZLY4zw@animesapi.u2cdjuh.mongodb.net/?retryWrites=true&w=majority&appName=AnimesAPI";
+import { existsSync } from "node:fs";
+import { loadEnvFile } from "node:process";
+
+for (const name of [".env.local", ".env"]) {
+  const file = new URL(name, import.meta.url);
+  if (existsSync(file)) loadEnvFile(file);
+}
+const uri = process.env.MONGODB_URI;
+if (!uri) throw new Error("MONGODB_URI absent de l’environnement.");
 const c = await MongoClient.connect(uri);
-const db = c.db("animevision");
+const db = c.db(process.env.MONGODB_DB || "animevision");
 const col = db.collection("catalogue");
 const rows = await col.find({ numero: { $gt: 0 } }, { projection: { numero: 1, tmdbId: 1, id: 1 } }).toArray();
 console.log("lignes:", rows.length);

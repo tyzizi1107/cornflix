@@ -1,6 +1,6 @@
 import type { AnimeSeason } from "./anime-types";
 import type { CatalogueEntry } from "./miaw-plan";
-import { readPageData } from "./miaw-updates";
+import { readPageData } from "./miaw-page";
 import { catalogueCollection } from "./catalogue-db";
 
 export type SeasonCopy = { checked: number; season: AnimeSeason };

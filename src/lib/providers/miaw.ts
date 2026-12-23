@@ -1,46 +1,24 @@
 import { audioIndex, singleVersion } from "../audio-language";
-/**
- * Miaw (`miaw.tv`) — films, séries et animés, VF et VOSTFR.
- *
- * Le site est en Next.js (App Router) : les fiches sont rendues côté serveur et
- * les lecteurs sont **dans le HTML**, sérialisés dans le payload RSC. Aucune
- * API à appeler, aucun BotBlocker : deux `fetch` suffisent.
- *
- *   1. `GET /api/search?q=<titre>` → JSON
- *      `{ data: { titles: [{ kind: "series"|"movie", id: <tmdbId>, slug, title, year, available }] } }`
- *      `id` **est** le `tmdbId` : le contrôle de cohérence est exact, donc
- *      aucun homonyme possible.
- *   2. `GET /series/<slug>/episode/<n>/saison/<s>` (ou `/movies/<slug>`) → HTML
- *      contenant `"players":[{ entryId, type, language, name, src, … }]`.
- *
- * Chaque `player` est un flux possible, mais tous ne sont pas jouables :
- *
- * - `type: "blink"` avec `src: "/api/uqload/hd/<code>.m3u8"` → **master HLS
- *   direct**, la seule entrée qui ne demande aucune résolution d'embed.
- * - `type: "moviez"` → page `/player2` de `api.moviez.ac` ; son JavaScript
- *   échange un jeton (`window.P2.t`, valable 15 min) contre le vrai `hls` en
- *   `POST /api/v2/stream { t }`. Résolu ici : c'est du HLS uqload, sans pub.
- * - `type: "embed"` / `"vidzy"` → iframes (fxpy, fluxora, wave, cinesrc,
- *   vidcore, vidzy). Laissées de côté : ce sont des embeds tiers à déjouer,
- *   et `vidzy` est justement la source qu'on a désactivée pour sa coupure.
- *
- * Numérotation : Miaw numérote comme TMDB dans l'URL (`?saison=2` liste les
- * épisodes 62 à 77 de One Piece), mais `context.episode` arrive parfois en
- * absolu. On tente donc les deux, et on vérifie la saison renvoyée par le
- * payload avant de garder le flux.
- */
-
+import { readPageData } from "../miaw-page";
 import { resolveProviderStream, unpackScripts, masterAudioTracks } from "./resolvers";
+import { playlistVideoCodec, resolveHeiwaStreams } from "./miaw-extra";
 import { BASE_HEADERS, BROWSER_UA, fetchText, normalizeTitle, hasCompatibleReleaseYear, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 const SITE = "https://miaw.tv";
 const MOVIEZ = "https://api.moviez.ac";
 
 function audioFromPlaylist(playlist?: string): ProviderStream["tracks"] {
+  const tracks: NonNullable<ProviderStream["tracks"]> = {};
   const audio = masterAudioTracks(playlist ?? "");
-  if (!audio.length) return undefined;
-  const audioLanguages = audio.map(track => track.lang);
-  return { audio: audio.map(track => track.name), audioLanguages, playback: singleVersion(audioLanguages) };
+  if (audio.length) {
+    const audioLanguages = audio.map(track => track.lang);
+    tracks.audio = audio.map(track => track.name);
+    tracks.audioLanguages = audioLanguages;
+    tracks.playback = singleVersion(audioLanguages);
+  }
+  const codec = playlistVideoCodec(playlist);
+  if (codec) tracks.videoCodec = codec;
+  return Object.keys(tracks).length ? tracks : undefined;
 }
 
 
@@ -73,6 +51,9 @@ async function resolveUqloadEmbed(pageUrl: string, signal?: AbortSignal): Promis
       signal,
       timeoutMs: 8_000,
     });
+    // Un embed retiré peut encore renvoyer une URL de master valide en forme
+    // mais répondre 404 (« Not Found ») : ce n'est pas un flux jouable.
+    if (!playlist?.ok || !playlist.text.includes("#EXTM3U")) continue;
     const heights = [...(playlist?.text ?? "").matchAll(/RESOLUTION=\d+x(\d+)/g)]
       .map((match) => Number.parseInt(match[1] ?? "0", 10))
       .filter((value) => Number.isFinite(value) && value > 0);
@@ -82,18 +63,85 @@ async function resolveUqloadEmbed(pageUrl: string, signal?: AbortSignal): Promis
   return null;
 }
 
-/**
- * Second flux de Miaw pour le même épisode : `/api/ansembed/hd/<code>.m3u8`.
- *
- * Mesuré sur One Piece S23E1156 : la route répond **302** vers un master HLS
- * (`prx-…vmpx.online/hls2/…/master.m3u8`) qui déclare 1080p / 720p / 480p. Il
- * ne faut PAS suivre la redirection soi-même : on garde l'URL Miaw, le proxy du
- * lecteur s'occupe de la suite avec le bon Referer. C'est ce flux qui prend le
- * relais quand uqload est en panne.
- */
-async function resolveAnsembed(pageUrl: string, signal?: AbortSignal): Promise<{ url: string; qualities: string[]; tracks?: ProviderStream["tracks"] } | null> {
+/** Blink ne donne pas d’extension. Valider le conteneur sans télécharger le film. */
+async function resolveBlinkMp4(pageUrl: string, signal: AbortSignal) {
+  const request = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+  try {
+    const response = await fetch(pageUrl, {
+      signal: request, cache: "no-store",
+      headers: { Accept: "video/mp4", Range: "bytes=0-8191" },
+    });
+    try {
+      if (response.status !== 206 || !/^bytes 0-8191\/\d+$/i.test(response.headers.get("content-range") ?? "")) return null;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length !== 8192 || bytes.toString("ascii", 4, 8) !== "ftyp") return null;
+      // Dans la première description vidéo, la largeur et la hauteur suivent
+      // le type de codec. Ne pas confondre avec les marques du bloc ftyp.
+      const video = bytes.indexOf("vide");
+      const stsd = video < 0 ? -1 : bytes.indexOf("stsd", video);
+      const entry = stsd + 16;
+      const valid = stsd >= 0 && entry + 32 <= bytes.length;
+      const codec = valid ? bytes.toString("ascii", entry, entry + 4) : "";
+      const height = valid ? bytes.readUInt16BE(entry + 30) : 0;
+      return {
+        url: response.url,
+        qualities: height >= 144 && height <= 4320 ? [`${height}p`] : [],
+        tracks: codec === "hvc1" || codec === "hev1" ? { videoCodec: codec } : undefined,
+      };
+    } finally {
+      if (!response.bodyUsed) await response.body?.cancel();
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Une playlist peut répondre 200 alors que ses segments sont inaccessibles.
+// N’écarter le flux que sur un refus explicite, sans ralentir les autres lecteurs.
+async function blockedSegment(master: string, base: string, signal: AbortSignal) {
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(3500)]);
+  const firstUrl = (body: string, parent: string) => {
+    const line = body.split(/\r?\n/).map(s => s.trim()).find(s => s && !s.startsWith("#"));
+    if (!line) return null;
+    const url = new URL(line, parent);
+    return url.origin === new URL(base).origin ? url.href : null;
+  };
+  try {
+    let url = firstUrl(master, base);
+    if (!url) return false;
+    if (master.includes("#EXT-X-STREAM-INF")) {
+      const variant = await fetchText(url, { signal: timeout });
+      if (!variant?.ok) return [401, 403, 404, 410].includes(variant?.status ?? 0);
+      url = firstUrl(variant.text, url);
+      if (!url) return false;
+    }
+    const segment = await fetch(url, { signal: timeout, redirect: "manual", cache: "no-store" });
+    await segment.body?.cancel();
+    return [401, 403, 404, 410].includes(segment.status);
+  } catch {
+    return false;
+  }
+}
+
+/** Le lecteur SHA publie une liste de sources HLS dans sa page vidéo. */
+async function resolveSharecloudy(pageUrl: string, signal: AbortSignal) {
+  const page = await fetchText(pageUrl, { signal, redirect: "follow", timeoutMs: 5500 });
+  if (!page?.ok) return null;
+  const sources = /\bsources\s*:\s*\[([^\]]{1,16000})\]/i.exec(page.text)?.[1];
+  if (!sources) return null;
+  for (const match of sources.matchAll(/\bfile\s*:\s*["']([^"']+)["']/gi)) {
+    const media = URL.parse(match[1].replace(/\\\//g, "/"), page.url);
+    if (!media || media.protocol !== "https:" || !/\.m3u8$/i.test(media.pathname)) continue;
+    if (!/(^|\.)(?:vrodaz\.com|sharecloudy\.com|miwav\.net)$/i.test(media.hostname)) continue;
+    const found = await resolveMiawHls(media.href, signal);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function resolveMiawHls(pageUrl: string, signal: AbortSignal): Promise<{ url: string; qualities: string[]; tracks?: ProviderStream["tracks"] } | null> {
   const response = await fetchText(pageUrl, {
-    headers: { ...BASE_HEADERS, Accept: "*/*", "User-Agent": BROWSER_UA, Referer: `${SITE}/` },
+    headers: { ...BASE_HEADERS, Accept: "*/*", "User-Agent": BROWSER_UA, Referer: `${new URL(pageUrl).origin}/` },
     redirect: "follow",
     signal,
     timeoutMs: 8_000,
@@ -102,11 +150,26 @@ async function resolveAnsembed(pageUrl: string, signal?: AbortSignal): Promise<{
   if (!response?.ok) return null;
   const text = response.text;
   if (!text.includes("#EXTM3U")) return null;
+  if (new URL(pageUrl).pathname.startsWith("/api/ansembed/") &&
+      await blockedSegment(text, response.url, signal)) return null;
   const heights = [...text.matchAll(/RESOLUTION=\d+x(\d+)/g)]
     .map((match) => Number.parseInt(match[1] ?? "0", 10))
     .filter((value) => Number.isFinite(value) && value > 0);
   const qualities = [...new Set(heights)].sort((a, b) => b - a).map((value) => `${value}p`);
-  return { url: response.url, qualities, tracks: audioFromPlaylist(text) };
+  const tracks = audioFromPlaylist(text) ?? {};
+  // Ces lecteurs publient des fichiers VTT à la place des listes de segments HLS.
+  if (new URL(pageUrl).hostname === "free.finepulfe.xyz") {
+    tracks.directWebVtt = true;
+    tracks.subtitles = text.split(/\r?\n/).flatMap(line => {
+      if (!line.startsWith("#EXT-X-MEDIA:") || !line.includes("TYPE=SUBTITLES")) return [];
+      const uri = /URI="([^"]+)"/.exec(line)?.[1];
+      if (!uri || !/LANGUAGE="(?:fr|fre|fra)"/i.test(line)) return [];
+      const target = new URL(uri, response.url);
+      if (target.origin !== new URL(response.url).origin) return [];
+      return [{ language: "fr", label: "Français", url: target.href }];
+    });
+  }
+  return { url: response.url, qualities, tracks };
 }
 
 /**
@@ -168,7 +231,7 @@ type MiawPlayer = {
 
 /** `language: "vf" | "vostfr" | "vo"` → la langue qu'on sait étiqueter. */
 function toLanguage(value: string | undefined): ProviderLanguage | null {
-  const raw = (value ?? "").toLowerCase();
+  const raw = (value ?? "").trim().toLowerCase();
   if (raw === "vf") return "vf";
   if (raw === "vostfr") return "vostfr";
   // « vo » ne garantit pas de sous-titres français.
@@ -200,45 +263,43 @@ async function getHtml(url: string, signal: AbortSignal): Promise<string | null>
 }
 
 /**
- * Extrait `"players":[…]` du payload RSC.
- *
- * Les objets y sont échappés (`\"`) et l'ordre des clés n'est pas garanti :
- * on isole le tableau par comptage de crochets, puis on découpe sur `{`.
+ * Identité d'un média pour dédoublonner les lecteurs Miaw : plusieurs
+ * entrées (plusieurs uqload, moviez, heiwastream) retombent sur le même
+ * master signé, seul le jeton de query change. On compare le chemin pour les
+ * playlists HLS ; les URL relais (`/api/v1/flux?u=…`) gardent toute leur query.
  */
+function mediaKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (/\/hls2\//i.test(parsed.pathname) || /\.m3u8$/i.test(parsed.pathname)) {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+  } catch { /* URL invalide : clé brute */ }
+  return url;
+}
+
+/** Le tableau peut être réparti sur plusieurs fragments Next et contenir des objets imbriqués. */
 function parsePlayers(html: string): MiawPlayer[] {
-  const text = html.replace(/\\"/g, '"');
-  const start = text.indexOf('"players":[');
-  if (start < 0) return [];
-  const open = text.indexOf("[", start);
+  const text = readPageData(html) || html.replace(/\\"/g, '"');
+  const start = /"players"\s*:\s*\[/.exec(text);
+  if (!start) return [];
+  const open = start.index + start[0].length - 1;
   let depth = 0;
-  let end = open;
-  for (let i = open; i < text.length; i += 1) {
+  let quoted = false;
+  for (let i = open; i < text.length; i++) {
     const char = text[i];
-    if (char === "[") depth += 1;
-    else if (char === "]") {
-      depth -= 1;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
+    if (quoted && char === "\\") { i++; continue; }
+    if (char === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (char === "[") depth++;
+    if (char === "]" && --depth === 0) {
+      try {
+        const players: MiawPlayer[] = JSON.parse(text.slice(open, i + 1));
+        return players.filter(p => typeof p?.src === "string" && typeof p.language === "string");
+      } catch { return []; }
     }
   }
-  const body = text.slice(open + 1, end);
-  const players: MiawPlayer[] = [];
-  // Chaque lecteur commence par `{"entryId"` ; on découpe là.
-  for (const chunk of body.split(/(?=\{"entryId")/)) {
-    if (!chunk.includes('"entryId"')) continue;
-    const pick = (key: string) => new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(chunk)?.[1];
-    players.push({
-      entryId: pick("entryId"),
-      type: pick("type"),
-      language: pick("language"),
-      name: pick("name"),
-      src: pick("src")?.replace(/\\u0026/g, "&"),
-      host: pick("host"),
-    });
-  }
-  return players;
+  return [];
 }
 
 /** Saison/épisode que la page déclare réellement (`tmdbId`, `season`, `episode`). */
@@ -294,6 +355,7 @@ async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<{ ur
       signal,
       timeoutMs: 8_000,
     });
+    if (!playlist?.ok || !playlist.text.includes("#EXTM3U")) return null;
     const heights = [...(playlist?.text ?? "").matchAll(/RESOLUTION=\d+x(\d+)/g)]
       .map((match) => Number.parseInt(match[1] ?? "0", 10))
       .filter((value) => Number.isFinite(value) && value > 0);
@@ -304,20 +366,30 @@ async function resolveMoviez(pageUrl: string, signal: AbortSignal): Promise<{ ur
   }
 }
 
+// Le slug est commun à toutes les saisons. Les liens vidéo, eux, restent temporaires.
+const titleCache = new Map<string, { at: number; item: MiawSearchItem }>();
+
 export async function extractMiawStreams(context: ProviderContext): Promise<ProviderStream[]> {
   const { titles, season, episode, mediaType, tmdbId, signal } = context;
+  const site = new URL(context.providerSite || SITE).origin;
   const query = titles[0];
   if (!query) return [];
 
   // 1. Recherche. `id` est le tmdbId : on garde la fiche EXACTE, rien d'autre.
-  const search = await getJson<MiawSearchResponse>(`${SITE}/api/search?q=${encodeURIComponent(query)}`, signal);
-  const found = search?.data?.titles ?? [];
   const wantedKind = mediaType === "tv" ? "series" : "movie";
-  const exact = found.find((item) => item.id === tmdbId
-    && item.available !== false
-    && (item.kind ?? wantedKind) === wantedKind
-    && hasCompatibleReleaseYear(context, item.year));
-  if (!exact?.slug) return [];
+  const key = `${site}|${wantedKind}|${tmdbId}`;
+  const cached = titleCache.get(key);
+  let exact = cached && Date.now() - cached.at < 15 * 60_000 ? cached.item : null;
+  if (!exact) {
+    const search = await getJson<MiawSearchResponse>(`${site}/api/search?q=${encodeURIComponent(query)}`, signal);
+    exact = search?.data?.titles?.find(item => item.id === tmdbId
+      && item.available !== false
+      && (item.kind ?? wantedKind) === wantedKind
+      && hasCompatibleReleaseYear(context, item.year));
+    if (!exact?.slug) return [];
+    titleCache.set(key, { at: Date.now(), item: exact });
+    if (titleCache.size > 256) titleCache.delete(titleCache.keys().next().value!);
+  }
 
   // 2. Page de lecture. La numérotation de Miaw suit TMDB, mais `episode`
   //    peut arriver en absolu : on tente la valeur telle quelle puis l'absolu.
@@ -326,12 +398,12 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
     const candidates = new Set<number>([Number(episode ?? 1)]);
     if (context.absoluteEpisode) candidates.add(context.absoluteEpisode);
     for (const number of candidates) {
-      pageUrls.push(`${SITE}/series/${exact.slug}/episode/${number}/saison/${season ?? 1}`);
+      pageUrls.push(`${site}/series/${exact.slug}/episode/${number}/saison/${season ?? 1}`);
     }
   } else {
     // Les films ont leur page de lecture à part (`/film/<slug>/regarder`),
     // la fiche `/film/<slug>` ne contient aucun lecteur.
-    pageUrls.push(`${SITE}/film/${exact.slug}/regarder`);
+    pageUrls.push(`${site}/film/${exact.slug}/regarder`);
   }
 
   for (const [candidateIndex, pageUrl] of pageUrls.entries()) {
@@ -346,7 +418,11 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
     const expectedPageEpisode = [...new Set([Number(episode ?? 1), ...(context.absoluteEpisode ? [context.absoluteEpisode] : [])])][candidateIndex];
     if (mediaType === "tv" && target.episode != null && expectedPageEpisode != null && target.episode !== expectedPageEpisode) continue;
 
-    const players = parsePlayers(html);
+    const uniquePlayers = new Map<string, MiawPlayer>();
+    for (const player of parsePlayers(html)) {
+      uniquePlayers.set(JSON.stringify([player.type, player.language, player.src]), player);
+    }
+    const players = [...uniquePlayers.values()];
     if (players.length === 0) continue;
 
     // `taunt/promo` : uqload sert une bande-annonce publicitaire de 30 s à la
@@ -354,11 +430,65 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
     // (le proxy le retire, voir `REFERER_SENSITIVE_HOSTS`). Ce qui arrive ici
     // est une URL déjà résolue : on écarte la promo par prudence.
     const isPromo = (value: string) => /\/taunt\/promo\//i.test(value);
-    const resolved = await Promise.allSettled(players.map(async (player): Promise<ProviderStream | null> => {
-      const language = toLanguage(player.language);
+    // Plusieurs lecteurs Miaw retombent sur le même master signé (5 uqload,
+    // moviez, heiwastream) avec un jeton différent : on dédoublonne AVANT la
+    // publication progressive, sinon `context.onStream` court-circuite le
+    // filtre final et le lecteur reçoit plusieurs fois le même flux.
+    const publishedKeys = new Set<string>();
+    const publish = (stream: ProviderStream): boolean => {
+      const streamKey = mediaKey(stream.url) + "|" + stream.language;
+      if (publishedKeys.has(streamKey)) return false;
+      publishedKeys.add(streamKey);
+      context.onStream?.(stream);
+      return true;
+    };
+    const resolved = await Promise.allSettled(players.map(async (player): Promise<ProviderStream[]> => {
       const src = player.src;
-      if (!language || !src) return null;
+      if (!src) return [];
+      const language = toLanguage(player.language);
+      const source = player.name ? `Miaw · ${player.name}` : "Miaw";
+      const streamTitle = (lang: ProviderLanguage) => (
+        `${exact.title ?? query}${mediaType === "tv" ? ` S${target.season ?? season}E${target.episode ?? episode}` : ""} ${lang === "vf" ? "VF" : "VOSTFR"}`
+      );
 
+      // HeiwaStream : son API renvoie plusieurs fournisseurs directs (HLS ou
+      // MP4) pour la langue demandée. On les publie dès qu'ils sont prêts.
+      if (/heiwastream\./i.test(src) || /heiwastream/i.test(player.host ?? "")) {
+        if (!language) return [];
+        const found = await resolveHeiwaStreams(src, signal);
+        const streams: ProviderStream[] = [];
+        for (const extra of found) {
+          if (isPromo(extra.url)) continue;
+          const stream: ProviderStream = {
+            url: extra.url,
+            tracks: extra.tracks,
+            provider: "miaw",
+            source,
+            language,
+            format: extra.format,
+            title: streamTitle(language),
+            seasonNumber: target.season ?? season,
+            episodeNumber: target.episode ?? episode,
+            host: extra.host ?? player.host,
+            qualities: extra.qualities,
+            headers: extra.headers ?? {},
+          };
+          if (publish(stream)) streams.push(stream);
+        }
+        return streams;
+      }
+
+      let address: URL;
+      try {
+        address = new URL(src, site);
+      } catch {
+        return [];
+      }
+
+      // Miaw distingue les lecteurs VO des lecteurs VOSTFR.
+      if (!language) return [];
+      const local = address.origin === site || address.origin === SITE;
+      let format: "hls" | "mp4" = "hls";
       let url: string | null = null;
       let qualities: string[] = [];
       let tracks: ProviderStream["tracks"];
@@ -367,7 +497,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       const playerStream: ProviderStream = {
         url: src,
         provider: "miaw",
-        source: player.name ? `Miaw · ${player.name}` : "Miaw",
+        source,
         language,
         format: "hls",
         title: query,
@@ -375,15 +505,22 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         episodeNumber: target.episode ?? episode,
         host: player.host,
         qualities: [],
-        headers: { Referer: `${SITE}/`, Origin: SITE },
+        headers: { Referer: `${site}/`, Origin: site },
       };
-      // `blink` = **deux choses très différentes** :
-      //   - `/api/uqload/hd/<code>.m3u8` renvoie la bande-annonce de 30 s qui
-      //     met la pub de uqload → jamais joué ;
-      //   - `/api/miwav/hd/<code>.m3u8` est un vrai master (épisode entier,
-      //     pistes audio fr + ja).
-      if (player.type === "blink" && /^\/api\/miwav\/.+\.m3u8/.test(src)) {
-        url = `${SITE}${src}`;
+      if (local && player.type === "blink" && /^\/api\/blink\/v\/.+/.test(address.pathname)) {
+        const found = await resolveBlinkMp4(address.href, signal);
+        if (!found) return [];
+        ({ url, tracks, qualities } = found);
+        format = "mp4";
+      } else if (address.protocol === "https:" && /^(?:www\.)?sharecloudy\.com$/i.test(address.hostname)) {
+        const found = await resolveSharecloudy(address.href, signal);
+        if (!found) return [];
+        ({ url, tracks, qualities } = found);
+      } else if ((local && /^\/api\/(?:miwav|ansembed)\/.+\.m3u8$/i.test(address.pathname))
+        || (address.origin === "https://free.finepulfe.xyz" && address.pathname.endsWith(".m3u8"))) {
+        const found = await resolveMiawHls(address.href, signal);
+        if (!found) return [];
+        ({ url, tracks, qualities } = found);
       } else if (/^https?:\/\/watch\.fxpy\.cc\//.test(src)) {
         const found = await resolveFxpy(src, signal);
         tracks = found?.tracks;
@@ -407,14 +544,10 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
         const found = await resolveMoviez(src, signal);
         // Moviez peut servir la VO brute derrière le bouton VF de la fiche.
-        if (language === "vf" && audioIndex(found?.tracks?.audioLanguages ?? [], "vf") < 0) return null;
-        tracks = found?.tracks;
-        url = found?.url ?? null;
-        if (found) qualities = found.qualities;
-      } else if (/^\/api\/ansembed\/.+\.m3u8$/.test(src)) {
-        // Second flux du même épisode (souvent le VOSTFR quand uqload est en
-        // VF) : on le résout pour avoir une roue de secours.
-        const found = await resolveAnsembed(`${SITE}${src}`, signal);
+        // Un master sans piste déclarée (uqload) reste acceptable : seul un
+        // master qui annonce explicitement une autre langue est écarté.
+        const audio = found?.tracks?.audioLanguages ?? [];
+        if (language === "vf" && audio.length > 0 && audioIndex(audio, "vf") < 0) return [];
         tracks = found?.tracks;
         url = found?.url ?? null;
         if (found) qualities = found.qualities;
@@ -424,46 +557,50 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         const found = await resolveUqloadEmbed(src, signal);
         // Uqload peut servir la VO brute sous le bouton VF, sans piste de doublage.
         // On écarte alors ce lien sans le déplacer vers les versions sous-titrées.
-        if (language === "vf" && audioIndex(found?.tracks?.audioLanguages ?? [], "vf") < 0) return null;
+        // Beaucoup de masters n'annoncent aucune piste audio : ils restent valides.
+        const audio = found?.tracks?.audioLanguages ?? [];
+        if (language === "vf" && audio.length > 0 && audioIndex(audio, "vf") < 0) return [];
         tracks = found?.tracks;
         url = found?.url ?? null;
         if (found) qualities = found.qualities;
       }
-      // Les autres types sont des embeds tiers (fxpy, fluxora, wave, cinesrc,
-      // vidcore, vidzy) : non résolus ici.
-      if (!url || isPromo(url)) return null;
+      // Les autres types sont des embeds tiers (fluxora, wave, miammiamcine) :
+      // non résolus ici.
+      if (!url || isPromo(url)) return [];
       const stream: ProviderStream = {
-        burnedInFrench: language === "vostfr" && src.startsWith("/api/ansembed/"),
+        burnedInFrench: language === "vostfr" && local && address.pathname.startsWith("/api/ansembed/"),
         url: masterUrl || url,
         tracks,
         provider: "miaw",
-        source: player.name ? `Miaw · ${player.name}` : "Miaw",
+        source,
         language,
-        format: "hls",
-        title: `${exact.title ?? query}${mediaType === "tv" ? ` S${target.season ?? season}E${target.episode ?? episode}` : ""} ${language === "vf" ? "VF" : "VOSTFR"}`,
+        format,
+        title: streamTitle(language),
         seasonNumber: target.season ?? season,
         episodeNumber: target.episode ?? episode,
         host: player.host,
         qualities,
         // Le CDN uqload vérifie le Referer ; Miaw envoie le sien.
-        headers: { Referer: `${SITE}/`, Origin: SITE },
+        headers: { Referer: `${site}/`, Origin: site },
       };
-      context.onStream?.(stream);
-      return stream;
+      return publish(stream) ? [stream] : [];
     }));
     const streams: ProviderStream[] = [];
     const seen = new Set<string>();
     for (const entry of resolved) {
-      if (entry.status !== "fulfilled" || !entry.value) continue;
-      const key = entry.value.url + "|" + entry.value.language;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      streams.push(entry.value);
+      if (entry.status !== "fulfilled") continue;
+      for (const value of entry.value) {
+        const key = mediaKey(value.url) + "|" + value.language;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        streams.push(value);
+      }
     }
 
     if (streams.length > 0) return streams;
   }
 
+  if (!signal.aborted) titleCache.delete(key);
   return [];
 }
 

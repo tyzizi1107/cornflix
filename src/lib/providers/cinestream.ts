@@ -18,6 +18,7 @@
  * jamais du code. Sans eux, le provider rend 0 flux sans casser les autres.
  */
 
+import { serverEnv } from "@/lib/server-env";
 import { BASE_HEADERS, fetchText, normalizeTitle, type ProviderContext, type ProviderStream } from "./types";
 
 const SITE = "https://cinestream.studio";
@@ -40,8 +41,8 @@ type CinestreamExtract = {
 
 async function login(signal?: AbortSignal): Promise<string | null> {
   if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
-  const email = process.env.CINESTREAM_EMAIL;
-  const password = process.env.CINESTREAM_PASSWORD;
+  const email = serverEnv("CINESTREAM_EMAIL");
+  const password = serverEnv("CINESTREAM_PASSWORD");
   if (!email || !password) return null;
   const response = await fetchText(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
     method: "POST",

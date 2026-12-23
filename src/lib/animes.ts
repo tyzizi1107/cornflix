@@ -543,7 +543,7 @@ export function seasonNumberFromSlug(slug: string, seasons: AnimeSeason[] = []):
  * construite par `sagaNumbering` pour les fiches qui ont des saisons
  * numérotées comme des arcs.
  */
-async function buildSeasons(detail: TmdbDetail, mediaType: MediaType, tmdbId: number): Promise<AnimeSeason[]> {
+async function buildSeasons(detail: TmdbDetail, mediaType: MediaType, tmdbId: number, forHero: boolean): Promise<AnimeSeason[]> {
   const runtimeFallback = Array.isArray(detail.episode_run_time) ? Number(detail.episode_run_time[0]) || null : null;
 
   /** Langues : inconnues avant d'interroger les sources, donc supposées présentes. */
@@ -577,7 +577,7 @@ async function buildSeasons(detail: TmdbDetail, mediaType: MediaType, tmdbId: nu
     const needsTvmaze = rawEpisodes.some((episode) =>
       !text(episode.name) || !text(episode.air_date) || !text(episode.overview) || !episode.still_path || !episode.runtime,
     );
-    const alternate = imdbId && (needsImdb || needsTvmaze)
+    const alternate = !forHero && imdbId && (needsImdb || needsTvmaze)
       ? await episodeMetadataFallback(imdbId, seasonNumber, needsTvmaze)
       : { imdb: new Map(), tvmaze: new Map() };
     const name = fixSeasonName(
@@ -910,7 +910,16 @@ export async function saveAdminOverride(id: string, override: AdminOverride | nu
   return true;
 }
 
-export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
+export function getAnimeDetail(id: string) {
+  return loadAnimeDetail(id, false);
+}
+
+// Le hero utilise la numérotation TMDB mais pas les titres et images complémentaires des épisodes.
+export function getHeroDetail(id: string) {
+  return loadAnimeDetail(id, true);
+}
+
+async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetail | null> {
   // Un numéro public (`/anime/12`) ne se lit qu'avec la table chargée.
   await primeCatalogNumeros();
   const parsed = parseCatalogId(id);
@@ -1004,7 +1013,7 @@ export async function getAnimeDetail(id: string): Promise<AnimeDetail | null> {
   // lecteur n'avait aucune URL à ouvrir.
   const seasons = parsed.mediaType === "movie"
     ? movieAsSeason(detail, parsed.tmdbId)
-    : applySeasonOverrides(mergeSeasons(await buildSeasons(detail, parsed.mediaType, parsed.tmdbId), fiche?.miawSeasons), override);
+    : applySeasonOverrides(mergeSeasons(await buildSeasons(detail, parsed.mediaType, parsed.tmdbId, forHero), fiche?.miawSeasons), override);
   const episodeCount = seasons.reduce((sum, season) => sum + season.episodes.length, 0);
   // Correspondance TMDB ↔ sources, calculée sur les numéros ABSOLUS que rend
   // TMDB (One Piece : S23 commence à 1156, comme chez Anime-Sama et Franime).
@@ -1332,11 +1341,19 @@ export async function searchSummaries(query: string, limit = 100): Promise<Anime
  * viennent des fiches `catalogue` (renseignées depuis Miaw), lus en une seule
  * requête pour toute la page.
  */
-export async function catalogueBrowserData(query = ""): Promise<{
-  items: AnimeSummary[];
-  genres: Array<{ name: string; count: number }>;
-}> {
-  type BrowserData = { items: AnimeSummary[]; genres: Array<{ name: string; count: number }> };
+type BrowserData = { items: AnimeSummary[]; genres: Array<{ name: string; count: number }> };
+const pendingCatalogues = new Map<string, Promise<BrowserData>>();
+
+export function catalogueBrowserData(query = ""): Promise<BrowserData> {
+  const key = query.trim().toLocaleLowerCase("fr-FR");
+  const pending = pendingCatalogues.get(key);
+  if (pending) return pending;
+  const request = readBrowserData(query).finally(() => pendingCatalogues.delete(key));
+  pendingCatalogues.set(key, request);
+  return request;
+}
+
+async function readBrowserData(query: string): Promise<BrowserData> {
   const cacheHost = globalThis as typeof globalThis & {
     __catalogueBrowserData?: Map<string, { at: number; data: BrowserData }>;
   };
@@ -1353,14 +1370,10 @@ export async function catalogueBrowserData(query = ""): Promise<{
   // par tri, et des titres lisibles (« Berserk » 2016) n'y figurent pas. Les
   // fiches trouvées sont ajoutées au plan, donc au catalogue.
   const searched = query.trim().length >= 2 ? await miawSearch(query) : [];
-  const plan = [...await miawPlanAll()];
-  const known = new Set(plan.map((entry) => entry.id));
-  const added = searched.filter((entry) => !known.has(entry.id));
-
-  const items = plan.map(entry => ({
-    ...entryToSummary(entry),
-    autresNoms: entry.slug ? [entry.slug] : [],
-  }));
+  const planPromise = miawPlanAll();
+  const overridePromise = catalogueCollection().then(collection => collection
+    .find({ adminOverride: { $exists: true, $ne: null } }, { projection: { id: 1, adminOverride: 1 } })
+    .toArray()).catch(() => []);
 
   // Genres : une seule requête Mongo, indexés par identifiant public.
   // Genres, affiche et note : les documents `catalogue` en ont, y compris ceux
@@ -1406,6 +1419,15 @@ export async function catalogueBrowserData(query = ""): Promise<{
   }
   // Les fiches trouvées par la recherche n'ont ni genres ni note : TMDB les
   // complète, sinon elles s'affichent sans note au milieu de fiches notées.
+  const plan = await planPromise;
+  const known = new Set(plan.map((entry) => entry.id));
+  const added = searched.filter((entry) => !known.has(entry.id));
+
+  const items = plan.map(entry => ({
+    ...entryToSummary(entry),
+    autresNoms: entry.slug ? [entry.slug] : [],
+  }));
+
   if (added.length > 0) {
     try {
       const { tmdbOverviews } = await import("./tmdb-overview");
@@ -1430,9 +1452,7 @@ export async function catalogueBrowserData(query = ""): Promise<{
   // logo, titre…) saisies dans l'administration apparaissent dans le catalogue.
   const overridesById = new Map<string, { affiche?: string; banniere?: string; logo?: string; titre?: string; synopsis?: string; genres?: string[] }>();
   try {
-    const docs = await (await catalogueCollection())
-      .find({ adminOverride: { $exists: true, $ne: null } }, { projection: { id: 1, adminOverride: 1 } })
-      .toArray();
+    const docs = await overridePromise;
     for (const doc of docs) {
       const id = typeof doc.id === "string" ? doc.id : "";
       const o = (doc as { adminOverride?: Record<string, unknown> }).adminOverride;
@@ -1502,8 +1522,10 @@ export function clearAnimeCaches(): void {
   tvGenreCache = null;
   const cacheHost = globalThis as typeof globalThis & {
     __catalogueBrowserData?: Map<string, unknown>;
+    cornClearWatchCaches?: () => void;
   };
   if (cacheHost.__catalogueBrowserData instanceof Map) cacheHost.__catalogueBrowserData.clear();
+  cacheHost.cornClearWatchCaches?.();
 }
 
 export type { AnimeSource };

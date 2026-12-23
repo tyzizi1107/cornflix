@@ -307,7 +307,14 @@ const resolveUqload: Resolver = async (url, signal) => {
 const DEAD_HOSTS = /sibnet\.|sendvid\.|streamtape|stape\.|dood\.|ds2play|ninjastream|upvid|opvid|jetload|getvid\.|lvturbo|streamlare|myvi\.|myvi\.tv|iframedream|kaztube|fembed\.|vfree\.|mixdrop\.|vudeo\.|bysedikamoum\./i;
 
 export function isDeadHost(url: string): boolean {
-  return DEAD_HOSTS.test(url);
+  // On ne teste que le nom d'hôte : une URL relais peut contenir le nom d'un
+  // hébergeur mort dans sa query tout en restant servie par un hôte vivant
+  // (HeiwaStream relaie ainsi streamtape sous `/api/v1/flux?…`).
+  try {
+    return DEAD_HOSTS.test(new URL(url).hostname);
+  } catch {
+    return DEAD_HOSTS.test(url);
+  }
 }
 
 /** VOE : payload JSON chiffré en couches (rot13 → base64 → +3 → inversion). */

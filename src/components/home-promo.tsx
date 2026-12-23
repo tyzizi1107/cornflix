@@ -3,13 +3,7 @@ import { ChevronRightIcon } from "@/components/icons";
 import Link from "next/link";
 import type { AnimeSummary } from "@/lib/anime-types";
 
-export function HomePromo({
-  animes,
-  title = "Explorer par genre",
-}: {
-  animes: AnimeSummary[];
-  title?: string;
-}) {
+export function promoTiles(animes: AnimeSummary[]) {
   const used = new Set<string>();
   const genres = [
     "Action",
@@ -23,7 +17,7 @@ export function HomePromo({
     "Crime",
     "Familial",
   ];
-  const tiles = genres
+  return genres
     .flatMap((genre) => {
       const item = animes.find(
         (a) => !used.has(a.id) && a.genres.includes(genre) && (a.banniere || a.affiche),
@@ -33,6 +27,12 @@ export function HomePromo({
       return [{ genre, image: item.banniere || item.affiche }];
     })
     .slice(0, 6);
+}
+
+export function HomePromo({ tiles, title = "Explorer par genre" }: {
+  tiles: ReturnType<typeof promoTiles>;
+  title?: string;
+}) {
   if (!tiles.length) return null;
   return (
     <section>

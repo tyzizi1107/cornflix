@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PosterImage } from "./poster-image";
 import { FigPlayIcon } from "./figma-icons";
 import { CheckIcon } from "./icons";
@@ -12,9 +13,11 @@ type Props = {
   isCurrent: boolean;
   hideEpisodeImages: boolean;
   showEpisodeDetails: boolean;
+  heading?: string;
+  action?: { icon: ReactNode; label: string };
 };
 
-export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisodeImages, showEpisodeDetails }: Props) {
+export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisodeImages, showEpisodeDetails, heading, action }: Props) {
   const image = episode.still;
   const watched = episodeCompleted(saved);
   const percent = saved?.duration && saved.position ? Math.min(100, saved.position / saved.duration * 100) : null;
@@ -34,7 +37,12 @@ export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisode
         <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
           {/* Épisode vu : la coche prend la place du bouton lecture ;
               sinon le bouton lecture habituel. */}
-          {watched ? (
+          {action ? (
+            <>
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">{action.icon}</span>
+              <span className="text-xs font-medium text-white">{action.label}</span>
+            </>
+          ) : watched ? (
             <span
               title="Épisode déjà vu"
               aria-label="Épisode déjà vu"
@@ -47,7 +55,7 @@ export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisode
               <FigPlayIcon className="h-5 w-5" />
             </span>
           )}
-          {remaining !== null && (
+          {!action && remaining !== null && (
             <span className="text-xs font-medium text-white">Il reste {remaining}</span>
           )}
         </div>
@@ -60,8 +68,7 @@ export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisode
       </div>
       <div className="pt-3">
         <h4 className="truncate text-base font-semibold text-white">
-          Épisode {episode.number}
-          {showEpisodeDetails && episode.titre ? ` · ${episode.titre}` : ""}
+          {heading ?? `Épisode ${episode.number}${showEpisodeDetails && episode.titre ? ` · ${episode.titre}` : ""}`}
         </h4>
         {/* Durée de l'épisode, toujours à droite sous la vignette
             (« 24 min ») ; la date reste seulement si elle est connue

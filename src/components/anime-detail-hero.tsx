@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
+import { episodeKey, resumeTarget } from "@/lib/resume";
 import { PartyIcon } from "./party-icon";
 import { PartyStartLink } from "@/components/party-start-link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { warmWatch } from "@/lib/warm-watch";
 import { HeroBackdrop } from "@/components/hero-backdrop";
 import { FigInfoIcon, FigPlayIcon } from "@/components/figma-icons";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -48,19 +52,32 @@ export function AnimeDetailHero({
   score,
   featuredHref,
 }: Props) {
-  const { progress } = useLibrary();
-  const { user } = useAuth();
+  const { progress, positions } = useLibrary();
+  const { user, loading } = useAuth();
+  const router = useRouter();
   const entry = progress[animeId];
 
   const [expanded, setExpanded] = useState(false);
   const [shareStatus, setShareStatus] = useState("");
   const season = user && entry ? seasons.find((item) => item.slug === entry.season) : null;
   const resume = season?.episodes.find((item) => item.number === entry.episode);
-  const preferred = (resume && entry.language) ?? user?.preferences.preferredLanguage;
+  const preferred = isMovie ? "vf" : (resume && entry.language) ?? user?.preferences.preferredLanguage;
   const language = hasVf && (!hasVostfr || preferred === "vf") ? "vf" : "vostfr";
   const path = resume ? watchHref(animeId, season.slug, resume.number) : playHref;
-  const target = path && (hasVf || hasVostfr ? `${path}?lang=${language}` : path);
+  const target = path && `${path}?lang=${isMovie ? "vf" : language}`;
+  const position = user?.preferences.playerResume && resume
+    ? resumeTarget(positions[episodeKey(animeId, entry.season, entry.episode)])
+    : 0;
   const count = seasons.reduce((sum, item) => sum + item.episodes.length, 0);
+  useEffect(() => {
+    if (!target || loading) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      router.prefetch(target, { kind: PrefetchKind.FULL });
+      warmWatch(target, { prepareVideo: true, position, priority: 1, shouldContinue: () => active });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [target, position, loading, router]);
 
   const heading = logo ? (
     <img
@@ -177,6 +194,7 @@ export function AnimeDetailHero({
               {target ? (
                 <Link
                   href={target}
+                  data-watch-position={position}
                   className={cn(
                     "inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white transition",
                     featuredHref && "w-56",

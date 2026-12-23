@@ -8,6 +8,7 @@
  * déclencher à la main sans ouvrir la route à tout le monde.
  */
 
+import { serverEnv } from "@/lib/server-env";
 import { NextResponse } from "next/server";
 
 import { refreshMiawCatalogue } from "@/lib/miaw-catalogue";
@@ -18,8 +19,10 @@ export const maxDuration = 300;
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const token = process.env.VEILLE_TOKEN?.trim();
-  if (token && url.searchParams.get("token") !== token) {
+  const token = serverEnv("VEILLE_TOKEN")?.trim();
+  const bearer = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim();
+  const provided = bearer || request.headers.get("x-veille-token") || url.searchParams.get("token");
+  if (!token || provided !== token) {
     return NextResponse.json({ error: "Jeton invalide." }, { status: 401 });
   }
   const started = Date.now();
@@ -27,8 +30,9 @@ export async function GET(request: Request) {
     const count = await refreshMiawCatalogue();
     return NextResponse.json({ ok: true, fiches: count, ms: Date.now() - started });
   } catch (error) {
+    console.error("[api/miaw/catalogue] rafraîchissement impossible", error);
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "Échec du rafraîchissement." },
+      { ok: false, error: "Échec du rafraîchissement." },
       { status: 500 },
     );
   }

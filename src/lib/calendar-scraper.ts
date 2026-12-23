@@ -5,6 +5,7 @@
  * CornFlix.
  */
 import type { CalendarDay, CalendarEntry } from "./calendar";
+import { serverEnv } from "@/lib/server-env";
 
 export const CALENDAR_DAYS = [
   "Lundi",
@@ -19,8 +20,7 @@ export const CALENDAR_DAYS = [
 
 const FRANIME_CALENDAR = "https://api.franime.fr/api/calendrier_data";
 const CACHE_TTL = 15 * 60 * 1000;
-const TMDB_KEY =
-  process.env.TMDB_API_KEY || "a88263e24f8a6f0337b66a821abcf528";
+const TMDB_KEY = serverEnv("TMDB_API_KEY")?.trim();
 
 type WeekSnapshot = { week: string; at: number; days: CalendarDay[] };
 let memoryCache: WeekSnapshot | null = null;
@@ -170,6 +170,7 @@ function dayIndexFromFrench(day: string): number | null {
 }
 
 async function tmdbAnime(title: string): Promise<TmdbMatch> {
+  if (!TMDB_KEY) return null;
   const key = title.trim().toLowerCase();
   if (tmdbCache.has(key)) return tmdbCache.get(key) ?? null;
   try {
@@ -207,6 +208,30 @@ async function tmdbAnime(title: string): Promise<TmdbMatch> {
   }
 }
 
+// Le planning complet dépasse la limite de 2 Mo de Next. Ne conserver que les horaires.
+let mazeCache: { at: number; times: Map<string, string> } | undefined;
+async function tvMazeTimes(signal: AbortSignal) {
+  if (mazeCache && Date.now() - mazeCache.at < 86400000) return mazeCache.times;
+  try {
+    const response = await fetch("https://api.tvmaze.com/schedule/full", {
+      cache: "no-store", headers: { "User-Agent": "CornFlix calendar/1.0" }, signal,
+    });
+    if (!response.ok) return null;
+    const schedule = await response.json();
+    if (!Array.isArray(schedule)) return null;
+    const times = new Map<string, string>();
+    for (const episode of schedule) {
+      const name = episode?._embedded?.show?.name;
+      if (typeof name !== "string" || !episode.airdate || !episode.airtime || !episode.airstamp) continue;
+      times.set(`${normalizedTitle(name)}|${episode.season}|${episode.number}|${episode.airdate}`, episode.airstamp);
+    }
+    if (times.size) mazeCache = { at: Date.now(), times };
+    return times;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchMoviesAndSeriesForWeek(
   startDateStr: string,
   endDateStr: string,
@@ -216,6 +241,7 @@ async function fetchMoviesAndSeriesForWeek(
     movies: [] as Array<{ entry: CalendarEntry; dayIndex: number }>,
     series: [] as Array<{ entry: CalendarEntry; dayIndex: number }>,
   };
+  if (!TMDB_KEY) return result;
   const budget = AbortSignal.timeout(16000);
   const requestSignal = () => AbortSignal.any([budget, AbortSignal.timeout(5500)]);
   const movies = async () => {
@@ -322,10 +348,7 @@ async function fetchMoviesAndSeriesForWeek(
       if (show?.id && catalogueMediaTypes.get(`tv-${show.id}`) === "tv") showsById.set(Number(show.id), show);
     }
     const candidates = [...showsById.values()];
-    const timings = candidates.length ? fetch("https://api.tvmaze.com/schedule/full", {
-      next: { revalidate: 86400 }, headers: { "User-Agent": "CornFlix calendar/1.0" },
-      signal: budget,
-    }).then(response => response.ok ? response.json() : null).catch(() => null) : null;
+    const timings = candidates.length ? tvMazeTimes(budget) : null;
     for (let offset = 0; offset < candidates.length && !budget.aborted; offset += 8) {
       const details = await Promise.all(candidates.slice(offset, offset + 8).map(async (show) => {
         try {
@@ -382,19 +405,13 @@ async function fetchMoviesAndSeriesForWeek(
       try {
         const schedule = await timings;
         if (schedule) {
-          const scheduleByKey = new Map<string, any>();
-          for (const episode of Array.isArray(schedule) ? schedule : []) {
-            const showName = typeof episode?._embedded?.show?.name === "string" ? normalizedTitle(episode._embedded.show.name) : "";
-            if (!showName || !episode?.airdate || !episode?.airtime || !episode?.airstamp) continue;
-            scheduleByKey.set(`${showName}|${episode.season}|${episode.number}|${episode.airdate}`, episode);
-          }
           for (const candidate of seriesAiringCandidates) {
             const season = Number(candidate.entry.season?.split(" ").at(-1));
             const episodeNumber = Number(candidate.entry.episode);
             const key = `${normalizedTitle(candidate.originalName)}|${season}|${episodeNumber}|${candidate.expectedDate}`;
-            const episode = scheduleByKey.get(key);
-            if (!episode) continue;
-            const parsedAirTime = parisDateAndTime(Date.parse(episode.airstamp));
+            const stamp = schedule.get(key);
+            if (!stamp) continue;
+            const parsedAirTime = parisDateAndTime(Date.parse(stamp));
             if (!parsedAirTime) continue;
             candidate.entry.time = parsedAirTime.time;
             candidate.entry.startMinutes = parseTimeToMinutes(parsedAirTime.time);

@@ -1,3 +1,4 @@
+import { serverEnv } from "@/lib/server-env";
 /**
  * Client TMDB : source unique du catalogue (plus aucune collection MongoDB
  * `franime`). Les réponses sont mises en cache en mémoire avec un TTL court
@@ -32,7 +33,7 @@ export function clearTmdbCache(): void {
 }
 
 export function getTmdbApiKey(): string {
-  const key = process.env.TMDB_API_KEY?.trim();
+  const key = serverEnv("TMDB_API_KEY")?.trim();
   if (!key) {
     throw new Error("Configuration TMDB manquante : définissez TMDB_API_KEY dans .env.local.");
   }

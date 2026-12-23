@@ -20,8 +20,9 @@ export async function GET(request: Request) {
     const recent = await listMiawRecent({ pages });
     return NextResponse.json({ ok: true, ...recent, total: recent.series.length + recent.movies.length });
   } catch (error) {
+    console.error("[api/miaw/nouveautes] consultation impossible", error);
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "Échec." },
+      { ok: false, error: "Échec du chargement." },
       { status: 500 },
     );
   }

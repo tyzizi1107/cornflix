@@ -1,3 +1,4 @@
+import { serverEnv } from "@/lib/server-env";
 import { MongoClient, type Db } from "mongodb";
 import { ensureWatchLoop } from "./freshness";
 
@@ -65,7 +66,7 @@ export async function getDb(): Promise<Db> {
   // démarre (jamais depuis l'instrumentation, qui n'embarque pas les modules
   // Node comme `net`).
   void ensureWatchLoopOnce();
-  const uri = process.env.MONGODB_URI?.trim();
+  const uri = serverEnv("MONGODB_URI")?.trim();
   if (!uri) {
     throw new Error(
       "Configuration MongoDB manquante : définissez MONGODB_URI dans .env.local, puis redémarrez Next.js.",

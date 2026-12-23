@@ -1,3 +1,4 @@
+import { serverEnv } from "@/lib/server-env";
 import { NextResponse } from "next/server";
 
 import { fillPlanDocuments } from "@/lib/miaw-fiches";
@@ -7,7 +8,7 @@ export const maxDuration = 300;
 
 /** Même jeton que la veille : ces routes ne sont pas publiques. */
 function authorized(request: Request): boolean {
-  const expected = process.env.VEILLE_TOKEN;
+  const expected = serverEnv("VEILLE_TOKEN");
   if (!expected) return false;
   const given = request.headers.get("x-veille-token") ?? new URL(request.url).searchParams.get("token");
   return given === expected;

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { invitationCode } from "@/lib/watch-party";
+import { ArrowLeftIcon, LoaderIcon } from "./icons";
 
 export function WatchPartyJoin() {
   const [code, setCode] = useState("");
@@ -9,7 +10,7 @@ export function WatchPartyJoin() {
   const [error, setError] = useState("");
 
   return (
-    <form className="space-y-2" onSubmit={async (event) => {
+    <form className="space-y-3" onSubmit={async (event) => {
       event.preventDefault();
       if (pending) return;
       const value = invitationCode(code);
@@ -31,17 +32,16 @@ export function WatchPartyJoin() {
         setPending(false);
       }
     }}>
-      <label htmlFor="party-code" className="text-sm font-semibold">Rejoindre un salon</label>
-      <div className="flex gap-2">
-        <input id="party-code" value={code} onChange={(event) => { setCode(event.target.value); setError(""); }} disabled={pending} required maxLength={2048}
-          className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-sm"
-          placeholder="Code ou lien d’invitation" autoComplete="off" />
-        <button disabled={pending} className="rounded-xl bg-brand px-3 text-sm font-semibold text-white disabled:opacity-50">
-          {pending ? "Connexion…" : "Rejoindre"}
-        </button>
-      </div>
-      <p className="text-xs text-muted">Aucun compte requis pour rejoindre vos amis.</p>
-      {error && <p role="alert" className="text-sm text-brand-2">{error}</p>}
+      <label htmlFor="party-code" className="block text-xs font-semibold text-muted">Votre invitation</label>
+      <input id="party-code" value={code} onChange={(event) => { setCode(event.target.value); setError(""); }} disabled={pending} required maxLength={2048}
+        className="h-12 w-full min-w-0 rounded-xl border border-line bg-bg px-4 text-sm text-ink outline-none transition focus:border-brand focus:ring-1 focus:ring-brand"
+        placeholder="Code ou lien d’invitation" autoComplete="off" />
+      {error && <p role="alert" className="rounded-lg border border-brand/30 bg-brand/10 px-3 py-2 text-xs text-brand-2">{error}</p>}
+      <button disabled={pending || !code.trim()} className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-white hover:text-brand disabled:cursor-not-allowed disabled:opacity-45">
+        {pending ? <LoaderIcon className="size-5 animate-spin" /> : <ArrowLeftIcon className="size-4 rotate-180" />}
+        {pending ? "Connexion…" : "Rejoindre le salon"}
+      </button>
+      <p className="text-center text-xs text-muted">Aucun compte requis pour rejoindre vos amis.</p>
     </form>
   );
 }

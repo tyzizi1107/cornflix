@@ -1,6 +1,5 @@
 import { audioCode } from "../audio-language";
 import type { ProviderTracks } from "../providers/types";
-import { fetchFrenchSubtitles } from "./thesubtitledb";
 import { fetchVtt, parseVtt, resolveSubtitleUrl } from "./translate";
 
 type Track = NonNullable<ProviderTracks["subtitles"]>[number];
@@ -19,14 +18,8 @@ export function frenchDialogue(body: string) {
   return french >= 2;
 }
 
-export function subtitleLookup(lookup: Parameters<typeof fetchFrenchSubtitles>[0]) {
+export function subtitleLookup() {
   const checks = new Map<string, Promise<Track | null>>();
-  const external = lookup.tmdbId > 0 ? fetchFrenchSubtitles(lookup).then(body => {
-    if (!body || !frenchDialogue(body)) return null;
-    const params = new URLSearchParams({ tmdb: String(lookup.tmdbId), type: lookup.mediaType,
-      s: String(lookup.season ?? 1), e: String(lookup.episode ?? 1), title: lookup.title ?? "" });
-    return { language: "fr", label: "Français", url: "/api/sous-titres/fr?" + params };
-  }).catch(() => null) : Promise.resolve(null);
 
   async function check(track: Track): Promise<Track | null> {
     try {
@@ -45,6 +38,6 @@ export function subtitleLookup(lookup: Parameters<typeof fetchFrenchSubtitles>[0
       if (!checks.has(track.url)) checks.set(track.url, check(track));
       return checks.get(track.url)!;
     }));
-    return matches.find(Boolean) ?? external;
+    return matches.find(Boolean) ?? null;
   };
 }

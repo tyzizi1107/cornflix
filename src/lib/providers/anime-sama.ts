@@ -485,17 +485,12 @@ async function seasonPaths(slug: string, ctx: ProviderContext, signal: AbortSign
   const wantedSeason = ctx.mediaType === "movie" ? "film" : `saison${ctx.season ?? 1}`;
   const candidates = links.filter((href) => href.startsWith(`${slug}/`) && href.split("/")[1] === wantedSeason);
   const paths: Array<{ path: string; language: SiteLanguage }> = [];
-  // On interroge TOUJOURS les deux langues : les fiches publient souvent une
-  // page `/vf` même quand l'index ne liste que `vostfr` (le site sert la même
-  // page pour les deux, les lecteurs diffèrent).
+  // L'index indique les versions publiées. Ne pas inventer une URL d'une
+  // langue absente : une page de repli pourrait servir la mauvaise version.
   for (const language of LANG_ORDER) {
     const href = candidates.find((entry) => entry.endsWith(`/${language}`));
-    if (href) {
-      paths.push({ path: href, language });
-      continue;
-    }
-    const inferred = `${slug}/${wantedSeason}/${language}`;
-    paths.push({ path: inferred, language });
+    if (href) paths.push({ path: href, language });
+    else if (!candidates.length) paths.push({ path: `${slug}/${wantedSeason}/${language}`, language });
   }
   return paths;
 }
@@ -827,6 +822,9 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
     // `redirect: "manual"` renverrait une page vide.
     const page = await fetchText(`${base}/catalogue/${target.path}/`, { signal: ctx.signal, timeoutMs: 5_000 });
     if (!page?.ok) continue;
+    const actualPath = new URL(page.url).pathname.replace(/\/$/, "");
+    const actualLanguage = actualPath.split("/").pop();
+    if (actualLanguage !== target.language) continue;
     const parsed = parseSeasonPage(page.text);
     if (debug) console.log("[anime-sama] cible", target.path, "→ page", page.status, parsed ? "ok" : "illisible");
     if (!parsed) {
@@ -917,6 +915,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
           tmdbSeason: ctx.season ?? undefined,
           tmdbEpisode: wantedEpisode,
         });
+        ctx.onStream?.(streams[streams.length - 1]);
         if (streams.length >= 6) break;
         continue;
       }
@@ -965,6 +964,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
         tmdbSeason: ctx.season ?? undefined,
         tmdbEpisode: wantedEpisode,
       });
+      ctx.onStream?.(streams[streams.length - 1]);
       if (streams.length >= 6) break;
     }
     }

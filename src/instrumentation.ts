@@ -14,5 +14,16 @@
  * `VEILLE_MINUTES` (10 par défaut).
  */
 export async function register() {
-  // Volontairement vide : la veille démarre avec la première requête serveur.
+  if (process.env.NODE_ENV !== "development" || process.env.NEXT_RUNTIME !== "nodejs") return;
+  const port = Number(process.env.PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+  const host = globalThis as typeof globalThis & { cornHomeWarmed?: boolean };
+  if (host.cornHomeWarmed) return;
+  host.cornHomeWarmed = true;
+  // Compiler l’accueil dès que Next écoute, sans bloquer le démarrage ni importer Mongo.
+  setTimeout(() => {
+    void fetch(`http://127.0.0.1:${port}/`, {
+      redirect: "error", signal: AbortSignal.timeout(90_000),
+    }).then(response => response.arrayBuffer()).catch(() => undefined);
+  }, 200);
 }
