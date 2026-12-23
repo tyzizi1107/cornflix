@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { warmImpersonation } from "@/lib/impersonate";
 import { watchSourceDetail, watchTitles } from "@/lib/watch-data";
 import { parseCatalogId } from "@/lib/animes";
 import { orderStreams } from "@/lib/providers/stream-order";
@@ -69,6 +70,7 @@ async function progressiveStreams(query: StreamQuery, notify: Listener, signal: 
  *   → flux prêts à être lus via /api/proxy (HLS / MP4), toutes sources FR.
  */
 export async function GET(request: Request) {
+  warmImpersonation();
   const params = new URL(request.url).searchParams;
   const id = (params.get("id") ?? params.get("tmdbId") ?? "").trim();
   if (!id) {

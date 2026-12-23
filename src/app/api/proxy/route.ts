@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { NextResponse } from "next/server";
 
-import { impersonateRequest } from "@/lib/impersonate";
+import { impersonateRequest, warmImpersonation } from "@/lib/impersonate";
 import { decodeProxyHeadersValue, decodeProxyTarget, encodeProxyHeadersValue, encodeProxyTarget } from "@/lib/proxy-headers";
 
 export const dynamic = "force-dynamic";
@@ -228,6 +228,7 @@ function relayResponse(
  * pour que segments et clés passent eux aussi par le proxy.
  */
 export async function GET(request: Request) {
+  warmImpersonation();
   const requestUrl = new URL(request.url);
   // `raw=1` : le master part intact (ses URI relatives sont résolues par le
   // navigateur). Seul le MASTER, jamais une playlist de segments : celle-ci

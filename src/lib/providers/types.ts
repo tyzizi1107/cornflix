@@ -274,7 +274,7 @@ export async function fetchText(
         headers: requestHeaders,
         body: rest.body,
         timeoutMs,
-        signal: rest.signal ?? null,
+        signal,
         followRedirects: rest.redirect === "follow",
       });
       if (relayed) {

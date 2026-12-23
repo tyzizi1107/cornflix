@@ -67,6 +67,12 @@ function cachePath(asset: string): string {
 let binaryPromise: Promise<string | null> | null = null;
 let lastFailure = 0;
 
+/** Précharge le binaire sans bloquer : le premier rendu serveur peut le lancer. */
+export function warmImpersonation(): void {
+  if (process.env.NEXT_PHASE === "phase-production-build") return;
+  void ensureImpersonateBinary().catch(() => undefined);
+}
+
 function httpsGet(url: string, redirects = 0): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (redirects > 5) {
@@ -151,7 +157,7 @@ export async function ensureImpersonateBinary(): Promise<string | null> {
   if (!asset) return null;
   const destination = cachePath(asset);
   if (existsSync(destination)) return destination;
-  if (Date.now() - lastFailure < 60_000) return null;
+  if (Date.now() - lastFailure < 15_000) return null;
   if (!binaryPromise) {
     binaryPromise = downloadBinary(asset, destination)
       .then((ok) => {

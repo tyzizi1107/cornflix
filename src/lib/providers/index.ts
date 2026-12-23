@@ -35,6 +35,7 @@ import { slugifyTitle, type ProviderContext, type ProviderLanguage, type Provide
 export const PROVIDER_TIMEOUT_MS = 22_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
 export const TOTAL_BUDGET_MS = 26_000;
+const startedAt = Date.now();
 
 export type ProviderDefinition = {
   id: string;
@@ -472,10 +473,13 @@ async function runProvider(
   provider: ProviderDefinition,
   context: Omit<ProviderContext, "signal">,
   onResolved: (pair: ResolvedPair) => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
   const controller = new AbortController();
   const budget = provider.timeoutMs ?? PROVIDER_TIMEOUT_MS;
+  let timedOut = false;
+  let errored = false;
   const timeout = setTimeout(() => {
+    timedOut = true;
     controller.abort();
     console.warn(`[providers:${provider.id}] budget de ${budget} ms dépassé`);
   }, budget);
@@ -492,10 +496,14 @@ async function runProvider(
     streams.forEach(onStream);
     await Promise.allSettled(pending.values());
   } catch (error) {
+    errored = true;
     if (!controller.signal.aborted) console.warn(`[providers:${provider.id}]`, error instanceof Error ? error.message : "indisponible");
   } finally {
     clearTimeout(timeout);
   }
+  // Un timeout ou une erreur réseau n'est pas une preuve que le contenu est
+  // absent : on ne doit pas le mettre en cache comme « vide ».
+  return !timedOut && !errored;
 }
 
 /**
@@ -784,8 +792,12 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   }));
   let deadline: ReturnType<typeof setTimeout>;
+  let allProvidersHealthy = false;
   const complete = await Promise.race([
-    Promise.allSettled(work).then(() => true),
+    Promise.all(work).then(flags => {
+      allProvidersHealthy = flags.every(Boolean);
+      return true;
+    }),
     new Promise<false>(resolve => { deadline = setTimeout(() => resolve(false), TOTAL_BUDGET_MS); }),
   ]);
   done = true;
@@ -801,7 +813,13 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   }
 
   // Mémorise la disponibilité (fiche + épisode) pour masquer les contenus vides.
-  if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || complete)) {
+  // Un « vide » n'est enregistré que si tous les providers ont répondu
+  // normalement (pas de budget dépassé ni d'erreur réseau) et hors démarrage à
+  // froid de l'instance (le binaire d'empreinte navigateur peut être en cours
+  // de téléchargement sur Render).
+  const coldStart = Date.now() - startedAt < 120_000;
+  const cacheableEmpty = complete && allProvidersHealthy && !coldStart;
+  if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || cacheableEmpty)) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
       setAvailability(cacheKey, status, streams.length),

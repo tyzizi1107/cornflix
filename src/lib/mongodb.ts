@@ -1,3 +1,4 @@
+import { warmImpersonation } from "@/lib/impersonate";
 import { serverEnv } from "@/lib/server-env";
 import { MongoClient, type Db } from "mongodb";
 import { ensureWatchLoop } from "./freshness";
@@ -66,6 +67,10 @@ export async function getDb(): Promise<Db> {
   // démarre (jamais depuis l'instrumentation, qui n'embarque pas les modules
   // Node comme `net`).
   void ensureWatchLoopOnce();
+  // Le binaire d'empreinte navigateur (~33 Mo) est téléchargé une fois par
+  // instance : anticiper dès le premier rendu évite de le faire attendre au
+  // milieu d'une recherche de flux.
+  warmImpersonation();
   const uri = serverEnv("MONGODB_URI")?.trim();
   if (!uri) {
     throw new Error(
