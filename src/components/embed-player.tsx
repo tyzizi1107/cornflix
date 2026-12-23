@@ -29,7 +29,7 @@ import { capturePlayerFrame, PlayerGlass } from "@/components/player-glass";
 import { useLibrary } from "@/lib/library";
 
 import { SeasonPosters } from "@/components/season-posters";
-import { DEFAULT_PREFERENCES } from "@/lib/preferences";
+import { DEFAULT_PREFERENCES, PLAYER_AUDIO_BOOST_LEVELS } from "@/lib/preferences";
 import { useAuth } from "@/components/auth/auth-provider";
 import { partyItemFromHref } from "@/lib/watch-party";
 import { useWatchParty } from "@/components/use-watch-party";
@@ -86,6 +86,22 @@ type Props = {
 
 /** Les vitesses proposées, du plus lent au plus rapide. */
 const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
+/** Boost du son conservé localement pour les visiteurs non connectés. */
+const AUDIO_BOOST_STORAGE_KEY = "cornflix-player-audio-boost";
+
+type AudioGraph = {
+  context: AudioContext;
+  source: MediaElementAudioSourceNode;
+  gain: GainNode;
+  limiter: DynamicsCompressorNode;
+};
+
+function audioBoostLabel(value: number): string {
+  if (value <= 1) return "Normal";
+  if (value === 1.5) return "+50 %";
+  return `×${String(value).replace(".", ",")}`;
+}
 
 const HIDE_CONTROLS_MS = 3_000;
 
@@ -439,6 +455,11 @@ function EpisodePlayer({
   const [muted, setMuted] = useState(false);
   /** Vitesse de lecture : part de la préférence du compte, modifiable ici. */
   const [speed, setSpeed] = useState(1);
+  /** Boost du son : amplification Web Audio au-delà de 100 %. */
+  const [audioBoost, setAudioBoost] = useState(1);
+  const audioBoostRef = useRef(1);
+  const audioBoostChanged = useRef(false);
+  const audioGraphRef = useRef<AudioGraph | null>(null);
   /** Réglages modifiables directement dans le menu du lecteur. */
   const [autoplayOn, setAutoplayOn] = useState(true);
   const [autoNextOn, setAutoNextOn] = useState(true);
@@ -465,6 +486,77 @@ function EpisodePlayer({
     const video = videoRef.current;
     if (video) video.playbackRate = value;
   };
+  /**
+   * Chaîne d'amplification du son : <video> → gain → limiteur → sortie.
+   * Elle n'est créée qu'à la demande (choix du boost ou interaction avec le
+   * lecteur) pour ne jamais couper le son tant que le boost reste à 1.
+   */
+  const ensureAudioGraph = useCallback((): AudioGraph | null => {
+    const existing = audioGraphRef.current;
+    if (existing) return existing;
+    const video = videoRef.current;
+    if (!video) return null;
+    const AudioContextCtor = window.AudioContext
+      ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextCtor) return null;
+    try {
+      const context = new AudioContextCtor();
+      const source = context.createMediaElementSource(video);
+      const gain = context.createGain();
+      gain.gain.value = audioBoostRef.current;
+      // Limiteur doux : évite la saturation numérique quand le gain dépasse 1.
+      const limiter = context.createDynamicsCompressor();
+      limiter.threshold.value = -1;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.25;
+      source.connect(gain);
+      gain.connect(limiter);
+      limiter.connect(context.destination);
+      const graph: AudioGraph = { context, source, gain, limiter };
+      audioGraphRef.current = graph;
+      void context.resume().catch(() => undefined);
+      return graph;
+    } catch {
+      return null;
+    }
+  }, []);
+  const applyAudioGain = useCallback(() => {
+    const graph = audioGraphRef.current;
+    if (!graph) return;
+    const value = audioBoostRef.current;
+    const now = graph.context.currentTime;
+    try {
+      graph.gain.gain.cancelScheduledValues(now);
+      graph.gain.gain.setTargetAtTime(value, now, 0.015);
+    } catch {
+      graph.gain.gain.value = value;
+    }
+    if (graph.context.state === "suspended") void graph.context.resume().catch(() => undefined);
+  }, []);
+  /** À appeler depuis un geste utilisateur pour réveiller le boost mémorisé. */
+  const resumeAudioGraph = useCallback(() => {
+    if (audioBoostRef.current > 1 && !audioGraphRef.current) {
+      ensureAudioGraph();
+      applyAudioGain();
+    }
+    const graph = audioGraphRef.current;
+    if (graph?.context.state === "suspended") void graph.context.resume().catch(() => undefined);
+  }, [applyAudioGain, ensureAudioGraph]);
+  useEffect(() => () => {
+    const graph = audioGraphRef.current;
+    audioGraphRef.current = null;
+    if (!graph) return;
+    try {
+      graph.source.disconnect();
+      graph.gain.disconnect();
+      graph.limiter.disconnect();
+      void graph.context.close();
+    } catch {
+      // Contexte déjà fermé ou média démonté.
+    }
+  }, []);
   const [controlsVisible, setControlsVisible] = useState(true);
   // Panneau ouvert : l'état vit dans une ref, pas dans un `useState`. Les
   // gestionnaires du <video> sont posés une seule fois (éléments DOM stables) ;
@@ -535,6 +627,23 @@ function EpisodePlayer({
     setSpeed(preferredSpeed);
     if (videoRef.current) videoRef.current.playbackRate = preferredSpeed;
   }, [preferredSpeed]);
+  // Le boost mémorisé s'applique dès que le lecteur a un geste utilisateur ;
+  // les visiteurs non connectés le gardent en stockage local.
+  const preferredAudioBoost = playerPrefs.playerAudioBoost ?? 1;
+  useEffect(() => {
+    if (audioBoostChanged.current) return;
+    let next = preferredAudioBoost;
+    if (!user) {
+      try {
+        const stored = Number(window.localStorage.getItem(AUDIO_BOOST_STORAGE_KEY));
+        if (PLAYER_AUDIO_BOOST_LEVELS.some((level) => Math.abs(level - stored) < 0.01)) next = stored;
+      } catch {
+        // Stockage indisponible : on garde la préférence par défaut.
+      }
+    }
+    audioBoostRef.current = next;
+    setAudioBoost(next);
+  }, [preferredAudioBoost, user]);
   useEffect(() => {
     setAutoplayOn(playerPrefs.playerAutoplay);
     setAutoNextOn(playerPrefs.playerAutoNext);
@@ -761,6 +870,7 @@ function EpisodePlayer({
         outputRef.current = { volume: video.volume, muted: video.muted };
       }
       video.playbackRate = speedRef.current;
+      applyAudioGain();
     };
     const play = () => {
       if (!shouldPlay || destroyed || failed) return;
@@ -1254,9 +1364,13 @@ function EpisodePlayer({
     if (partyFollowing) { syncParty(true); return; }
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused) video.play().catch(() => undefined);
-    else video.pause();
-  }, [partyFollowing, syncParty]);
+    if (video.paused) {
+      resumeAudioGraph();
+      video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [partyFollowing, syncParty, resumeAudioGraph]);
 
   /**
    * Lecture/pause depuis un clic DANS l'image (grand bouton central, clic sur
@@ -1329,30 +1443,51 @@ function EpisodePlayer({
   }, [user]);
 
   /**
+   * Change le boost du son et l'applique immédiatement. Le niveau est
+   * mémorisé sur le compte (ou en local pour un visiteur non connecté).
+   */
+  const changeAudioBoost = useCallback((value: number) => {
+    const next = PLAYER_AUDIO_BOOST_LEVELS.find((level) => Math.abs(level - value) < 0.01) ?? 1;
+    audioBoostChanged.current = true;
+    audioBoostRef.current = next;
+    setAudioBoost(next);
+    try {
+      window.localStorage.setItem(AUDIO_BOOST_STORAGE_KEY, String(next));
+    } catch {
+      // Stockage indisponible : le boost reste actif pour cette lecture.
+    }
+    if (next > 1) ensureAudioGraph();
+    applyAudioGain();
+    void persistPreference({ playerAudioBoost: next });
+  }, [applyAudioGain, ensureAudioGraph, persistPreference]);
+
+  /**
    * Règle le volume (jauge) : 0 coupe le son, au-delà on le rétablit.
    * Arrondi au pourcent pour que la jauge et les flèches restent d'accord.
    */
   const changeVolume = useCallback((value: number) => {
     const video = videoRef.current;
     if (!video) return;
+    resumeAudioGraph();
     const next = Math.round(Math.min(1, Math.max(0, value)) * 100) / 100;
     video.volume = next;
     video.muted = next === 0;
     outputRef.current = { volume: next, muted: next === 0 };
     setVolume(next);
     setMuted(next === 0);
-  }, []);
+  }, [resumeAudioGraph]);
 
   /** Active ou coupe le son. */
   const toggleMute = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    resumeAudioGraph();
     video.muted = !video.muted;
     if (!video.muted && video.volume === 0) video.volume = 1;
     outputRef.current = { volume: video.volume, muted: video.muted };
     setMuted(video.muted);
     setVolume(video.volume);
-  }, []);
+  }, [resumeAudioGraph]);
 
   const togglePictureInPicture = useCallback(async () => {
     const video = videoRef.current as (HTMLVideoElement & {
@@ -1504,6 +1639,7 @@ function EpisodePlayer({
       if (target && (/input|textarea|select/i.test(target.tagName) || target.isContentEditable)) return;
       // Une combinaison avec Ctrl/Alt/Meta reste au navigateur.
       if (event.ctrlKey || event.altKey || event.metaKey) return;
+      resumeAudioGraph();
       switch (event.key) {
         case " ":
         case "k":
@@ -1713,6 +1849,7 @@ function EpisodePlayer({
       ref={shellRef}
       className={cn("fixed inset-0 overflow-hidden bg-black", hide && "cursor-none")}
       onMouseMove={revealControls}
+      onPointerDown={resumeAudioGraph}
       onMouseLeave={() => playing && setControlsVisible(false)}
     >
       <WatchPartyPanel party={party} invited={openParty || Boolean(initialPartyId)} signedIn={Boolean(authUser)} nextHref={nextHref} videoRef={videoRef} glassFrameRef={glassFrameRef} />
@@ -2045,6 +2182,16 @@ function EpisodePlayer({
                     { key: "fill", label: "Remplir", hint: "Étirer jusqu'aux bords", active: fit === "fill" },
                     { key: "cover", label: "Couvrir", hint: "Rogner les bords", active: fit === "cover" },
                   ]}
+                  boosts={PLAYER_AUDIO_BOOST_LEVELS.map((value) => ({
+                    key: String(value),
+                    label: audioBoostLabel(value),
+                    hint: value === 1
+                      ? "Volume d'origine"
+                      : value === 3
+                        ? "Amplification maximale · risque de saturation"
+                        : `Son amplifié ${value === 1.5 ? "de 50 %" : `×${String(value).replace(".", ",")}`}`,
+                    active: Math.abs(audioBoost - value) < 0.01,
+                  }))}
                   speeds={SPEED_STEPS.map((value) => ({
                     key: String(value),
                     label: `${String(value).replace(".", ",")}×`,
@@ -2062,6 +2209,7 @@ function EpisodePlayer({
                     if (next !== displayLanguage) switchLanguage(next);
                   }}
                   onFraming={(key) => setFit(key as "contain" | "fill" | "cover")}
+                  onBoost={(key) => changeAudioBoost(Number(key))}
                   onSpeed={(key) => changeSpeed(Number(key))}
                   onToggle={(key) => {
                     if (key === "autoplay") {
