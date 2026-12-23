@@ -116,7 +116,9 @@ export function prepareVideo(source: StreamItem, resumePosition = 0, priority = 
           resolve();
         };
         cancelWarming = () => finish();
-        timer = setTimeout(() => finish(), 14_000);
+        // Laisse aussi le temps au premier gros fragment 1080p d'arriver quand
+        // le serveur est distant (Render) avant d'abandonner le préchargement.
+        timer = setTimeout(() => finish(), 30_000);
         const checkBuffer = () => {
           if (video.readyState < 2) return;
           for (let i = 0; i < video.buffered.length; i++) {

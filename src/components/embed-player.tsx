@@ -738,7 +738,11 @@ function EpisodePlayer({
           (video.paused && video.readyState >= 1 && !wantsPlay)) {
         position = video.currentTime;
         lastProgress = Date.now();
-      } else if (Date.now() - lastProgress >= 15000) fail();
+      // Le premier fragment d'un film 1080p peut peser ~20 Mo : relayé par
+      // Render, il met parfois plus de 15 s à arriver (le disque/CPU local est
+      // plus rapide). On laisse au tampon initial le temps de se remplir,
+      // sinon le lecteur abandonnait une source parfaitement jouable.
+      } else if (Date.now() - lastProgress >= 45000) fail();
     }, 1000);
     const cleanup = () => {
       destroyed = true;
@@ -828,10 +832,11 @@ function EpisodePlayer({
             maxMaxBufferLength: 120,
             maxBufferSize: 60 * 1000 * 1000,
             maxBufferHole: 0.5,
-            // Tolérance avant de considérer l'erreur comme fatale
-            fragLoadingTimeOut: 30000,
-            manifestLoadingTimeOut: 15000,
-            levelLoadingTimeOut: 15000,
+            // Tolérance avant de considérer l'erreur comme fatale. Un fragment
+            // 1080p relayé depuis un hébergement distant peut dépasser 30 s.
+            fragLoadingTimeOut: 60000,
+            manifestLoadingTimeOut: 30000,
+            levelLoadingTimeOut: 30000,
             // Ne pas abandonner au premier trou de buffer
             appendErrorMaxRetry: 3,
           });
