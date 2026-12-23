@@ -108,7 +108,7 @@ const SECTIONS: Section[] = [
   },
   {
     id: "source",
-    label: "Lecteur",
+    label: "Source",
     value: (props) => activeLabel(props.sources, props.sourceLabel),
     group: "video",
   },

@@ -328,7 +328,7 @@ function EpisodePlayer({
     if (!source) return "Chargement…";
     const sameLanguage = orderStreams(streams.filter((item) => item.language === source.language), { preferLanguage: source.language });
     const rank = sameLanguage.findIndex((item) => item.proxyUrl === source.proxyUrl && item.url === source.url);
-    return `Source ${rank >= 0 ? rank + 1 : 1}`;
+    return `Flux ${rank >= 0 ? rank + 1 : 1}`;
   }, [source, streams]);
 
   // Repère de génération : quand un nouveau flux remplace la balise <video>,
@@ -1784,7 +1784,7 @@ function EpisodePlayer({
       return {
         key: String(streamIndex),
         index: streamIndex,
-        label: `Source ${rank + 1}`,
+        label: `Flux ${rank + 1}`,
         hint: streamQualityLabel(item),
         active: streamIndex === index,
       };
