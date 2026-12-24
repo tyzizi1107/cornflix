@@ -137,7 +137,36 @@ export function parseCatalogId(value: unknown): ParsedId | null {
     const numero = Number(raw);
     return numero > 0 ? { mediaType: "tv", tmdbId: numero } : null;
   }
+  // Fiche locale sans TMDB (import Anime-Sama / Franime) : l'identifiant est
+  // le slug du document (`07-ghost`, `franime-45513`…). Elle se lit dans la
+  // collection `catalogue` sans interroger TMDB.
+  if (/^[a-z0-9][a-z0-9._-]*$/i.test(raw)) {
+    return { mediaType: /^movie-/i.test(raw) ? "movie" : "tv", tmdbId: 0, documentId: raw };
+  }
   return null;
+}
+
+/**
+ * Résout un identifiant public en identifiant catalogue, y compris les
+ * numéros (`5441`) dont le document vit sous son id interne (`tv-…` ou slug).
+ * Un nombre qui ne correspond à aucun `numero` reste un tmdbId (anciens liens).
+ */
+export async function resolveCatalogId(value: unknown): Promise<ParsedId | null> {
+  const raw = String(value ?? "").trim();
+  const parsed = parseCatalogId(raw);
+  if (!parsed) return null;
+  if (parsed.documentId || !/^\d{1,9}$/.test(raw)) return parsed;
+  const document = await getCatalogueDocument(raw).catch(() => null);
+  if (!document) return parsed;
+  const prefixed = /^(tv|movie)-(\d+)$/i.exec(document.id);
+  if (prefixed) {
+    return { mediaType: normalizeMediaType(prefixed[1]), tmdbId: Number(prefixed[2]) };
+  }
+  return {
+    mediaType: /^film$|^movie$/i.test(String(document.format ?? "").trim()) || /^movie-/i.test(document.id) ? "movie" : "tv",
+    tmdbId: 0,
+    documentId: document.id,
+  };
 }
 
 /** Les anciens identifiants Mongo (24 hex) restent « plausibles » mais non résolvables. */
@@ -471,7 +500,7 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
   if (/^(?:franime|kitsu|local)-[\w-]+$/i.test(id.trim())) {
     return localTitlesForProviders(id.trim());
   }
-  const parsed = parseCatalogId(id);
+  const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
 
   // Fiche sans TMDB (film importé de Franime) : TMDB n'a rien à donner, mais
@@ -778,8 +807,13 @@ function seasonsFromDocument(document: CatalogueDocument): AnimeSeason[] {
       .filter((episode) => Number.isInteger(episode.number) && episode.number > 0)
       .sort((a, b) => a.number - b.number)
       .map((episode) => {
-        const hasVf = (episode.playersVf ?? []).length > 0;
-        const hasVo = (episode.playersVo ?? []).length > 0;
+        const declared = Array.isArray((episode as { availableLanguages?: unknown }).availableLanguages)
+          ? (episode as { availableLanguages?: unknown[] }).availableLanguages ?? []
+          : [];
+        const hasVf = (episode.playersVf ?? []).length > 0
+          || declared.some((value) => /^vf$/i.test(String(value)));
+        const hasVo = (episode.playersVo ?? []).length > 0
+          || declared.some((value) => /vostr/i.test(String(value)));
         return {
           number: episode.number,
           absoluteNumber: Number(episode.absNumber ?? episode.number),
@@ -872,7 +906,7 @@ function applySeasonOverrides(seasons: AnimeSeason[], override: AdminOverride | 
 /** Document `catalogue` d'une fiche, retrouvé par son identifiant public. */
 async function storedDocumentFor(id: string): Promise<CatalogueDocument | null> {
   await primeCatalogNumeros();
-  const parsed = parseCatalogId(id);
+  const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
   const candidates = [
     parsed.documentId,
@@ -922,7 +956,7 @@ export function getHeroDetail(id: string) {
 async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetail | null> {
   // Un numéro public (`/anime/12`) ne se lit qu'avec la table chargée.
   await primeCatalogNumeros();
-  const parsed = parseCatalogId(id);
+  const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
 
   // Fiche sans équivalent TMDB (import Anime-Sama) : le catalogue suffit, on
@@ -1113,7 +1147,7 @@ async function detailFromLocalDocument(
 ): Promise<AnimeDetail | null> {
   const seasons = applySeasonOverrides(seasonsFromDocument(document), document.adminOverride ?? null);
   if (seasons.length === 0 && !options.allowEmptySeasons) return null;
-  const summary = summaryFromDocument(document);
+  const summary = { ...summaryFromDocument(document), id: document.id };
   return {
     ...summary,
     seasons,
@@ -1183,9 +1217,100 @@ export async function getRecentFrAnime(limit = 12): Promise<AnimeSummary[]> {
  */
 export const getHomeData = unstable_cache(rawGetHomeData, ["home-data"], { revalidate: 300, tags: ["home-data"] });
 
+type RecentAddition = { summary: AnimeSummary; date: number; keys: string[]; order: number };
+
+/**
+ * Fiches du catalogue ayant réellement bougé : nouvelle fiche (Anime-Sama,
+ * plan Miaw enrichi) ou nouvel épisode daté par Franime / Anime-Sama.
+ */
+async function catalogueRecentAdditions(limit: number): Promise<RecentAddition[]> {
+  const collection = await catalogueCollection();
+  const now = new Date();
+  const activityFields = [
+    "franimeUpdatedAt", "franimeUpdatedAtVf", "animeSamaUpdatedAt",
+    "contentUpdatedAt", "createdAt", "updatedAt",
+  ];
+  // Une date future (mise en ligne annoncée par Franime) ne doit ni compter
+  // comme activité ni masquer une autre date réelle de la fiche.
+  const activityValue = (field: string) => ({
+    $let: {
+      vars: { value: `$${field}` },
+      in: {
+        $cond: [
+          { $eq: [{ $type: "$$value" }, "date"] },
+          { $cond: [{ $lte: ["$$value", now] }, "$$value", new Date(0)] },
+          new Date(0),
+        ],
+      },
+    },
+  });
+  const docs = await collection.aggregate<CatalogueDocument & { lastActivity: Date }>([
+    { $match: { $or: activityFields.map((field) => ({ [field]: { $type: "date" } })) } },
+    { $addFields: { lastActivity: { $max: activityFields.map(activityValue) } } },
+    { $match: { lastActivity: { $gt: new Date(0) } } },
+    { $sort: { lastActivity: -1 } },
+    { $limit: Math.max(24, limit * 3) },
+    { $project: { seasons: 0, miawSeasons: 0, cast: 0 } },
+  ]).toArray();
+  return docs.map((doc, order) => {
+    const summary = { ...summaryFromDocument(doc), id: doc.id };
+    return {
+      summary,
+      date: doc.lastActivity instanceof Date ? doc.lastActivity.getTime() : new Date(doc.lastActivity).getTime(),
+      keys: [doc.id, summary.id, normalize(doc.title ?? "")].filter(Boolean),
+      order,
+    };
+  });
+}
+
+/** Mélange les nouveautés Miaw et les mises à jour réelles du catalogue. */
+async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
+  const [miaw, catalogue] = await Promise.all([
+    miawNewReleases(limit).catch(() => [] as Awaited<ReturnType<typeof miawNewReleases>>),
+    catalogueRecentAdditions(limit).catch(() => [] as RecentAddition[]),
+  ]);
+  const seen = new Set<string>();
+  // Les nouveautés Miaw gardent l'ordre exact de son rail « Ajoutés
+  // récemment » : on les réserve d'abord, puis le catalogue vient en complément.
+  const miawQueue: RecentAddition[] = [];
+  for (const [order, entry] of miaw.entries()) {
+    const date = entry.sourceUpdatedAt && Number.isFinite(entry.sourceUpdatedAt) ? entry.sourceUpdatedAt : 0;
+    const item: RecentAddition = {
+      summary: entry,
+      date,
+      keys: [entry.id, normalize(entry.titre)].filter(Boolean),
+      order,
+    };
+    if (item.keys.some((key) => seen.has(key))) continue;
+    for (const key of item.keys) seen.add(key);
+    miawQueue.push(item);
+  }
+  const catalogueQueue: RecentAddition[] = [];
+  for (const item of catalogue) {
+    if (item.keys.some((key) => seen.has(key))) continue;
+    for (const key of item.keys) seen.add(key);
+    catalogueQueue.push(item);
+  }
+  const byDate = (a: RecentAddition, b: RecentAddition) => b.date - a.date || a.order - b.order;
+  catalogueQueue.sort(byDate);
+  // Deux nouveautés Miaw pour une mise à jour catalogue : les fiches créées
+  // en masse depuis Anime-Sama ne monopolisent plus les 12 places, et le rail
+  // « Ajoutés récemment » de Miaw reste largement visible à l'accueil.
+  const mixed: RecentAddition[] = [];
+  let miawIndex = 0;
+  let catalogueIndex = 0;
+  while (mixed.length < limit && (miawIndex < miawQueue.length || catalogueIndex < catalogueQueue.length)) {
+    for (let i = 0; i < 2 && miawIndex < miawQueue.length && mixed.length < limit; i += 1) {
+      mixed.push(miawQueue[miawIndex++]!);
+    }
+    if (mixed.length >= limit) break;
+    if (catalogueIndex < catalogueQueue.length) mixed.push(catalogueQueue[catalogueIndex++]!);
+  }
+  return mixed.slice(0, limit).map((item) => item.summary);
+}
 async function rawGetHomeData(): Promise<HomeData> {
   const [recent, top] = await Promise.all([
-    miawNewReleases(12),
+    recentAdditions(12),
     miawTopRated(60),
   ]);
   // Hero aléatoire : on ne force plus trois titres fixes. Le pool (mieux notés)
@@ -1194,121 +1319,456 @@ async function rawGetHomeData(): Promise<HomeData> {
   return { featured: top.slice(0, 3), recent, trending: top.slice(0, 12), heroPool: top };
 }
 
-/** Derniers épisodes publiés, croisés avec les fiches du plan. */
+type EpisodeDetailDoc = {
+  id?: string;
+  seasons?: Array<{
+    number?: number;
+    index?: number;
+    name?: string;
+    titre?: string;
+    episodes?: Array<{
+      number?: number;
+      titre?: string;
+      title?: string;
+      still?: string | null;
+      airDate?: string | null;
+    }>;
+  }> | null;
+  miawSeasons?: Record<string, {
+    checked?: number;
+    season?: {
+      slug?: string;
+      name?: string;
+      episodes?: Array<{
+        number?: number;
+        titre?: string;
+        title?: string;
+        still?: string | null;
+        airDate?: string | null;
+      }>;
+    };
+  }> | null;
+};
+
+type FlatEpisode = {
+  season: number;
+  number: number;
+  titre: string;
+  still: string | null;
+  airDate: string | null;
+};
+
+function parseSeasonValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  if (typeof value !== "string") return null;
+  const match = /(\d+(?:\.\d+)?)/.exec(value);
+  const parsed = Number(match?.[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** Tous les épisodes connus d'une fiche (saisons Franime/TMDB + copies Miaw). */
+function flattenDetailEpisodes(detail: EpisodeDetailDoc): FlatEpisode[] {
+  const byKey = new Map<string, FlatEpisode>();
+  const add = (season: number, number: number, titre: string, still: string | null, airDate: string | null) => {
+    if (!Number.isFinite(season) || season <= 0 || !Number.isFinite(number) || number <= 0) return;
+    const key = `${season}:${number}`;
+    const current = byKey.get(key);
+    if (!current) {
+      byKey.set(key, { season, number, titre, still, airDate });
+      return;
+    }
+    byKey.set(key, {
+      season,
+      number,
+      titre: current.titre || titre,
+      still: current.still ?? still,
+      airDate: current.airDate ?? airDate,
+    });
+  };
+  for (const season of detail.seasons ?? []) {
+    const rawNumber = Number(season.number);
+    const seasonNumber = Number.isFinite(rawNumber) && rawNumber > 0
+      ? rawNumber
+      : Number(season.index) + 1;
+    if (!Number.isFinite(seasonNumber) || seasonNumber <= 0) continue;
+    for (const episode of season.episodes ?? []) {
+      const number = Number(episode.number);
+      add(
+        seasonNumber,
+        number,
+        String(episode.titre ?? episode.title ?? "").trim(),
+        episode.still ?? null,
+        episode.airDate ?? null,
+      );
+    }
+  }
+  for (const [key, copy] of Object.entries(detail.miawSeasons ?? {})) {
+    const season = copy?.season;
+    if (!season) continue;
+    const fromSlug = /saison-(\d+(?:\.\d+)?)/i.exec(season.slug ?? "")?.[1];
+    const seasonNumber = Number(fromSlug ?? key);
+    if (!Number.isFinite(seasonNumber) || seasonNumber <= 0) continue;
+    for (const episode of season.episodes ?? []) {
+      const number = Number(episode.number);
+      add(
+        seasonNumber,
+        number,
+        String(episode.titre ?? episode.title ?? "").trim(),
+        episode.still ?? null,
+        episode.airDate ?? null,
+      );
+    }
+  }
+  return [...byKey.values()];
+}
+
+function isAired(episode: FlatEpisode, now: number): boolean {
+  if (!episode.airDate) return true;
+  const stamp = Date.parse(episode.airDate);
+  return !Number.isFinite(stamp) || stamp <= now;
+}
+
+function latestAiredEpisode(episodes: FlatEpisode[], now: number): FlatEpisode | null {
+  let best: FlatEpisode | null = null;
+  for (const episode of episodes) {
+    if (!isAired(episode, now)) continue;
+    if (!best || episode.season > best.season || (episode.season === best.season && episode.number > best.number)) {
+      best = episode;
+    }
+  }
+  return best;
+}
+
+function parseAnimeSamaEpisodeKey(key: string): { slug: string; season: number; language: "vostfr" | "vf" } | null {
+  const match = /^(.*):saison(\d+):(vostfr|vf)$/i.exec(key);
+  if (!match) return null;
+  const season = Number(match[2]);
+  if (!Number.isFinite(season) || season <= 0) return null;
+  return { slug: match[1]!, season, language: match[3]!.toLowerCase() === "vf" ? "vf" : "vostfr" };
+}
+
+function episodeStillFor(episodes: FlatEpisode[], season: number, number: number): string | null {
+  return episodes.find((episode) => episode.season === season && episode.number === number)?.still ?? null;
+}
+
+function episodeTitleFor(episodes: FlatEpisode[], season: number, number: number): string {
+  return episodes.find((episode) => episode.season === season && episode.number === number)?.titre ?? "";
+}
+
+/** Derniers épisodes publiés, croisés avec les fiches du plan et les sources. */
 export async function getRecentEpisodes(limit = 12, animeIds?: string[]): Promise<RecentEpisode[]> {
   const requested = Math.max(0, Math.min(30, Math.floor(limit)));
   if (requested === 0) return [];
 
   const collection = await catalogueCollection();
-
-  const query: Record<string, unknown> = { $or: [{ franimeUpdatedAt: { $type: "date" } }, { franimeUpdatedAtVf: { $type: "date" } }] };
-  if (animeIds && animeIds.length > 0) query.id = { $in: animeIds.slice(0, 100) };
-
-  // Les fiches les plus récemment servies par Franime, VO ou VF confondues.
-  const documents = await collection.aggregate<CatalogueDocument>([
-    { $match: query },
-    { $project: {
-      id: 1, title: 1, originalTitle: 1, affiche: 1, banniere: 1, format: 1,
-      franimeUpdatedAt: 1, franimeUpdatedAtVf: 1, latestSeason: 1, latestEpisode: 1, latestEpisodeTitle: 1,
-      lastUpdate: { $max: ["$franimeUpdatedAt", "$franimeUpdatedAtVf"] },
-      seasons: { $slice: [{ $ifNull: ["$seasons", []] }, -1] },
-    } },
-    { $match: { $or: [
-      { franimeUpdatedAt: { $type: "date", $lte: new Date() } },
-      { franimeUpdatedAtVf: { $type: "date", $lte: new Date() } },
-    ] } },
-    { $sort: { lastUpdate: -1 } },
-    { $limit: Math.max(50, requested * 5) },
-    { $project: { "seasons.episodes.playersVo": 0, "seasons.episodes.playersVf": 0 } },
-  ]).toArray();
-
-  const episodes: RecentEpisode[] = [];
   const now = Date.now();
-  for (const document of documents) {
-    const updatedVo = document.franimeUpdatedAt ? new Date(document.franimeUpdatedAt).getTime() : 0;
-    const updatedVf = document.franimeUpdatedAtVf ? new Date(document.franimeUpdatedAtVf).getTime() : 0;
-    // Une mise en ligne dans le futur n'est pas encore sortie. Chaque langue
-    // est traitée séparément pour récupérer aussi bien la VF que la VOSTFR.
+  const idFilter = animeIds && animeIds.length > 0 ? { id: { $in: animeIds.slice(0, 100) } } : {};
+
+  // 1. Fiches Franime / Anime-Sama / TVmaze : dates de mise en ligne et épisodes vus.
+  const baseProjection = {
+    id: 1, title: 1, originalTitle: 1, affiche: 1, banniere: 1, format: 1,
+    franimeUpdatedAt: 1, franimeUpdatedAtVf: 1, animeSamaUpdatedAt: 1,
+    tvmazeUpdatedAt: 1,
+    latestSeason: 1, latestEpisode: 1, latestEpisodeTitle: 1, animeSamaEpisodes: 1,
+  };
+  const [signalDocs, animeSamaDocs] = await Promise.all([
+    collection.aggregate<CatalogueDocument>([
+      { $match: {
+        ...idFilter,
+        $or: [
+          { franimeUpdatedAt: { $type: "date" } },
+          { franimeUpdatedAtVf: { $type: "date" } },
+          { animeSamaEpisodes: { $type: "object" } },
+          { animeSamaUpdatedAt: { $type: "date" } },
+        ],
+      } },
+      { $addFields: { lastSignal: { $max: [
+        { $ifNull: ["$franimeUpdatedAt", new Date(0)] },
+        { $ifNull: ["$franimeUpdatedAtVf", new Date(0)] },
+        { $ifNull: ["$animeSamaUpdatedAt", new Date(0)] },
+        { $ifNull: ["$updatedAt", new Date(0)] },
+      ] } } },
+      { $sort: { lastSignal: -1 } },
+      { $limit: 220 },
+      { $project: baseProjection },
+    ]).toArray(),
+    collection.find(
+      { ...idFilter, animeSamaEpisodes: { $type: "object" } },
+      { projection: baseProjection },
+    ).sort({ updatedAt: -1 }).limit(80).toArray().catch(() => []),
+  ]);
+  const byId = new Map<string, CatalogueDocument>();
+  for (const document of [...signalDocs, ...animeSamaDocs]) {
+    if (document?.id && !byId.has(document.id)) byId.set(document.id, document);
+  }
+
+  // On ne garde que les fiches ayant au moins une date de sortie passée.
+  type Candidate = {
+    document: CatalogueDocument;
+    vo: number;
+    vf: number;
+    tv: number;
+    animeSama: Array<{
+      season: number;
+      language: "vostfr" | "vf";
+      episode: number;
+      stamp: number;
+    }>;
+  };
+  const candidates: Candidate[] = [];
+  for (const document of byId.values()) {
+    const voDate = document.franimeUpdatedAt ? Date.parse(String(document.franimeUpdatedAt)) : NaN;
+    const vfDate = document.franimeUpdatedAtVf ? Date.parse(String(document.franimeUpdatedAtVf)) : NaN;
+    const vo = Number.isFinite(voDate) && voDate > 0 && voDate <= now ? voDate : 0;
+    const vf = Number.isFinite(vfDate) && vfDate > 0 && vfDate <= now ? vfDate : 0;
+
+    // date TVmaze (séries)
+    const tvDate = document.tvmazeUpdatedAt ? Date.parse(String(document.tvmazeUpdatedAt)) : NaN;
+    const tv = Number.isFinite(tvDate) && tvDate > 0 && tvDate <= now ? tvDate : 0;
+
+    const animeSama: Candidate["animeSama"] = [];
+    for (const [key, value] of Object.entries(document.animeSamaEpisodes ?? {})) {
+      const parsed = parseAnimeSamaEpisodeKey(key);
+      const number = Number(value?.episode);
+      if (!parsed || !Number.isFinite(number) || number <= 0) continue;
+      const stamp = Date.parse(String(value?.airsAt ?? ""))
+        || Date.parse(String(value?.checkedAt ?? ""))
+        || 0;
+      if (!Number.isFinite(stamp) || stamp <= 0 || stamp > now) continue;
+      animeSama.push({ ...parsed, episode: number, stamp });
+    }
+
+    const sourceDate = Math.max(vo, vf, tv);
+    if (vo === 0 && vf === 0 && tv === 0 && animeSama.length === 0) continue;
+    candidates.push({ document, vo, vf, tv, animeSama });
+  }
+
+  // Détails d'épisodes (dernière saison + copies Miaw) pour les fiches retenues.
+  const detailIds = candidates.map((candidate) => candidate.document.id);
+  const detailById = new Map<string, EpisodeDetailDoc>();
+  for (let index = 0; index < detailIds.length; index += 50) {
+    const ids = detailIds.slice(index, index + 50);
+    const rows = await collection.aggregate<EpisodeDetailDoc>([
+      { $match: idFilter.id ? { ...idFilter, id: { $in: ids } } : { id: { $in: ids } } },
+      { $project: {
+        id: 1,
+        seasons: { $slice: [{ $ifNull: ["$seasons", []] }, -1] },
+        miawSeasons: 1,
+      } },
+    ]).toArray().catch(() => []);
+    for (const row of rows) if (row.id) detailById.set(row.id, row);
+  }
+
+  // 2. Épisodes Franime / Anime-Sama : chaque langue est une entrée distincte.
+  const episodes: RecentEpisode[] = [];
+  const pushEpisode = (entry: RecentEpisode) => {
+    const key = `${entry.id}:${entry.language ?? ""}:${entry.season}:${entry.number}`;
+    const existingIndex = episodes.findIndex(
+      (candidate) => `${candidate.id}:${candidate.language ?? ""}:${candidate.season}:${candidate.number}` === key,
+    );
+    if (existingIndex >= 0) {
+      const existing = episodes[existingIndex]!;
+      if ((entry.updatedAt ?? 0) > (existing.updatedAt ?? 0)) episodes[existingIndex] = entry;
+      return;
+    }
+    episodes.push(entry);
+  };
+
+  for (const candidate of candidates) {
+    const { document, vo, vf, tv, animeSama } = candidate;
+    const format = String(document.format ?? "").trim();
+    const isMovie = /^(?:film|movie)$/i.test(format) || /^movie-/i.test(document.id);
+    if (isMovie) continue;
+    const detail = detailById.get(document.id) ?? {};
+    const flat = flattenDetailEpisodes({
+      seasons: detail.seasons ?? (document as {
+        seasons?: EpisodeDetailDoc["seasons"];
+      }).seasons ?? [],
+      miawSeasons: detail.miawSeasons ?? document.miawSeasons ?? null,
+    });
+    const fallback = latestAiredEpisode(flat, now);
+    const explicitSeason = parseSeasonValue(document.latestSeason);
+    const explicitNumber = Number(document.latestEpisode) > 0 ? Number(document.latestEpisode) : 0;
+    const baseSeason = explicitSeason ?? fallback?.season ?? 1;
+    const baseNumber = explicitNumber || fallback?.number || 0;
+    const titre = document.title?.trim() || document.originalTitle?.trim() || "Anime";
+
     const releases: Array<{ language: "vostfr" | "vf"; updatedAt: number }> = [];
-    if (Number.isFinite(updatedVo) && updatedVo > 0 && updatedVo <= now) {
-      releases.push({ language: "vostfr", updatedAt: updatedVo });
-    }
-    if (Number.isFinite(updatedVf) && updatedVf > 0 && updatedVf <= now) {
-      releases.push({ language: "vf", updatedAt: updatedVf });
-    }
-    if (releases.length === 0) continue;
-
-    // Le dernier épisode servi : le numéro annoncé par Franime (`latestEpisode`
-    // du dernier contenu mis en ligne), pas la fin des saisons importées —
-    // sinon une série dont le découpage s'arrête plus loin affichait un épisode
-    // « à venir ».
-    const seasons = Array.isArray(document.seasons) ? document.seasons : [];
-    const lastSeason = seasons[seasons.length - 1];
-    const lastEpisode = lastSeason?.episodes?.[lastSeason.episodes.length - 1];
-    const number = Number(document.latestEpisode) || lastEpisode?.number || 0;
-    if (!number) continue;
-    // Les films ne sont pas des épisodes : pas de « dernier épisode » pour eux.
-    if (document.format === "Film") continue;
-
+    if (Number.isFinite(vo) && vo > 0 && vo <= now) releases.push({ language: "vostfr", updatedAt: vo });
+    if (Number.isFinite(vf) && vf > 0 && vf <= now) releases.push({ language: "vf", updatedAt: vf });
+    if (Number.isFinite(tv) && tv > 0 && tv <= now) releases.push({ language: "vostfr", updatedAt: tv });
     for (const { language, updatedAt } of releases) {
-      episodes.push({
+      if (baseNumber <= 0) continue;
+      const matched = flat.find((episode) => episode.season === baseSeason && episode.number === baseNumber);
+      const still = matched?.still ?? (fallback?.season === baseSeason ? fallback.still : null) ?? null;
+      const titreEpisode = document.latestEpisodeTitle
+        || matched?.titre
+        || (fallback?.season === baseSeason && fallback.number === baseNumber ? fallback.titre : "")
+        || "";
+      pushEpisode({
         id: document.id,
-        titre: document.title?.trim() || document.originalTitle?.trim() || "Anime",
+        titre,
         affiche: document.affiche ?? null,
         banniere: document.banniere ?? null,
-        imageEpisode: lastEpisode?.still ?? null,
-        season: document.latestSeason ? `Saison ${document.latestSeason}` : lastSeason?.name ?? "Saison 1",
-        number,
-        titreEpisode: document.latestEpisodeTitle || (lastEpisode?.number === number ? lastEpisode.title : "") || "",
+        imageEpisode: still,
+        season: `Saison ${baseSeason}`,
+        number: baseNumber,
+        titreEpisode,
         language,
-        availableLanguages: [language],
+        availableLanguages: releases.map((release) => release.language),
         updatedAt,
+        kind: "anime",
+      });
+    }
+
+    for (const entry of animeSama) {
+      if (entry.episode <= 0) continue;
+      pushEpisode({
+        id: document.id,
+        titre,
+        affiche: document.affiche ?? null,
+        banniere: document.banniere ?? null,
+        imageEpisode: episodeStillFor(flat, entry.season, entry.episode) ?? fallback?.still ?? null,
+        season: `Saison ${entry.season}`,
+        number: entry.episode,
+        titreEpisode: episodeTitleFor(flat, entry.season, entry.episode),
+        language: entry.language,
+        availableLanguages: [entry.language],
+        updatedAt: entry.stamp,
+        kind: "anime",
       });
     }
   }
 
-  // Animés Franime (`franimeUpdatedAt` / `franimeUpdatedAtVf`), triés par date
-  // de mise en ligne. Chaque langue (VOSTFR, VF) est une entrée distincte.
-  const animeFranime = episodes
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map(ep => ({ ...ep, kind: "anime" as const }));
+  const animeFranime = episodes.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 
-  // MiawTV fournit les séries, et aussi ses animés en complément de Franime.
+  // 3. MiawTV : séries (et animés en complément). Les cartes de la page
+  //    d'accueil n'ont pas de date : on la retrouve sur la fiche catalogue
+  //    (copie de saison lue, épisode diffusé) ou dans le sitemap Miaw.
   const { homeUpdates } = await import("./miaw-updates");
   const { miawPlanAll, entryToSummary } = await import("./miaw-plan");
   const [updates, plan] = await Promise.all([homeUpdates(), miawPlanAll()]);
-  const known = new Map(plan.map(item => [item.id, item]));
+  const known = new Map(plan.map((item) => [item.id, item]));
+  const updateIds = [...new Set(updates.episodes.map((ep) => ep.id))].filter((id) => !animeIds?.length || animeIds.includes(id));
+  const updateDocs = new Map<string, EpisodeDetailDoc & {
+    updatedAt?: Date | string | null;
+    createdAt?: Date | string | null;
+    episodesUpdatedAt?: Date | string | null;
+    contentUpdatedAt?: Date | string | null;
+    franimeUpdatedAt?: Date | string | null;
+    franimeUpdatedAtVf?: Date | string | null;
+  }>();
+  if (updateIds.length > 0) {
+    const rows = await collection.aggregate<EpisodeDetailDoc & {
+      updatedAt?: Date | string | null;
+      createdAt?: Date | string | null;
+      episodesUpdatedAt?: Date | string | null;
+      contentUpdatedAt?: Date | string | null;
+      franimeUpdatedAt?: Date | string | null;
+      franimeUpdatedAtVf?: Date | string | null;
+    }>([
+      { $match: { id: { $in: updateIds } } },
+      { $project: {
+        id: 1, updatedAt: 1, createdAt: 1, episodesUpdatedAt: 1, contentUpdatedAt: 1,
+        franimeUpdatedAt: 1, franimeUpdatedAtVf: 1,
+        seasons: { $slice: [{ $ifNull: ["$seasons", []] }, -1] },
+        miawSeasons: 1,
+      } },
+    ]).toArray().catch(() => []);
+    for (const row of rows) if (row.id) updateDocs.set(row.id, row);
+  }
+  const sitemapDates = new Map<string, number>();
+  const slugs = [...new Set(updates.episodes.map((ep) => ep.slug).filter((slug): slug is string => typeof slug === "string" && slug.length > 0))];
+  if (slugs.length > 0) {
+    try {
+      const { getDb, COLLECTIONS } = await import("./mongodb");
+      const db = await getDb();
+      const rows = await db.collection<{ _id: string; updated: string | null }>(COLLECTIONS.miawCatalogue)
+        .find({ _id: { $in: slugs.map((slug) => `series:${slug}`) } }, { projection: { _id: 1, updated: 1 } })
+        .toArray();
+      for (const row of rows) {
+        const stamp = row.updated ? Date.parse(row.updated) : NaN;
+        if (Number.isFinite(stamp) && stamp > 0) {
+          sitemapDates.set(row._id.slice("series:".length), stamp);
+        }
+      }
+    } catch { /* dates Miaw indisponibles : les cartes restent datées par la fiche */ }
+  }
+
   const series: RecentEpisode[] = [];
   const animeMiaw: RecentEpisode[] = [];
+  const dateOf = (value: Date | string | null | undefined): number => {
+    if (!value) return 0;
+    const stamp = value instanceof Date ? value.getTime() : Date.parse(String(value));
+    return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : 0;
+  };
   for (const ep of updates.episodes) {
     const title = known.get(ep.id);
     if (!title || !ep.number || (animeIds?.length && !animeIds.includes(ep.id))) continue;
     const summary = entryToSummary(title);
+    const document = updateDocs.get(ep.id);
+    const detail = document
+      ? { seasons: document.seasons ?? [], miawSeasons: document.miawSeasons ?? null }
+      : null;
+    const flat = detail ? flattenDetailEpisodes(detail) : [];
+    const matching = flat.find((episode) => episode.season === ep.season && episode.number === ep.number);
+    let updatedAt = 0;
+    if (matching?.airDate) {
+      const airDate = Date.parse(matching.airDate);
+      if (Number.isFinite(airDate) && airDate > 0 && airDate <= now) updatedAt = airDate;
+    }
+    if (!updatedAt && document) {
+      const copy = document.miawSeasons?.[String(ep.season)];
+      const checked = Number(copy?.checked);
+      if (Number.isFinite(checked) && checked > 0 && checked <= now) updatedAt = checked;
+    }
+    if (!updatedAt && document) {
+      updatedAt = dateOf(document.contentUpdatedAt)
+        || dateOf(document.episodesUpdatedAt)
+        || dateOf(document.franimeUpdatedAtVf)
+        || dateOf(document.franimeUpdatedAt)
+        || dateOf(document.updatedAt)
+        || dateOf(document.createdAt);
+    }
+    if (!updatedAt && ep.slug) {
+      const sourceDate = sitemapDates.get(ep.slug) ?? 0;
+      if (sourceDate > 0 && sourceDate <= now) updatedAt = sourceDate;
+    }
     const entry: RecentEpisode = {
       id: ep.id, titre: title.title, kind: ep.type, affiche: summary.affiche,
       banniere: null, imageEpisode: ep.image, season: "Saison " + ep.season,
-      number: ep.number, titreEpisode: ep.name, availableLanguages: [], updatedAt: null,
+      number: ep.number, titreEpisode: ep.name, availableLanguages: [],
+      updatedAt: updatedAt > 0 ? updatedAt : null,
     };
     if (ep.type === "anime") animeMiaw.push(entry);
     else series.push(entry);
   }
+  const sortDated = (list: RecentEpisode[]) => list
+    .map((entry, order) => ({ entry, order }))
+    .sort((a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0) || a.order - b.order)
+    .map(({ entry }) => entry);
+  const sortedSeries = sortDated(series);
+  const sortedAnimeMiaw = sortDated(animeMiaw);
 
-  // Alterner les animés Franime et Miaw, puis les séries Miaw et les animés.
+  // Les cartes Franime/Miaw et les séries sont fusionnées puis datées : la
+  // rubrique montre réellement les ajouts les plus récents, toutes familles
+  // confondues (l'alternance par liste plaçait une vieille série en tête).
   // La clé inclut la langue pour conserver VF et VOSTFR côte à côte.
+  const coveredByFranime = new Set(animeFranime.map((entry) => entry.id));
+  const miawAnime = sortedAnimeMiaw.filter((entry) => !coveredByFranime.has(entry.id));
   const selected = new Map<string, RecentEpisode>();
-  const add = (ep: RecentEpisode | undefined) => {
-    if (!ep) return false;
+  const offer = (ep: RecentEpisode | undefined) => {
+    if (!ep) return;
     const key = `${ep.id}:${ep.language ?? ""}`;
-    if (selected.has(key)) return false;
-    selected.set(key, ep);
-    return selected.size === requested;
+    const existing = selected.get(key);
+    if (!existing || (ep.updatedAt ?? 0) > (existing.updatedAt ?? 0)) selected.set(key, ep);
   };
-  for (let i = 0; i < Math.max(series.length, animeFranime.length, animeMiaw.length); i++) {
-    for (const ep of [series[i], animeFranime[i], animeMiaw[i]]) {
-      if (add(ep)) return [...selected.values()];
-    }
+  for (const list of [sortedSeries, animeFranime, miawAnime]) {
+    for (const ep of list) offer(ep);
   }
-  return [...selected.values()];
+  return [...selected.values()]
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, requested);
 }
 
 /**

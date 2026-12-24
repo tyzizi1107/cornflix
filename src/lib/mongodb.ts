@@ -54,6 +54,8 @@ export const COLLECTIONS = {
    * domaine du site, gabarits d'URL des lecteurs. Édités dans `/admin/providers`.
    */
   sources: "sources",
+  /** Compteurs d'usage par source de lecture (tentatives, réussites, échecs). */
+  sourceStats: "sourceStats",
   /** Compteurs agrégés des fiches ouvertes depuis une recherche. */
   searchPopularity: "searchPopularity",
 } as const;
@@ -139,6 +141,10 @@ async function ensureIndexes(db: Db): Promise<void> {
       .collection(COLLECTIONS.announcements)
       .createIndex({ active: 1, createdAt: -1 }, { name: "announcements_active" })
       .catch((error) => console.error("[mongo] index announcements:", error.message)),
+    db
+      .collection(COLLECTIONS.sourceStats)
+      .createIndex({ provider: 1 }, { unique: true, name: "source_stats_provider" })
+      .catch((error) => console.error("[mongo] index sourceStats.provider:", error.message)),
   ]);
 }
 

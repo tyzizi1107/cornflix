@@ -12,7 +12,7 @@ import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-lang
 
 import { getCatalogueDocument } from "@/lib/catalogue-db";
 import { watchTitles } from "../watch-data";
-import { catalogId, isTmdbNotFound, parseCatalogId, type MediaType } from "@/lib/animes";
+import { catalogId, isTmdbNotFound, resolveCatalogId, type MediaType } from "@/lib/animes";
 import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/availability";
 import { encodeProxyHeadersValue } from "@/lib/proxy-headers";
 import { extractAnimeSamaStreams } from "./anime-sama";
@@ -29,38 +29,20 @@ import { extractPurstreamStreams } from "./purstream";
 import { extractVidzyStreams } from "./vidzy";
 import { extractWebflixStreams } from "./webflix";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
+import { recordProviderAttempt } from "./stats";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
+/**
+ * Toutes les sources compatibles sont lancées en parallèle. L'empreinte
+ * navigateur (`impersonate.ts`) borne déjà le nombre de processus curl
+ * simultanés : inutile de retarder les providers par vagues, ce qui faisait
+ * expirer les derniers sur Render avant la fin du budget global.
+ */
 export const PROVIDER_TIMEOUT_MS = 30_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
 export const TOTAL_BUDGET_MS = 50_000;
 const startedAt = Date.now();
-
-/**
- * Ordre de passage des providers.
- *
- * Sur Render (CPU/mémoire limités et empreinte navigateur lancée en processus),
- * interroger les onze providers en même temps saturait l'instance : Miaw et
- * Purstream — qui fournissent l'essentiel des VF — dépassaient leur budget et
- * disparaissaient de la réponse. On lance donc d'abord Miaw et Purstream seuls
- * (le lecteur reçoit leurs flux immédiatement en mode progressif), puis les
- * autres providers par petits groupes de trois.
- */
-const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream"]);
-const PROVIDER_PRIORITY = [
-  "miaw",
-  "purstream",
-  "cinestream",
-  "anime-sama",
-  "franime",
-  "coflix",
-  "lumixx",
-  "anicloud",
-  "webflix",
-  "cineregal",
-];
-const PROVIDER_WAVE_SIZE = 3;
 
 export type ProviderDefinition = {
   id: string;
@@ -499,10 +481,12 @@ async function runProvider(
   context: Omit<ProviderContext, "signal">,
   onResolved: (pair: ResolvedPair) => Promise<void>,
 ): Promise<boolean> {
+  const providerStartedAt = Date.now();
   const controller = new AbortController();
   const budget = provider.timeoutMs ?? PROVIDER_TIMEOUT_MS;
   let timedOut = false;
   let errored = false;
+  let served = 0;
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -513,7 +497,10 @@ async function runProvider(
     const key = stream.language + "|" + stream.url;
     if (pending.has(key) || controller.signal.aborted) return;
     pending.set(key, resolveProviderStream(stream, controller.signal).then(ready => {
-      if (ready) return onResolved({ stream, resolved: ready });
+      if (ready) {
+        served += 1;
+        return onResolved({ stream, resolved: ready });
+      }
     }).catch(() => undefined));
   };
   try {
@@ -526,6 +513,15 @@ async function runProvider(
   } finally {
     clearTimeout(timeout);
   }
+  if (process.env.PROVIDER_DEBUG === "1") {
+    console.log(`[providers:${provider.id}] ${Date.now() - providerStartedAt} ms${timedOut ? " (budget dépassé)" : ""}${errored ? " (erreur)" : ""}`);
+  }
+  // Compteurs d'usage affichés dans le centre de contrôle : c'est ce qui
+  // permet de repérer une source jamais utilisée ou qui ne répond plus.
+  recordProviderAttempt(provider.id, {
+    answered: !timedOut && !errored,
+    streams: served,
+  });
   // Un timeout ou une erreur réseau n'est pas une preuve que le contenu est
   // absent : on ne doit pas le mettre en cache comme « vide ».
   return !timedOut && !errored;
@@ -559,13 +555,13 @@ function hostOf(url: string): string {
 
 /** Interroge tous les providers compatibles en parallèle pour un épisode ou un film. */
 export async function getStreams(query: StreamQuery, onReady?: (streams: ReadyStream[]) => void): Promise<StreamsResponse | null> {
-  const parsed = parseCatalogId(query.id);
+  const parsed = await resolveCatalogId(query.id);
   if (!parsed) { console.log("[prov] parse null"); return null; }
   // `isTmdbNotFound` ne s'applique qu'aux fiches lues par TMDB : une fiche
   // locale (film Franime, `documentId`) n'a pas de tmdbId et n'est jamais
   // « introuvable chez TMDB ».
   if (!parsed.documentId && isTmdbNotFound(query.id)) { console.log("[prov] notfound"); return null; }
-  const id = catalogId(parsed.mediaType, parsed.tmdbId);
+  const id = parsed.documentId ?? catalogId(parsed.mediaType, parsed.tmdbId);
 
   const season = parsed.mediaType === "movie" ? null : Math.max(1, Number(query.season ?? 1));
   const episode = parsed.mediaType === "movie" ? 1 : Math.max(1, Number(query.episode ?? 1));
@@ -623,7 +619,10 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   // La base (`/admin/providers`) peut couper une source que le code laisse
   // active : c'est ce qui permet d'éteindre un domaine mort sans redéployer.
 
-  const switchedOn = (provider: ProviderDefinition) => configs.get(provider.id)?.enabled !== false;
+  const switchedOn = (provider: ProviderDefinition) => {
+    const config = configs.get(provider.id);
+    return config?.enabled !== false && config?.retired !== true;
+  };
 
   const providers = PROVIDERS.filter((provider) => (
     provider.mediaTypes.includes(mediaType)
@@ -811,16 +810,6 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, publishedLanguages.has(pair.stream.language) ? 160 : 90);
     }
   };
-  const rankOfProvider = (provider: ProviderDefinition) => {
-    const rank = PROVIDER_PRIORITY.indexOf(provider.id);
-    return rank < 0 ? PROVIDER_PRIORITY.length : rank;
-  };
-  const firstWave = providers
-    .filter(provider => FIRST_WAVE_PROVIDERS.has(provider.id))
-    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
-  const remaining = providers
-    .filter(provider => !FIRST_WAVE_PROVIDERS.has(provider.id))
-    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
   const runOne = (provider: ProviderDefinition) => runProvider(provider, {
     ...context, providerSite: configs.get(provider.id)?.site,
   }, async pair => {
@@ -833,27 +822,14 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   });
-  const wavesStartedAt = Date.now();
-  const runWaves = async () => {
-    const flags: boolean[] = [];
-    if (firstWave.length > 0) {
-      flags.push(...await Promise.all(firstWave.map(runOne)));
-    }
-    let ranAll = true;
-    for (let index = 0; index < remaining.length; index += PROVIDER_WAVE_SIZE) {
-      if (Date.now() - wavesStartedAt >= TOTAL_BUDGET_MS) {
-        ranAll = false;
-        break;
-      }
-      const batch = remaining.slice(index, index + PROVIDER_WAVE_SIZE);
-      flags.push(...await Promise.all(batch.map(runOne)));
-    }
-    return { flags, ranAll };
+  const runAll = async () => {
+    const flags = await Promise.all(providers.map(runOne));
+    return { flags, ranAll: true };
   };
   let deadline: ReturnType<typeof setTimeout>;
   let allProvidersHealthy = false;
   const complete = await Promise.race([
-    runWaves().then(({ flags, ranAll }) => {
+    runAll().then(({ flags, ranAll }) => {
       allProvidersHealthy = ranAll && flags.every(Boolean);
       return true;
     }),

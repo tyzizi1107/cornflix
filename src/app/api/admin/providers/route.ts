@@ -4,6 +4,7 @@ import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { clearProviderConfigCache, getProviderConfigs, saveProviderConfig } from "@/lib/providers/config";
 import { ALL_PROVIDERS, DISABLED_PROVIDERS, listProviders } from "@/lib/providers";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
+import { getAllProviderStats, type ProviderStats } from "@/lib/providers/stats";
 
 export const dynamic = "force-dynamic";
 
@@ -28,15 +29,20 @@ type SourceView = {
   enabled: boolean;
   /** `true` quand le code interdit de la rallumer (`DISABLED_PROVIDERS`). */
   locked: boolean;
+  /** Source retirée depuis le centre de contrôle : inactive et restaurable. */
+  retired: boolean;
+  retiredAt: string | null;
+  retiredBy: string | null;
   site: string | null;
   altHosts: string[];
   nebule: string | null;
   sources: Array<{ id: string; label: string; media: string; url: string; enabled: boolean }>;
+  stats: ProviderStats | null;
   updatedAt: string | null;
 };
 
 async function buildView(): Promise<SourceView[]> {
-  const configs = await getProviderConfigs(true);
+  const [configs, stats] = await Promise.all([getProviderConfigs(true), getAllProviderStats()]);
   const listed = listProviders();
   return listed.map((provider) => {
     const config = configs.get(provider.id);
@@ -50,8 +56,11 @@ async function buildView(): Promise<SourceView[]> {
       languages: provider.languages,
       category: provider.category,
       timeoutMs: provider.timeoutMs ?? null,
-      enabled: !locked && config?.enabled !== false,
+      enabled: !locked && config?.enabled !== false && config?.retired !== true,
       locked,
+      retired: config?.retired === true,
+      retiredAt: config?.retiredAt ?? null,
+      retiredBy: config?.retiredBy ?? null,
       site: config?.site ?? (provider.altHosts?.[0] ?? null),
       altHosts: provider.altHosts ?? [],
       nebule: config?.nebule ?? null,
@@ -60,6 +69,7 @@ async function buildView(): Promise<SourceView[]> {
         url: config?.templates?.[source.id] ?? source.url,
         enabled: enabledSources.has(source.id),
       })),
+      stats: stats.get(provider.id) ?? null,
       updatedAt: config?.updatedAt ?? null,
     };
   });
@@ -74,6 +84,7 @@ export async function GET() {
 type PatchBody = {
   provider?: unknown;
   enabled?: unknown;
+  retired?: unknown;
   site?: unknown;
   templates?: unknown;
   enabledSources?: unknown;
@@ -95,6 +106,7 @@ export async function PATCH(request: Request) {
 
   const patch: {
     enabled?: boolean;
+    retired?: boolean;
     site?: string;
     templates?: Record<string, string>;
     enabledSources?: string[];
@@ -102,6 +114,12 @@ export async function PATCH(request: Request) {
   } = {};
 
   if (typeof body?.enabled === "boolean") patch.enabled = body.enabled;
+
+  if (typeof body?.retired === "boolean") {
+    patch.retired = body.retired;
+    // Retirer une source la coupe tout de suite ; la restaurer la rallume.
+    patch.enabled = !body.retired;
+  }
 
   if (body?.site !== undefined) {
     if (body.site !== null && typeof body.site !== "string") return jsonError(400, "Domaine invalide.");

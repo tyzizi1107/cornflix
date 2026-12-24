@@ -14,6 +14,8 @@ type Props = {
   currentTime: number;
   disabled?: boolean;
   formatTime: (seconds: number, showHours?: boolean) => string;
+  /** Affiche le temps écoulé à gauche et la durée totale à droite, au-dessus de la barre. */
+  showTimeLabels?: boolean;
 };
 
 /** Largeur de la vignette (w-44 = 176 px) : demi-largeur pour le bornage. */
@@ -36,6 +38,7 @@ export function PlayerProgress({
   currentTime,
   disabled = false,
   formatTime,
+  showTimeLabels = false,
 }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -350,9 +353,29 @@ export function PlayerProgress({
     requestPreview(clamped, true);
   };
 
+  /** Le pointeur est-il sur la barre elle-même (et pas sur sa marge ou les temps) ? */
+  const isOnTrack = (clientY: number) => {
+    const rect = inputRef.current?.getBoundingClientRect();
+    if (!rect) return false;
+    return clientY >= rect.top && clientY <= rect.bottom;
+  };
+
+  const clearHoverPreview = () => {
+    setHover(null);
+    if (!previewActiveRef.current) {
+      if (previewStartTimerRef.current !== null) {
+        window.clearTimeout(previewStartTimerRef.current);
+        previewStartTimerRef.current = null;
+      }
+      previewTargetRef.current = null;
+    }
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || duration <= 0) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    // Un clic sur les temps ou dans la marge ne doit pas déplacer la lecture.
+    if (!isOnTrack(event.clientY)) return;
     event.preventDefault();
     inputRef.current?.focus({ preventScroll: true });
     scrubbingRef.current = true;
@@ -371,12 +394,16 @@ export function PlayerProgress({
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || duration <= 0) return;
     if (event.pointerType === "touch" && !scrubbingRef.current) return;
-    const time = timeFromClientX(event.clientX);
     if (scrubbingRef.current) {
-      updateScrub(time);
-    } else {
-      hoverAt(time);
+      updateScrub(timeFromClientX(event.clientX));
+      return;
     }
+    // L'aperçu ne se déploie que lorsque le pointeur est réellement sur la barre.
+    if (!isOnTrack(event.clientY)) {
+      clearHoverPreview();
+      return;
+    }
+    hoverAt(timeFromClientX(event.clientX));
   };
 
   const finishScrub = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
@@ -415,14 +442,7 @@ export function PlayerProgress({
 
   const handlePointerLeave = (event: React.PointerEvent<HTMLDivElement>) => {
     if (scrubbingRef.current || event.pointerType === "touch") return;
-    setHover(null);
-    if (!previewActiveRef.current) {
-      if (previewStartTimerRef.current !== null) {
-        window.clearTimeout(previewStartTimerRef.current);
-        previewStartTimerRef.current = null;
-      }
-      previewTargetRef.current = null;
-    }
+    clearHoverPreview();
   };
 
   const handleRangeChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -452,6 +472,16 @@ export function PlayerProgress({
       onPointerCancel={(event) => finishScrub(event, true)}
       onPointerLeave={handlePointerLeave}
     >
+      {showTimeLabels && (
+        <div className="pointer-events-none mb-1 flex items-end justify-between gap-2">
+          <span className="text-[14px] font-semibold leading-none tabular-nums tracking-wide text-white [text-shadow:0_2px_8px_rgba(0,0,0,.9)] sm:text-[16px]">
+            {formatTime(displayTime, duration >= 3600)}
+          </span>
+          <span className="text-[14px] font-medium leading-none tabular-nums tracking-wide text-white/75 [text-shadow:0_2px_8px_rgba(0,0,0,.9)] sm:text-[16px]">
+            {formatTime(duration, duration >= 3600)}
+          </span>
+        </div>
+      )}
       <input
         ref={inputRef}
         type="range"

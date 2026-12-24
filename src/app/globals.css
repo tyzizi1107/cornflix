@@ -833,10 +833,14 @@ body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display
 .player-volume-vertical:hover::-moz-range-thumb,
 .player-volume-vertical:focus-visible::-moz-range-thumb { background: white; }
 .player-volume-vertical:focus-visible { outline: 2px solid white; outline-offset: 3px; border-radius: 9999px; }
-@media (max-width: 460px) {
-  .player-control-row { grid-template-columns: 1fr 1fr; }
-  .player-control-row .player-time { grid-column: 1 / -1; grid-row: 1; }
-  .player-control-row > div:last-child { grid-column: 2; grid-row: 2; }
+@media (max-width: 640px) {
+  .player-volume-vertical {
+    width: 16px;
+    height: clamp(54px, 22vh, 132px);
+  }
+  .player-volume-vertical::-webkit-slider-runnable-track { width: 6px; }
+  .player-volume-vertical::-moz-range-track { width: 6px; }
+  .player-volume-vertical::-moz-range-progress { width: 6px; }
 }
 
 /* Le salon reste sombre dans le lecteur, quel que soit le thème du catalogue. */

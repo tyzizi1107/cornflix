@@ -10,7 +10,7 @@
 
 import type { AnimeSummary } from "@/lib/anime-types";
 import { classifyMediaType } from "@/lib/anime-types";
-import type { Db } from "mongodb";
+import type { Db, ObjectId } from "mongodb";
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
 import { TMDB_OVERVIEW_FALLBACK } from "@/lib/tmdb-overview";
 
@@ -45,6 +45,7 @@ export type AdminOverride = {
 };
 
 export type CatalogueDocument = {
+  _id?: ObjectId;
   miawSeasons?: Record<string, import("./miaw-seasons").SeasonCopy>;
   adminOverride?: AdminOverride | null;
   /**
@@ -88,6 +89,25 @@ export type CatalogueDocument = {
   /** Fraîcheur côté Franime : dernière mise en ligne VO et VF. */
   franimeUpdatedAt?: Date | string | null;
   franimeUpdatedAtVf?: Date | string | null;
+  /** Fraîcheur côté TVmaise : dernière mise à jour d'épisodes pour les séries. */
+  tvmazeUpdatedAt?: Date | string | null;
+  /** Slug Anime-Sama de la fiche (création ou rattachement). */
+  animeSamaSlug?: string | null;
+  /** Langues disponibles (VF, VOSTFR). */
+  availableLanguages?: string[] | null;
+  /** Titres alternatifs connus, utilisés pour le rapprochement des sources. */
+  synonyms?: string[] | null;
+  /** Fiche sans correspondance TMDB à réparer lors d'une prochaine passe. */
+  needsTmdbEnrichment?: boolean;
+  tmdbEnrichmentTriedAt?: Date | string | null;
+  tmdbEnrichmentAttempts?: number;
+  tmdbEnrichedAt?: Date | string | null;
+  /** Anciens identifiants/slugs fusionnés dans cette fiche canonique. */
+  mergedFrom?: string[];
+  /** Anciens numéros publics fusionnés dans cette fiche canonique. */
+  mergedNumeros?: number[];
+  mediaType?: string | null;
+  createdAt?: Date | string | null;
   latestSeason?: number | null;
   latestEpisode?: number | null;
   latestEpisodeTitle?: string | null;
@@ -359,8 +379,29 @@ export async function listCatalogue(options: {
 }
 
 export async function getCatalogueDocument(id: string): Promise<CatalogueDocument | null> {
+  const raw = id.trim();
+  if (!raw) return null;
   const col = await collection();
-  return col.findOne({ id: id.trim() });
+  const byId = await col.findOne({ id: raw });
+  if (byId) return byId;
+  // Ancien identifiant (slug Anime-Sama, id fusionné) : la fiche canonique
+  // garde la trace des identifiants absorbés pour que les anciennes URL
+  // continuent de fonctionner.
+  const byAlias = await col.findOne({ mergedFrom: raw });
+  if (byAlias) return byAlias;
+  // Identifiant public numérique (`/serie/5441`) : le document est rangé
+  // sous son id interne (`tv-…`, `movie-…` ou slug Anime-Sama) et porte le
+  // numéro dans `numero`. Sans ce repli, toutes les fiches numérotées
+  // retombaient sur un tmdbId homonyme.
+  if (/^\d{1,9}$/.test(raw)) {
+    const numero = Number(raw);
+    if (numero > 0) {
+      const byNumero = await col.findOne({ numero });
+      if (byNumero) return byNumero;
+      return col.findOne({ mergedNumeros: numero });
+    }
+  }
+  return null;
 }
 
 /** Lit les overrides admin pour une liste d'ids (pour appliquer dans les listes Miaw). */

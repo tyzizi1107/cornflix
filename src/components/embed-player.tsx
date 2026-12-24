@@ -16,7 +16,7 @@ import { useRouter } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import { readStreams, recentStreams, rememberStreams, streamCacheKey, type StreamItem, type StreamsPayload } from "@/lib/player-stream-cache";
 import { preparedHlsLoader, prepareVideo } from "@/lib/prepared-video";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type Hls from "hls.js";
 import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-types";
 import { bestQualityPixels, orderStreams } from "@/lib/providers/stream-order";
@@ -577,6 +577,13 @@ function EpisodePlayer({
   /** Le dernier clic a-t-il commencé sur l'image elle-même ? */
   const stageClickRef = useRef(false);
   const volumeOpenRef = useRef(false);
+  /** Dernier tap tactile sur l'image : sert à distinguer simple et double tap. */
+  const lastStageTapRef = useRef<{ at: number; side: "left" | "right" } | null>(null);
+  /** Simple tap tactile en attente de confirmation (pour laisser passer un éventuel double tap). */
+  const stageTapTimerRef = useRef<number | null>(null);
+  const lastTouchPointerAt = useRef(0);
+  const suppressStageClickUntil = useRef(0);
+  const seekFlashTimer = useRef<number | null>(null);
   /**
    * Réplique affichée par notre propre calque de sous-titres.
    *
@@ -598,6 +605,8 @@ function EpisodePlayer({
   const [episodePanel, setEpisodePanel] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [seasonSlugState, setSeasonSlugState] = useState(activeSeasonSlug);
+  /** Repère visuel affiché après un double tap (±10 s). */
+  const [seekFlash, setSeekFlash] = useState<{ side: "left" | "right"; delta: number } | null>(null);
 
   /** Reprise à la minute près — réservée aux comptes connectés. */
   const { user, setUser } = useAuth();
@@ -1391,6 +1400,8 @@ function EpisodePlayer({
   }, []);
 
   const togglePlayFromStage = useCallback(() => {
+    // Au second tap d'un double tap tactile, on ignore le clic synthétique.
+    if (suppressStageClickUntil.current > Date.now()) return;
     // Clic commencé hors de l'image (bouton du lecteur qui vient de disparaître
     // sous le curseur) : on ne fait rien.
     if (!stageClickRef.current) return;
@@ -1419,6 +1430,63 @@ function EpisodePlayer({
     if (!video) return;
     video.currentTime = Math.max(0, Math.min((video.duration || 0) - 0.4, video.currentTime + delta));
   }, [partyFollowing]);
+
+  const flashSeek = useCallback((side: "left" | "right", delta: number) => {
+    setSeekFlash({ side, delta });
+    if (seekFlashTimer.current !== null) window.clearTimeout(seekFlashTimer.current);
+    seekFlashTimer.current = window.setTimeout(() => {
+      seekFlashTimer.current = null;
+      setSeekFlash(null);
+    }, 700);
+  }, []);
+
+  /**
+   * Double tap tactile sur l'image : à droite +10 s, à gauche −10 s.
+   * Sur tactile, le simple tap est différé (lecture/pause) pour ne pas
+   * déclencher pause + affichage des commandes avant de savoir si un second
+   * tap arrive. Un double tap ne fait donc que se déplacer, sans toucher aux
+   * commandes ni à la lecture.
+   */
+  const handleStagePointerUp = useCallback((event: ReactPointerEvent<HTMLVideoElement>) => {
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    if (event.currentTarget !== event.target) return;
+    const now = Date.now();
+    lastTouchPointerAt.current = now;
+    // Le simple tap est différé ci-dessous : on ignore le clic synthétique
+    // émis juste après le pointerup tactile.
+    suppressStageClickUntil.current = now + 600;
+    if (partyFollowing) return;
+    const side = event.clientX < window.innerWidth / 2 ? "left" : "right";
+    const previous = lastStageTapRef.current;
+    if (previous && previous.side === side && now - previous.at <= 320) {
+      lastStageTapRef.current = null;
+      if (stageTapTimerRef.current !== null) {
+        window.clearTimeout(stageTapTimerRef.current);
+        stageTapTimerRef.current = null;
+      }
+      suppressStageClickUntil.current = now + 450;
+      const delta = side === "right" ? 10 : -10;
+      seekBy(delta);
+      flashSeek(side, delta);
+      return;
+    }
+    if (stageTapTimerRef.current !== null) {
+      window.clearTimeout(stageTapTimerRef.current);
+      stageTapTimerRef.current = null;
+    }
+    lastStageTapRef.current = { at: now, side };
+    stageTapTimerRef.current = window.setTimeout(() => {
+      stageTapTimerRef.current = null;
+      lastStageTapRef.current = null;
+      if (closePanels()) return;
+      togglePlay();
+    }, 320);
+  }, [closePanels, flashSeek, partyFollowing, seekBy, togglePlay]);
+
+  useEffect(() => () => {
+    if (seekFlashTimer.current !== null) window.clearTimeout(seekFlashTimer.current);
+    if (stageTapTimerRef.current !== null) window.clearTimeout(stageTapTimerRef.current);
+  }, []);
 
   /**
    * Enregistre un réglage du lecteur sur le compte (connecté seulement) et
@@ -1630,7 +1698,7 @@ function EpisodePlayer({
   /**
    * Raccourcis clavier du lecteur.
    *  Espace / K : lecture ou pause · F : plein écran · M : son ·
-   *  ↑ ↓ : volume (±5 %) · ← → : reculer / avancer de 10 s (Maj : 30 s) ·
+   *  ↑ ↓ : volume (±5 %) · ← → / J L : reculer / avancer de 10 s (Maj : 30 s) ·
    *  E : panneau des épisodes · I : image dans l'image · Échap : fermer.
    */
   useEffect(() => {
@@ -1644,14 +1712,19 @@ function EpisodePlayer({
       switch (event.key) {
         case " ":
         case "k":
+        case "K":
           event.preventDefault();
           togglePlay();
           break;
         case "ArrowRight":
+        case "l":
+        case "L":
           event.preventDefault();
           seekBy(event.shiftKey ? 30 : 10);
           break;
         case "ArrowLeft":
+        case "j":
+        case "J":
           event.preventDefault();
           seekBy(event.shiftKey ? -30 : -10);
           break;
@@ -1669,9 +1742,13 @@ function EpisodePlayer({
           toggleMute();
           break;
         case "f":
+        case "F":
+          event.preventDefault();
           toggleFullscreen();
           break;
         case "i":
+        case "I":
+          event.preventDefault();
           void togglePictureInPicture();
           break;
         case "e":
@@ -1848,7 +1925,11 @@ function EpisodePlayer({
     <div
       ref={shellRef}
       className={cn("fixed inset-0 overflow-hidden bg-black", hide && "cursor-none")}
-      onMouseMove={revealControls}
+      onPointerMove={(event) => {
+        // Les taps tactiles ne doivent pas réafficher les commandes.
+        if (event.pointerType === "touch") return;
+        revealControls();
+      }}
       onPointerDown={resumeAudioGraph}
       onMouseLeave={() => playing && setControlsVisible(false)}
     >
@@ -1865,7 +1946,7 @@ function EpisodePlayer({
         // La vidéo remplit TOUT l'écran : le `pb-[76px]` d'avant réservait une
         // bande noire sous l'image et décalait les sous-titres. Ce sont
         // maintenant les contrôles qui flottent par-dessus l'image.
-        className="absolute inset-0 h-full w-full bg-black"
+        className="absolute inset-0 h-full w-full touch-manipulation bg-black"
         // Zoom : `contain` montre l'image entière (bandes noires), `fill` l'étire,
         // `cover` la fait remplir l'écran en rognant les bords.
         style={{ objectFit: fit }}
@@ -1877,7 +1958,15 @@ function EpisodePlayer({
           // sous le curseur ; il ne doit pas mettre la lecture en pause.
           stageClickRef.current = event.currentTarget === event.target;
         }}
-        onDoubleClick={toggleFullscreen}
+        onPointerUp={handleStagePointerUp}
+        onDoubleClick={(event) => {
+          // Sur mobile, le double tap est réservé à ±10 s (pas de plein écran).
+          if (Date.now() - lastTouchPointerAt.current < 600) {
+            event.preventDefault();
+            return;
+          }
+          toggleFullscreen();
+        }}
       />
 
       {/* Voile de lisibilité des contrôles */}
@@ -1956,19 +2045,19 @@ function EpisodePlayer({
           hide ? "invisible pointer-events-none opacity-0" : "opacity-100",
         )}
       >
-        <div className="relative flex items-center gap-2 px-4 pt-4 pr-16 sm:gap-2.5 sm:px-6 sm:pt-5 sm:pr-24">
+        <div className="relative flex items-center gap-2 px-4 pt-4 sm:gap-2.5 sm:px-6 sm:pt-5">
           <button
             type="button"
             onClick={() => { window.location.href = detailHref(animeId); }}
             aria-label="Retour"
             title="Retour"
-            className="grid h-9 w-9 shrink-0 place-items-center text-white transition hover:text-white/70"
+            className="relative z-10 grid h-9 w-9 shrink-0 place-items-center text-white transition hover:text-white/70"
           >
             <ArrowLeftIcon className="size-6" />
           </button>
 
-          {/* Titre et épisode alignés à côté du retour. */}
-          <div className="pointer-events-none min-w-0 flex-1 text-left">
+          {/* Titre et épisode centrés en haut, sans gêner le bouton retour. */}
+          <div className="pointer-events-none absolute inset-x-0 top-4 px-14 text-center sm:top-5 sm:px-16">
             <p style={{ fontFamily: PLAYER_FONT }} className="truncate text-[16px] font-semibold leading-tight text-white sm:text-[22px]">
               {title}
               {!isMovie && playingSeason ? ` · ${playingSeason.name}` : ""}
@@ -1981,7 +2070,6 @@ function EpisodePlayer({
               </p>
             )}
           </div>
-
         </div>
       </div>
 
@@ -2018,14 +2106,14 @@ function EpisodePlayer({
       {/* Son vertical à gauche, avec une commande accessible au clavier. */}
       {source && (!loadingVideo || duration > 0) && (
         <div className={cn(
-          "absolute left-3 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-full bg-black/85 px-1.5 py-2 text-white transition-opacity duration-200 sm:left-7",
+          "absolute left-2 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-black/85 px-1 py-1.5 text-white transition-opacity duration-200 sm:left-7 sm:gap-1.5 sm:px-1.5 sm:py-2",
           hide ? "invisible pointer-events-none opacity-0" : "opacity-100",
         )}>
           <button type="button" onClick={toggleMute}
             aria-label={muted ? "Activer le son" : "Couper le son"}
             title={muted ? "Activer le son" : "Couper le son"}
-            className="grid size-6 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white">
-            {muted || volume === 0 ? <VolumeOffIcon className="size-[17px]" /> : <VolumeIcon className="size-[17px]" />}
+            className="grid size-5 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white sm:size-6">
+            {muted || volume === 0 ? <VolumeOffIcon className="size-4 sm:size-[17px]" /> : <VolumeIcon className="size-4 sm:size-[17px]" />}
           </button>
           <input type="range" min={0} max={1} step={0.01}
             value={muted ? 0 : volume}
@@ -2062,18 +2150,19 @@ function EpisodePlayer({
             currentTime={currentTime}
             disabled={partyFollowing}
             formatTime={formatTime}
+            showTimeLabels
           />
         </div>
 
-        {/* Trois zones : lecture à gauche, temps au centre et options à droite. */}
-        <div className="player-control-row grid grid-cols-[1fr_auto_1fr] items-center gap-1 px-3 pb-[max(.5rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-6 sm:pb-[max(.8rem,env(safe-area-inset-bottom))]">
+        {/* Deux zones : lecture à gauche, options à droite. */}
+        <div className="player-control-row flex items-center justify-between gap-1 px-3 pb-[max(.5rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-6 sm:pb-[max(.8rem,env(safe-area-inset-bottom))]">
           <div className="flex min-w-0 items-center gap-0 sm:gap-3">
             <button
               type="button"
               onClick={() => seekBy(-10)}
               disabled={partyFollowing}
               aria-label="Reculer de 10 secondes"
-              title="Reculer de 10 secondes"
+              title="Reculer de 10 secondes (← ou J)"
               className="player-toolbar-button grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white sm:size-9 disabled:cursor-not-allowed disabled:opacity-30"
             >
               <SeekTenIcon className="size-5 sm:size-6" />
@@ -2094,17 +2183,13 @@ function EpisodePlayer({
               onClick={() => seekBy(10)}
               disabled={partyFollowing}
               aria-label="Avancer de 10 secondes"
-              title="Avancer de 10 secondes"
+              title="Avancer de 10 secondes (→ ou L)"
               className="player-toolbar-button grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white sm:size-9 disabled:cursor-not-allowed disabled:opacity-30"
             >
               <SeekTenIcon forward className="size-5 sm:size-6" />
             </button>
 
           </div>
-
-          <span className="player-time justify-self-center whitespace-nowrap text-[10px] tabular-nums text-white sm:text-[14px]" style={{ fontFamily: PLAYER_FONT }}>
-            {formatTime(currentTime, duration >= 3600)} / {formatTime(duration, duration >= 3600)}
-          </span>
 
           <div className="flex min-w-0 items-center justify-end gap-0 sm:gap-3">
             {!isMovie && (
@@ -2120,7 +2205,7 @@ function EpisodePlayer({
                   setEpisodePanel(next);
                 }}
                 aria-label="Liste des épisodes"
-                title="Liste des épisodes"
+                title="Liste des épisodes (E)"
                 className={cn("player-toolbar-button grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white sm:size-9", episodePanel && "text-brand-2")}
               >
                 <EpisodeListIcon className="size-5 sm:size-6" />
@@ -2227,7 +2312,7 @@ function EpisodePlayer({
               type="button"
               onClick={() => void togglePictureInPicture()}
               aria-label="Image dans l'image"
-              title="Image dans l'image"
+              title="Image dans l'image (I)"
               className="player-toolbar-button grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white sm:size-9"
             >
               <PipIcon className="size-5 sm:size-6" />
@@ -2246,6 +2331,21 @@ function EpisodePlayer({
           </div>
         </div>
       </div>
+
+      {/* Repère de double tap : −10 s à gauche, +10 s à droite. */}
+      {seekFlash && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-y-0 z-20 flex w-1/2 items-center justify-center",
+            seekFlash.side === "left" ? "left-0" : "right-0",
+          )}
+        >
+          <span className="rounded-full bg-black/65 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm">
+            {seekFlash.delta > 0 ? "+10 s" : "−10 s"}
+          </span>
+        </div>
+      )}
 
       {/* ------------------------- volet latéral des épisodes */}
       {episodePanel && (

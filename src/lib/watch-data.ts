@@ -39,16 +39,24 @@ host.cornClearWatchCaches = () => {
   sourceDetail.clear?.();
 };
 
+function cacheKey(id: string) {
+  const raw = id.trim();
+  const parsed = parseCatalogId(raw);
+  // Seul un identifiant préfixé (`tv-123`, `movie-…`) est canonique : un
+  // nombre nu peut être un numéro public (`5441`) et doit être résolu en base.
+  if (parsed && !parsed.documentId && /^(tv|series|movie|film)[-:/]\d{1,9}$/i.test(raw)) {
+    return `${parsed.mediaType}-${parsed.tmdbId}`;
+  }
+  return raw;
+}
+
 export function watchDetail(id: string) {
-  const parsed = parseCatalogId(id);
-  const key = parsed && !parsed.documentId ? `${parsed.mediaType}-${parsed.tmdbId}` : id;
-  return detail(key);
+  return detail(cacheKey(id));
 }
 
 /** La numérotation des sources ne nécessite ni les images ni les
  * descriptions complémentaires d'IMDb/TVmaze. Ne pas les attendre. */
 export function watchSourceDetail(id: string) {
-  const parsed = parseCatalogId(id);
-  const key = parsed && !parsed.documentId ? `${parsed.mediaType}-${parsed.tmdbId}` : id;
+  const key = cacheKey(id);
   return detail.peekReady?.(key) ?? sourceDetail(key);
 }

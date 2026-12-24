@@ -37,6 +37,13 @@ export type ProviderConfigDoc = {
    * jamais touché à ce provider ».
    */
   enabledSources?: string[];
+  /**
+   * Source retirée depuis le centre de contrôle : elle n'est plus interrogée
+   * et n'apparaît plus dans le sélecteur, mais reste restaurable.
+   */
+  retired?: boolean;
+  retiredAt?: Date | null;
+  retiredBy?: string | null;
   updatedAt?: Date;
   updatedBy?: string;
 };
@@ -48,6 +55,9 @@ export type ProviderConfig = {
   templates?: Record<string, string>;
   nebule?: string;
   enabledSources?: string[];
+  retired: boolean;
+  retiredAt?: string | null;
+  retiredBy?: string | null;
   updatedAt?: string | null;
 };
 
@@ -59,6 +69,9 @@ function toConfig(doc: ProviderConfigDoc): ProviderConfig {
     templates: doc.templates ?? undefined,
     nebule: doc.nebule || undefined,
     enabledSources: Array.isArray(doc.enabledSources) ? doc.enabledSources : undefined,
+    retired: doc.retired === true,
+    retiredAt: doc.retiredAt ? new Date(doc.retiredAt).toISOString() : null,
+    retiredBy: typeof doc.retiredBy === "string" ? doc.retiredBy : null,
     updatedAt: doc.updatedAt ? doc.updatedAt.toISOString() : null,
   };
 }
@@ -108,6 +121,21 @@ export async function saveProviderConfig(
     templates: patch.templates !== undefined ? patch.templates : existing?.templates,
     nebule: patch.nebule !== undefined ? patch.nebule : existing?.nebule,
     enabledSources: patch.enabledSources !== undefined ? patch.enabledSources : existing?.enabledSources,
+    retired: patch.retired !== undefined ? patch.retired === true : existing?.retired === true,
+    retiredAt: patch.retiredAt !== undefined
+      ? patch.retiredAt
+      : patch.retired === true
+        ? (existing?.retired ? existing.retiredAt ?? now : now)
+        : patch.retired === false
+          ? null
+          : existing?.retiredAt ?? null,
+    retiredBy: patch.retiredBy !== undefined
+      ? patch.retiredBy
+      : patch.retired === true
+        ? (existing?.retiredBy ?? updatedBy ?? null)
+        : patch.retired === false
+          ? null
+          : existing?.retiredBy ?? null,
     updatedAt: now,
     updatedBy,
   };

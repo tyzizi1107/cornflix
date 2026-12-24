@@ -21,11 +21,12 @@ type Lookup = {
 const recent = new Map<string, Lookup>();
 async function progressiveStreams(query: StreamQuery, notify: Listener, signal: AbortSignal) {
   const { seasons, force, preferLanguage, sourceOrder, ...params } = query;
-  const parsed = parseCatalogId(query.id);
-  const key = JSON.stringify({
-    ...params,
-    id: parsed && !parsed.documentId ? `${parsed.mediaType}-${parsed.tmdbId}` : query.id,
-  });
+  const rawId = query.id.trim();
+  const parsed = parseCatalogId(rawId);
+  const keyId = parsed && !parsed.documentId && /^(tv|series|movie|film)[-:/]\d{1,9}$/i.test(rawId)
+    ? `${parsed.mediaType}-${parsed.tmdbId}`
+    : rawId;
+  const key = JSON.stringify({ ...params, id: keyId });
   const forCaller = (items: ReadyStream[]) => orderStreams(items, { preferLanguage, sourceOrder });
   const listener: Listener = items => notify(forCaller(items));
   const now = Date.now();
@@ -96,8 +97,12 @@ export async function GET(request: Request) {
     "tv-334601": { start: 523, length: 21 },
   };
   const canonicalId = (() => {
-    const parsed = parseCatalogId(id);
-    return parsed ? `${parsed.mediaType}-${parsed.tmdbId}` : id;
+    const raw = id.trim();
+    const parsed = parseCatalogId(raw);
+    // Un nombre nu peut être un numéro public : ne pas le figer en `tv-…`.
+    return parsed && /^(tv|series|movie|film)[-:/]\d{1,9}$/i.test(raw)
+      ? `${parsed.mediaType}-${parsed.tmdbId}`
+      : raw;
   })();
   // Le numéro public (`/regarder/954`) est la forme normale : le remake doit
   // être reconnu avec les deux identifiants, sinon l'arc 523 → 543 est perdu.

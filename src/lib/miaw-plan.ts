@@ -662,7 +662,15 @@ async function homeEntries(sort: "recent" | "rating", limit: number) {
 }
 
 export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
-  const entries = await homeEntries("recent", limit);
+  const size = Math.max(1, Math.min(200, limit));
+  // Priorité au rail « Ajoutés récemment » de la page d'accueil Miaw : les
+  // listes `?sort=recent` classiques ne contiennent pas toujours les mêmes
+  // fiches que ce rail (films et séries récemment mis en avant).
+  const { homeUpdates } = await import("./miaw-updates");
+  const updates = await homeUpdates().catch(() => null);
+  const entries = updates?.recent?.length
+    ? updates.recent.slice(0, size)
+    : await homeEntries("recent", size);
   const summaries = await withLogos(entries, false);
   const sourceDates = new Map<string, number>();
 
@@ -735,7 +743,8 @@ export async function syncHomeTitles() {
   const { episodes } = home;
   const recentTitles = Array.from({ length: Math.max(tv.first.length, films.first.length) },
     (_, i) => [tv.first[i], films.first[i]]).flat().filter(Boolean);
-  const titles = [...new Map([...recentTitles, ...home.titles, ...tv.batch, ...films.batch, ...tv.first, ...films.first]
+  const homeRecent = home.recent ?? [];
+  const titles = [...new Map([...homeRecent, ...recentTitles, ...home.titles, ...tv.batch, ...films.batch, ...tv.first, ...films.first]
     .map(entry => [entry.id, entry])).values()];
   if (!titles.length) throw new Error("Aucune fiche reçue");
   const collection = await miawPlanCollection();
@@ -763,8 +772,11 @@ export async function syncHomeTitles() {
   const existing = new Set((await catalogue.find({ id: { $in: titles.map(t => t.id) } },
     { projection: { id: 1 } }).toArray()).map(t => t.id));
   const recent = new Set(episodes.map(e => e.id));
+  const homeRecentIds = new Set(homeRecent.map(e => e.id));
   const missing = titles.filter(t => !existing.has(t.id))
-    .sort((a,b) => Number(recent.has(b.id)) - Number(recent.has(a.id))).slice(0, 30);
+    .sort((a,b) => Number(homeRecentIds.has(b.id)) - Number(homeRecentIds.has(a.id))
+      || Number(recent.has(b.id)) - Number(recent.has(a.id)))
+    .slice(0, Math.max(30, homeRecent.length));
   let enriched = 0;
   for (let i = 0; i < missing.length; i += 4) {
     await Promise.all(missing.slice(i, i + 4).map(async title => {

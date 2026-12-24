@@ -21,12 +21,21 @@
 // `crypto`, `os`…
 import { serverEnv } from "@/lib/server-env";
 import type { Db } from "mongodb";
-import { catalogueCollection, catalogueCollectionFor } from "./catalogue-db";
+import { catalogueCollectionFor, type CatalogueDocument, type StoredEpisode, type StoredSeason as DbSeason } from "./catalogue-db";
+import {
+  enrichAndMergeAnimeSama,
+  type AnimeSamaBuild,
+  type AnimeSamaSeasonLike,
+  type AnimeSamaSourceDocument,
+} from "./anime-sama-tmdb";
 import { COLLECTIONS } from "./mongodb";
-import { clearAnimeCaches, getAnimeDetail } from "./animes";
+import { clearAnimeCaches } from "./animes";
+import type { SeasonCopy } from "./miaw-seasons";
 import { refreshMiawCatalogue } from "./miaw-catalogue";
 import { refreshCalendarAvailable } from "./calendar-scraper";
 import { fetchText } from "./providers/types";
+
+import { syncTvmazeNewEpisodes } from "./tvmaze-sync";
 
 const FRANIME_API = "https://api.franime.fr/api/";
 const ANIME_SAMA_PLANNING = "https://animes-sama.fr/planning";
@@ -45,7 +54,7 @@ const ANIME_SAMA_HEADERS: Record<string, string> = {
 };
 
 /** Fiches Franime réécrites à chaque passe quand leur date a bougé. */
-const MAX_REFRESH_PER_RUN = 40;
+const MAX_REFRESH_PER_RUN = 60;
 /** Nouveautés Anime-Sama affichées : au-delà, on ne garde que le plus récent. */
 const ANIME_SAMA_LIMIT = 60;
 
@@ -56,6 +65,13 @@ const ANIME_SAMA_LIMIT = 60;
 export type FranimeAnime = {
   id: number;
   title?: string;
+  titleO?: string;
+  titles?: Record<string, string>;
+  description?: string;
+  affiche?: string | null;
+  affiche_small?: string | null;
+  banner?: string | null;
+  startDate?: string | null;
   updatedDate?: number;
   updatedDateVF?: number;
   saisons?: Array<{ title?: string; episodes?: Array<{ title?: string; lang?: Record<string, { lecteurs?: unknown }> }> }>;
@@ -113,11 +129,16 @@ export type FreshnessState = {
   /** Date de mise en ligne Franime de la dernière passe, par identifiant Franime. */
   franimeDates: Record<string, number>;
   animeSamaFetchedAt: Date | null;
+  /** Dernière mise à jour d'un épisode Anime-Sama reportée sur une fiche. */
+  animeSamaUpdatedAt?: Date | null;
   /** Dernière lecture réussie du sitemap complet Miaw (films et séries). */
   miawCatalogueFetchedAt?: Date | null;
   miawCatalogueCount?: number;
   /** Épisodes Anime-Sama vus au moins une fois (pour ne montrer que les vrais nouveaux). */
   animeSamaSeen: Record<string, string>;
+  /** Curseur de parcours du catalogue public Anime-Sama (pages). */
+  animeSamaCataloguePage?: number;
+  animeSamaCatalogueAt?: Date | null;
   lastRunAt: Date | null;
   lastRunMs: number | null;
   lastError: string | null;
@@ -328,7 +349,7 @@ async function animeSamaEpisodeCount(url: string): Promise<number> {
     if (raw) {
       return raw.split(",").map((value) => Number(value.trim().replace(/^["']|["']$/g, ""))).filter((value) => Number.isFinite(value)).length;
     }
-    const list = /var\s+eps1\s*=\s*\[([\s\S]*?)\]/.exec(html)?.[1] ?? "";
+    const list = /(?:var\s+)?eps\d*\s*=\s*\[([\s\S]*?)\]/.exec(html)?.[1] ?? "";
     return list.split(",").filter((value) => value.trim().length > 2).length;
   } catch {
     return 0;
@@ -357,31 +378,693 @@ async function saveState(db: Db, patch: Partial<FreshnessState>): Promise<void> 
 /* Application au catalogue                                                   */
 /* -------------------------------------------------------------------------- */
 
-/** Écrit la fraîcheur Franime d'une fiche dans son document `catalogue`. */
-async function applyFranimeFreshness(
-  col: Awaited<ReturnType<typeof catalogueCollection>>,
-  franimeId: number,
-  entry: FranimeAnime,
-): Promise<void> {
+function normalizeTitle(value: unknown): string {
+  // On garde les lettres non latines : les retirer réduisait par exemple
+  // « ドラゴンボールZ … » à « z » et rapprochait les films Dragon Ball Z du
+  // film « Z » (1969). Les accents latins tombent, le reste du titre reste.
+  return String(value ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+type MatchDocument = {
+  id: string;
+  title?: string;
+  originalTitle?: string | null;
+  titles?: Record<string, string> | null;
+  synonyms?: string[] | null;
+  franimeId?: number | null;
+  animeSamaSlug?: string | null;
+  year?: number | null;
+  startDate?: string | null;
+  affiche?: string | null;
+  synopsis?: string | null;
+  fromPlan?: boolean;
+  seasons?: unknown[] | null;
+};
+
+function documentAliases(doc: MatchDocument): string[] {
+  const list: string[] = [];
+  if (doc.title) list.push(doc.title);
+  if (doc.originalTitle) list.push(doc.originalTitle);
+  for (const value of Object.values(doc.titles ?? {})) {
+    if (typeof value === "string") list.push(value);
+  }
+  for (const value of doc.synonyms ?? []) {
+    if (typeof value === "string") list.push(value);
+  }
+  // Fiches créées par la synchro Anime-Sama : l'identifiant est le slug du site.
+  if (doc.id && !/^(?:tv|movie)-\d+$/i.test(doc.id) && !/^\d+$/.test(doc.id)) {
+    list.push(doc.id.replace(/-/g, " "));
+  }
+  return list;
+}
+
+function franimeAliases(entry: FranimeAnime): string[] {
+  const list: string[] = [];
+  if (entry.title) list.push(entry.title);
+  if (entry.titleO) list.push(entry.titleO);
+  for (const value of Object.values(entry.titles ?? {})) {
+    if (typeof value === "string") list.push(value);
+  }
+  return list;
+}
+
+/**
+ * Correspondance source → fiche du catalogue.
+ *
+ * Les fiches créées depuis le plan Miaw n'ont pas de `franimeId` : la veille
+ * les retrouvait uniquement par ce champ et ne mettait donc jamais à jour les
+ * animés du plan. On indexe les titres (titre, titre original, traductions,
+ * synonymes) et on rapproche par titre normalisé, en départageant par l'année
+ * quand plusieurs fiches partagent le même titre.
+ */
+class CatalogueMatcher {
+  private byTitle = new Map<string, MatchDocument[]>();
+  private byFranimeId = new Map<number, MatchDocument>();
+  private byAnimeSamaSlug = new Map<string, MatchDocument>();
+
+  constructor(documents: MatchDocument[]) {
+    for (const doc of documents) this.register(doc);
+  }
+
+  /** Indexe un document (au démarrage, ou une fiche créée pendant la passe). */
+  register(doc: MatchDocument): void {
+    if (!doc.id) return;
+    const franimeId = Number(doc.franimeId);
+    if (Number.isFinite(franimeId) && franimeId > 0 && !this.byFranimeId.has(franimeId)) {
+      this.byFranimeId.set(franimeId, doc);
+    }
+    if (doc.animeSamaSlug) {
+      const slug = normalizeTitle(String(doc.animeSamaSlug).replace(/-/g, " "));
+      if (slug && !this.byAnimeSamaSlug.has(slug)) this.byAnimeSamaSlug.set(slug, doc);
+    }
+    const seen = new Set<string>();
+    for (const alias of documentAliases(doc)) {
+      const key = normalizeTitle(alias);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const list = this.byTitle.get(key);
+      if (list) {
+        if (!list.includes(doc)) list.push(doc);
+      } else {
+        this.byTitle.set(key, [doc]);
+      }
+    }
+  }
+
+  private yearOf(doc: MatchDocument): number {
+    return Number(doc.year) || Number(String(doc.startDate ?? "").slice(0, 4)) || 0;
+  }
+
+  private entryYear(entry: FranimeAnime): number {
+    return Number(String(entry.startDate ?? "").slice(0, 4)) || 0;
+  }
+
+  /** Refuse un rapprochement dont les années connues ne concordent pas. */
+  private plausible(doc: MatchDocument, entry: FranimeAnime): boolean {
+    const year = this.entryYear(entry);
+    const docYear = this.yearOf(doc);
+    return !(year && docYear && Math.abs(year - docYear) > 2);
+  }
+
+  /** Lien explicite `franimeId` d'une fiche, s'il reste plausible. */
+  findDirectFranime(entry: FranimeAnime): MatchDocument | null {
+    const direct = this.byFranimeId.get(Number(entry.id));
+    return direct && this.plausible(direct, entry) ? direct : null;
+  }
+
+  /** Rapprochement par titre uniquement (ignore l'ancien lien `franimeId`). */
+  findFranimeByTitle(entry: FranimeAnime): MatchDocument | null {
+    const year = this.entryYear(entry);
+    for (const alias of franimeAliases(entry)) {
+      const key = normalizeTitle(alias);
+      if (!key) continue;
+      const candidates = this.byTitle.get(key)?.filter((candidate) => this.plausible(candidate, entry));
+      if (!candidates?.length) continue;
+      if (candidates.length === 1) return candidates[0]!;
+      let best = candidates[0]!;
+      let bestGap = Number.POSITIVE_INFINITY;
+      for (const candidate of candidates) {
+        const candidateYear = this.yearOf(candidate);
+        const gap = year && candidateYear ? Math.abs(year - candidateYear) : 99;
+        if (gap < bestGap) {
+          best = candidate;
+          bestGap = gap;
+        }
+      }
+      if (year && bestGap > 3) return null;
+      return best;
+    }
+    return null;
+  }
+
+  findFranime(entry: FranimeAnime): MatchDocument | null {
+    return this.findDirectFranime(entry) ?? this.findFranimeByTitle(entry);
+  }
+
+  /** Toutes les fiches qui portent encore un lien `franimeId`. */
+  franimeDocuments(): MatchDocument[] {
+    return [...this.byFranimeId.values()];
+  }
+
+  /**
+   * Un lien `franimeId` encore crédible : année proche et au moins un mot
+   * significatif commun entre les titres. Sert uniquement au nettoyage des
+   * liens hérités d'anciens rapprochements (on ne casse pas un lien direct
+   * simplement parce que deux traductions diffèrent trop).
+   */
+  isCredibleFranimeLink(doc: MatchDocument, entry: FranimeAnime): boolean {
+    const entryYear = this.entryYear(entry);
+    const docYear = this.yearOf(doc);
+    if (entryYear && docYear && Math.abs(entryYear - docYear) > 10) return false;
+    const stopwords = new Set([
+      "the", "and", "of", "a", "an", "to", "in", "le", "la", "les", "de",
+      "des", "du", "un", "une", "et", "pour", "par", "sur", "avec", "dans",
+      "movie", "film", "ova", "oad", "special", "specials", "animation",
+      "anime", "saison", "season", "version", "vf", "vostfr", "tv",
+    ]);
+    const words = (aliases: string[]) => {
+      const set = new Set<string>();
+      for (const alias of aliases) {
+        for (const word of normalizeTitle(alias).split(" ")) {
+          if (word.length >= 2 && !stopwords.has(word)) set.add(word);
+        }
+      }
+      return set;
+    };
+    const docWords = words(documentAliases(doc));
+    const entryWords = words(franimeAliases(entry));
+    for (const word of docWords) {
+      if (entryWords.has(word)) return true;
+    }
+    return false;
+  }
+
+  findAnimeSama(title: string, slug: string): MatchDocument | null {
+    const slugKey = normalizeTitle(slug.replace(/-/g, " "));
+    const direct = slugKey ? this.byAnimeSamaSlug.get(slugKey) : undefined;
+    if (direct) return direct;
+    for (const key of [normalizeTitle(title), slugKey]) {
+      if (!key) continue;
+      const candidates = this.byTitle.get(key);
+      if (!candidates?.length) continue;
+      return candidates.find((doc) => !doc.franimeId) ?? candidates[0]!;
+    }
+    return null;
+  }
+}
+
+async function buildCatalogueMatcher(
+  col: Awaited<ReturnType<typeof catalogueCollectionFor>>,
+): Promise<CatalogueMatcher> {
+  const docs = await col.find({}, {
+    projection: {
+      id: 1, title: 1, originalTitle: 1, titles: 1, synonyms: 1,
+      franimeId: 1, animeSamaSlug: 1, year: 1, startDate: 1,
+      affiche: 1, synopsis: 1, fromPlan: 1, seasons: 1,
+    },
+  }).toArray();
+  return new CatalogueMatcher(docs as unknown as MatchDocument[]);
+}
+
+function playersOf(value: unknown): string[] {
+  const lecteurs = (value as { lecteurs?: unknown } | null)?.lecteurs;
+  if (!Array.isArray(lecteurs)) return [];
+  return [...new Set(
+    lecteurs.map((item) => String(item).trim()).filter((item) => item && item !== "INDISPONIBLE"),
+  )];
+}
+
+function franimeSeasonNumber(label: string, index: number): number {
+  const match = /saison[^0-9]*(\d+(?:\.\d+)?)/i.exec(label) ?? /(\d+(?:\.\d+)?)/.exec(label);
+  const value = Number(match?.[1]);
+  return Number.isFinite(value) && value > 0 ? value : index + 1;
+}
+
+type FranimeSeasonBuild = {
+  copies: Record<string, SeasonCopy>;
+  stored: DbSeason[];
+  latestSeason: number | null;
+  latestEpisode: number | null;
+  latestEpisodeTitle: string | null;
+};
+
+/** Découpage Franime → saisons stockées + copies fusionnables dans la fiche. */
+function buildFranimeSeasons(entry: FranimeAnime): FranimeSeasonBuild {
+  const copies: Record<string, SeasonCopy> = {};
+  const stored: DbSeason[] = [];
+  let latestSeason: number | null = null;
+  let latestEpisode: number | null = null;
+  let latestEpisodeTitle: string | null = null;
+  const saisons = Array.isArray(entry.saisons) ? entry.saisons : [];
+
+  for (const [index, rawSeason] of saisons.entries()) {
+    const label = String(rawSeason?.title ?? "").trim() || `Saison ${index + 1}`;
+    const seasonNumber = franimeSeasonNumber(label, index);
+    if (!Number.isInteger(seasonNumber) || seasonNumber <= 0 || seasonNumber > 100) continue;
+    const rawEpisodes = Array.isArray(rawSeason?.episodes) ? rawSeason.episodes : [];
+    const storedEpisodes: StoredEpisode[] = [];
+    const copyEpisodes: SeasonCopy["season"]["episodes"] = [];
+    for (const [position, rawEpisode] of rawEpisodes.entries()) {
+      const title = typeof rawEpisode?.title === "string" ? rawEpisode.title.trim() : "";
+      const parsedNumber = Number(/(\d+)/.exec(title)?.[1]);
+      const number = Number.isInteger(parsedNumber) && parsedNumber > 0 ? parsedNumber : position + 1;
+      const vo = playersOf(rawEpisode?.lang?.vo);
+      const vf = playersOf(rawEpisode?.lang?.vf);
+      if (vo.length === 0 && vf.length === 0) continue;
+      storedEpisodes.push({
+        number,
+        absNumber: number,
+        title: title || null,
+        playersVo: vo,
+        playersVf: vf,
+      });
+      copyEpisodes.push({
+        number,
+        titre: title || undefined,
+        availableLanguages: [
+          ...(vf.length > 0 ? (["vf"] as const) : []),
+          ...(vo.length > 0 ? (["vostfr"] as const) : []),
+        ],
+        vo: [],
+        vf: [],
+      });
+    }
+    if (storedEpisodes.length === 0) continue;
+    const slug = `saison-${seasonNumber}`;
+    stored.push({ number: seasonNumber, name: label, slug, episodes: storedEpisodes });
+    copies[String(seasonNumber)] = {
+      checked: Date.now(),
+      season: {
+        slug,
+        name: label,
+        affiche: typeof entry.affiche === "string" ? entry.affiche : undefined,
+        episodes: copyEpisodes,
+      },
+    };
+    const maxEpisode = storedEpisodes.reduce((max, episode) => Math.max(max, episode.number), 0);
+    if (
+      latestSeason === null
+      || seasonNumber > latestSeason
+      || (seasonNumber === latestSeason && maxEpisode >= (latestEpisode ?? 0))
+    ) {
+      latestSeason = seasonNumber;
+      latestEpisode = maxEpisode;
+      latestEpisodeTitle = storedEpisodes[storedEpisodes.length - 1]?.title ?? null;
+    }
+  }
+
+  stored.sort((a, b) => Number(a.number) - Number(b.number));
+  return { copies, stored, latestSeason, latestEpisode, latestEpisodeTitle };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Fiches Anime-Sama                                                          */
+/* -------------------------------------------------------------------------- */
+
+const ANIME_SAMA_ORIGINS = ["https://animes-sama.fr", "https://anime-sama.fr", "https://anime-sama.to"];
+const MAX_ANIME_SAMA_CREATE = 6;
+
+type AnimeSamaSeasonBuild = {
+  seasons: Array<Record<string, unknown>>;
+  languages: string[];
+  latestSeason: number;
+  latestEpisode: number;
+};
+
+/** Détail d'une fiche Anime-Sama : saisons, langues et nombre d'épisodes. */
+async function fetchAnimeSamaSeasons(
+  slug: string,
+  preferredOrigin: string | null,
+  fallbackSeason?: number,
+  fallbackEpisode?: number,
+): Promise<AnimeSamaSeasonBuild | null> {
+  const origins = [...new Set([preferredOrigin, ...ANIME_SAMA_ORIGINS].filter((value): value is string => Boolean(value)))];
+  for (const origin of origins) {
+    const page = await fetchText(`${origin}/catalogue/${encodeURIComponent(slug)}`, {
+      headers: ANIME_SAMA_HEADERS, redirect: "follow", timeoutMs: 12_000,
+    });
+    if (!page?.ok) continue;
+    const links = [...page.text.matchAll(/href="\/catalogue\/[^"']+\/(saison\d+)\/([a-z]+)\/?"/g)];
+    const found = new Map<number, Set<string>>();
+    for (const [, segment, language] of links) {
+      const number = Number(segment.replace(/\D+/g, ""));
+      if (!number) continue;
+      if (!found.has(number)) found.set(number, new Set());
+      found.get(number)!.add(language.toLowerCase() === "vf" ? "VF" : "VOSTFR");
+    }
+    // Un domaine peut servir une page sans liens exploitables : on tente le
+    // suivant plutôt que d'abandonner la fiche.
+    if (found.size === 0) continue;
+    const languages = new Set<string>();
+    for (const set of found.values()) for (const language of set) languages.add(language);
+    const ordered = [...found.keys()].sort((a, b) => a - b);
+    const seasons: Array<Record<string, unknown>> = [];
+    let latestSeason = 0;
+    let latestEpisode = 0;
+    for (const number of ordered) {
+      const seasonLanguages = [...(found.get(number) ?? languages)];
+      // Les numéros d'épisodes sont les mêmes d'une langue à l'autre : on lit
+      // la version VOSTFR quand elle existe, sinon la VF.
+      const spoken = seasonLanguages.includes("VOSTFR") ? "vostfr" : "vf";
+      const seasonPage = await fetchText(`${origin}/catalogue/${encodeURIComponent(slug)}/saison${number}/${spoken}`, {
+        headers: ANIME_SAMA_HEADERS, redirect: "follow", timeoutMs: 12_000,
+      });
+      let numbers: number[] = [];
+      const seasonText = seasonPage?.text ?? "";
+      const match = seasonText ? /window\.__EPISODE_NUMBERS\s*=\s*(\[[^\]]*\])/.exec(seasonText) : null;
+      if (match) {
+        try {
+          const parsed = JSON.parse(match[1]);
+          if (Array.isArray(parsed)) {
+            numbers = parsed.map(Number).filter((value) => Number.isSafeInteger(value) && value > 0);
+          }
+        } catch { /* liste illisible */ }
+      }
+      // Ancien format Anime-Sama (`eps1 = ["lien:…", …]`) : un élément par
+      // épisode, les numéros sont la position dans le tableau.
+      if (numbers.length === 0 && seasonText) {
+        const legacy = /(?:var\s+)?eps\d*\s*=\s*\[([\s\S]*?)\]/.exec(seasonText);
+        if (legacy) {
+          try {
+            const parsed = JSON.parse(`[${legacy[1]}]`);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              numbers = parsed.map((_, index) => index + 1);
+            }
+          } catch { /* liste illisible */ }
+        }
+      }
+      if (numbers.length === 0 && fallbackSeason === number && fallbackEpisode && fallbackEpisode > 0) {
+        numbers = Array.from({ length: fallbackEpisode }, (_, index) => index + 1);
+      }
+      if (numbers.length === 0) continue;
+      numbers = [...new Set(numbers)].sort((a, b) => a - b);
+      const hasVf = seasonLanguages.includes("VF");
+      const hasVo = seasonLanguages.includes("VOSTFR");
+      seasons.push({
+        number,
+        index: number - 1,
+        name: `Saison ${number}`,
+        titre: `Saison ${number}`,
+        slug: `saison-${number}`,
+        episodes: numbers.map((episode) => ({
+          number: episode,
+          absNumber: episode,
+          titre: null,
+          availableLanguages: [
+            ...(hasVf ? ["vf"] : []),
+            ...(hasVo ? ["vostfr"] : []),
+          ],
+          playersVf: hasVf ? ["anime-sama"] : [],
+          playersVo: hasVo ? ["anime-sama"] : [],
+        })),
+      });
+      latestSeason = number;
+      latestEpisode = numbers[numbers.length - 1] ?? 0;
+    }
+    if (seasons.length === 0) return null;
+    return {
+      seasons,
+      languages: [
+        ...(languages.has("VOSTFR") ? ["vostfr"] : []),
+        ...(languages.has("VF") ? ["vf"] : []),
+      ],
+      latestSeason,
+      latestEpisode,
+    };
+  }
+  return null;
+}
+
+let nextAnimeSamaNumero: number | null = null;
+
+/** Découpage Anime-Sama déjà stocké sur une fiche (`seasons` → `AnimeSamaBuild`). */
+function storedAnimeSamaBuild(document: CatalogueDocument): AnimeSamaBuild | null {
+  const stored = Array.isArray(document.seasons) ? document.seasons : [];
+  const seasons: AnimeSamaSeasonLike[] = [];
+  const languages = new Set<string>();
+  let latestSeason = 0;
+  let latestEpisode = 0;
+  for (const [position, raw] of stored.entries()) {
+    const episodes = Array.isArray(raw.episodes) ? raw.episodes : [];
+    if (episodes.length === 0) continue;
+    const season = raw as unknown as AnimeSamaSeasonLike;
+    seasons.push(season);
+    const rawNumber = Number(season.number);
+    const number = Number.isInteger(rawNumber) && rawNumber > 0
+      ? rawNumber
+      : Number(season.index) >= 0 ? Number(season.index) + 1 : position + 1;
+    let seasonMax = 0;
+    for (const episode of episodes as Array<Record<string, unknown>>) {
+      const epNumber = Number(episode.number);
+      if (Number.isInteger(epNumber) && epNumber > seasonMax) seasonMax = epNumber;
+      for (const value of Array.isArray(episode.availableLanguages) ? episode.availableLanguages : []) {
+        if (typeof value === "string" && value.trim()) languages.add(value.trim().toLowerCase());
+      }
+      for (const value of Array.isArray(episode.playersVf) ? episode.playersVf : []) {
+        if (typeof value === "string" && value.trim()) languages.add("vf");
+      }
+      for (const value of Array.isArray(episode.playersVo) ? episode.playersVo : []) {
+        if (typeof value === "string" && value.trim()) languages.add("vostfr");
+      }
+    }
+    if (number > latestSeason) {
+      latestSeason = number;
+      latestEpisode = seasonMax;
+    } else if (number === latestSeason) {
+      latestEpisode = Math.max(latestEpisode, seasonMax);
+    }
+  }
+  if (seasons.length === 0) return null;
+  for (const value of [...(document.languages ?? []), ...(document.availableLanguages ?? [])]) {
+    if (typeof value === "string" && value.trim()) languages.add(value.trim().toLowerCase());
+  }
+  return { seasons, languages: [...languages], latestSeason, latestEpisode };
+}
+
+/** Crée la fiche d'un animé vu sur Anime-Sama mais absent du catalogue. */
+async function createAnimeSamaDocument(
+  col: Awaited<ReturnType<typeof catalogueCollectionFor>>,
+  matcher: CatalogueMatcher | null,
+  entry: AnimeSamaNewEpisode,
+): Promise<MatchDocument | null> {
+  if (!matcher) return null;
+  const existing = await col.findOne(
+    { $or: [{ id: entry.slug }, { animeSamaSlug: entry.slug }] },
+    { projection: { id: 1, title: 1, originalTitle: 1, titles: 1, synonyms: 1, franimeId: 1, animeSamaSlug: 1, year: 1, startDate: 1, affiche: 1, synopsis: 1, fromPlan: 1, seasons: 1 } },
+  ).catch(() => null);
+  if (existing) {
+    matcher.register(existing as unknown as MatchDocument);
+    return existing as unknown as MatchDocument;
+  }
+  let origin: string | null = null;
+  try { origin = new URL(entry.url).origin; } catch { /* URL non absolue */ }
+  const build = await fetchAnimeSamaSeasons(entry.slug, origin, Number(entry.saison) || undefined, entry.episode || undefined);
+  if (!build) return null;
+  if (nextAnimeSamaNumero === null) {
+    const max = await col.findOne({ numero: { $gt: 0 } }, { projection: { numero: 1 }, sort: { numero: -1 } }).catch(() => null);
+    nextAnimeSamaNumero = (Number(max?.numero) || 0) + 1;
+  }
+  const now = new Date();
+  const sourceDoc = {
+    id: entry.slug,
+    numero: nextAnimeSamaNumero++,
+    tmdbId: null,
+    tmdbMatch: false,
+    title: entry.title,
+    originalTitle: null,
+    titles: {},
+    synonyms: [],
+    synopsis: "",
+    genres: ["Animation"],
+    affiche: entry.affiche ?? null,
+    afficheSmall: entry.affiche ?? null,
+    banniere: null,
+    format: "TV",
+    year: null,
+    startDate: null,
+    rating: null,
+    availableLanguages: build.languages,
+    languages: build.languages,
+    sources: ["anime-sama"],
+    animeSamaSlug: entry.slug,
+    seasons: build.seasons,
+    seasonsCount: build.seasons.length,
+    latestSeason: build.latestSeason,
+    latestEpisode: build.latestEpisode || null,
+    needsTmdbEnrichment: true,
+    createdAt: now,
+    updatedAt: now,
+  } as unknown as AnimeSamaSourceDocument;
+
+  // Rapprochement TMDB immédiat : la fiche rejoint sa fiche canonique
+  // `tv-<tmdbId>` / `movie-<tmdbId>` si elle existe, sinon elle est créée
+  // directement sous cet identifiant (le slug d'origine reste un alias via
+  // `mergedFrom`). Sans correspondance fiable, la fiche locale est conservée.
+  const enriched = await enrichAndMergeAnimeSama(col, {
+    sourceDoc,
+    slug: entry.slug,
+    build,
+    aliases: [entry.title],
+    expectedYear: null,
+    fallbackAffiche: entry.affiche ?? null,
+  }).catch(() => null);
+  if (!enriched) {
+    await col.updateOne({ id: entry.slug }, { $setOnInsert: sourceDoc as never }, { upsert: true }).catch(() => undefined);
+  }
+  const finalId = enriched?.id || entry.slug;
+  const saved = await col.findOne({ id: finalId }, {
+    projection: { id: 1, title: 1, originalTitle: 1, titles: 1, synonyms: 1, franimeId: 1, animeSamaSlug: 1, year: 1, startDate: 1, affiche: 1, synopsis: 1, fromPlan: 1, seasons: 1 },
+  }).catch(() => null);
+  if (saved) matcher.register(saved as unknown as MatchDocument);
+  return (saved ?? null) as MatchDocument | null;
+}
+
+const MAX_TMDB_REPAIR_PER_RUN = 30;
+const TMDB_REPAIR_RETRY_MS = 6 * 60 * 60_000;
+
+/**
+ * Répare les fiches créées sans correspondance TMDB (`needsTmdbEnrichment`
+ * ou `tmdbMatch: false`) : recherche par titre, enrichissement complet et
+ * fusion dans la fiche canonique. Les échecs sont réessayés plus tard
+ * (`tmdbEnrichmentTriedAt`), sans bloquer la veille.
+ */
+async function repairAnimeSamaTmdbDocuments(
+  col: Awaited<ReturnType<typeof catalogueCollectionFor>>,
+  errors: string[],
+): Promise<number> {
+  const retryBefore = new Date(Date.now() - TMDB_REPAIR_RETRY_MS);
+  const documents = await col.find({
+    $or: [{ needsTmdbEnrichment: true }, { tmdbMatch: false }],
+    $and: [{
+      $or: [
+        { tmdbEnrichmentTriedAt: { $exists: false } },
+        { tmdbEnrichmentTriedAt: null },
+        { tmdbEnrichmentTriedAt: { $lt: retryBefore } },
+      ],
+    }],
+  }, {
+    projection: { miawSeasons: 0, adminOverride: 0 },
+  }).sort({ tmdbEnrichmentAttempts: 1, numero: 1 }).limit(MAX_TMDB_REPAIR_PER_RUN).toArray().catch((error) => {
+    errors.push(`Rapprochement TMDB : ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  });
+  let repaired = 0;
+  for (const document of documents) {
+    let build = storedAnimeSamaBuild(document);
+    const slug = String(document.animeSamaSlug || document.id || "").trim();
+    if (!build && slug && !/^(?:tv|movie)-\d+$/i.test(slug)) {
+      const fetched = await fetchAnimeSamaSeasons(slug, null).catch(() => null);
+      if (fetched) build = fetched;
+    }
+    if (!build || !slug) continue;
+    const result = await enrichAndMergeAnimeSama(col, {
+      sourceDoc: document as unknown as AnimeSamaSourceDocument,
+      slug,
+      build,
+      aliases: [
+        document.title,
+        document.originalTitle ?? "",
+        ...Object.values(document.titles ?? {}),
+      ].filter((value): value is string => typeof value === "string" && Boolean(value.trim())),
+      expectedYear: Number(document.year) || null,
+      fallbackAffiche: document.affiche ?? null,
+    }).catch((error) => {
+      errors.push(`TMDB ${document.id} : ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    });
+    if (result?.matched) {
+      repaired += 1;
+      console.log(`[veille] TMDB ${result.merged ? "fusionné" : "rattaché"} : ${document.id} → ${result.id}`);
+    } else if (!result) {
+      errors.push(`TMDB ${document.id} : fusion impossible.`);
+    }
+  }
+  return repaired;
+}
+
+/**
+ * Parcourt une page du catalogue public Anime-Sama et crée les fiches
+ * d'animés encore inconnues (borné par passe pour rester léger).
+ */
+async function scanAnimeSamaCataloguePage(
+  col: Awaited<ReturnType<typeof catalogueCollectionFor>>,
+  matcher: CatalogueMatcher | null,
+  page: number,
+): Promise<{ nextPage: number; created: number; examined: number } | null> {
+  if (!matcher) return null;
+  let html: string | null = null;
+  let origin = ANIME_SAMA_ORIGINS[0]!;
+  for (const candidate of ANIME_SAMA_ORIGINS) {
+    const response = await fetchText(`${candidate}/catalogue?page=${page}`, {
+      headers: ANIME_SAMA_HEADERS, redirect: "follow", timeoutMs: 12_000,
+    });
+    if (response?.ok && /catalogue\//.test(response.text)) {
+      html = response.text;
+      origin = candidate;
+      break;
+    }
+  }
+  if (!html) return { nextPage: 1, created: 0, examined: 0 };
+  const cards: Array<{ slug: string; title: string; image: string | null }> = [];
+  for (const [, card] of html.matchAll(/<div class="shrink-0 catalog-card card-base">([\s\S]*?)<\/a>\s*<\/div>/g)) {
+    const slug = /<a href="\/catalogue\/([^"/]+)\/"/.exec(card)?.[1];
+    const rawTitle = /<div class="card-title">([\s\S]*?)<\/div>/.exec(card)?.[1];
+    const rawImage = /<img class="card-image"\s*src="([^"]*)"/.exec(card)?.[1];
+    if (!slug || !rawTitle) continue;
+    cards.push({
+      slug,
+      title: decodeEntities(rawTitle),
+      image: rawImage ? decodeEntities(rawImage) : null,
+    });
+  }
+  if (cards.length === 0) return { nextPage: 1, created: 0, examined: 0 };
+  let created = 0;
+  let deferred = 0;
+  for (const card of cards) {
+    if (matcher.findAnimeSama(card.title, card.slug)) continue;
+    if (created >= MAX_ANIME_SAMA_CREATE) {
+      deferred += 1;
+      continue;
+    }
+    const entry: AnimeSamaNewEpisode = {
+      key: "",
+      slug: card.slug,
+      title: card.title,
+      saison: "",
+      episode: 0,
+      language: "vostfr",
+      airsAt: new Date().toISOString(),
+      day: "",
+      time: null,
+      affiche: card.image,
+      animeId: null,
+      catalogueTitle: null,
+      url: `${origin}/catalogue/${card.slug}`,
+    };
+    const document = await createAnimeSamaDocument(col, matcher, entry).catch(() => null);
+    if (document?.id) created += 1;
+  }
+  return { nextPage: deferred > 0 ? page : page >= 400 ? 1 : page + 1, created, examined: cards.length };
+}
+
+/** Champs de fraîcheur Franime à poser sur une fiche appariée. */
+function franimeFreshnessFields(entry: FranimeAnime, build: FranimeSeasonBuild): Record<string, unknown> {
   const vo = Number(entry.updatedDate) || 0;
   const vf = Number(entry.updatedDateVF) || 0;
-  const saisons = Array.isArray(entry.saisons) ? entry.saisons : [];
-  const lastSeason = saisons[saisons.length - 1];
-  const episodes = Array.isArray(lastSeason?.episodes) ? lastSeason.episodes : [];
-  const lastEpisode = episodes[episodes.length - 1];
-  const seasonNumber = Number(/(\d+)/.exec(String(lastSeason?.title ?? ""))?.[1] ?? 0) || null;
-  await col.updateOne(
-    { franimeId },
-    {
-      $set: {
-        franimeUpdatedAt: vo > 0 ? new Date(vo) : null,
-        franimeUpdatedAtVf: vf > 0 ? new Date(vf) : null,
-        latestSeason: seasonNumber,
-        latestEpisode: episodes.length > 0 ? episodes.length : null,
-        latestEpisodeTitle: typeof lastEpisode?.title === "string" ? lastEpisode.title : null,
-      },
-    },
-  );
+  const fields: Record<string, unknown> = {};
+  if (vo > 0) fields.franimeUpdatedAt = new Date(vo);
+  if (vf > 0) fields.franimeUpdatedAtVf = new Date(vf);
+  if (build.latestSeason !== null) fields.latestSeason = build.latestSeason;
+  if (build.latestEpisode !== null) fields.latestEpisode = build.latestEpisode;
+  if (build.latestEpisodeTitle !== null) fields.latestEpisodeTitle = build.latestEpisodeTitle;
+  const newest = Math.max(vo, vf);
+  if (newest > 0) fields.contentUpdatedAt = new Date(newest);
+  return fields;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -587,8 +1270,14 @@ export type WatchRunResult = {
   miawCatalogueCount: number;
   refreshed: Array<{ id: string; titre: string }>;
   newAnimeSama: AnimeSamaNewEpisode[];
+  /** Fiches créées depuis le catalogue public Anime-Sama. */
+  animeSamaCatalogueCreated?: number;
+  /** Fiches Anime-Sama rattachées ou fusionnées à une fiche TMDB. */
+  tmdbRepaired?: number;
   /** Nombre d'entrées écrites dans le calendrier des sorties. */
   calendarEntries: number;
+  /** Résultat de la synchronisation TVmaze (séries). */
+  tvmazeSync?: { processed: number; errors: string[] };
   errors: string[];
   durationMs: number;
 };
@@ -622,6 +1311,26 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     result.catalogueSync = await syncHomeTitles();
     if (result.catalogueSync?.failures) errors.push(result.catalogueSync.failures + " séries à revérifier.");
   } catch { errors.push("Synchronisation des nouveautés indisponible."); }
+  // Répare les fiches Anime-Sama sans correspondance TMDB avant de construire
+  // l'index : les doublons fusionnés disparaissent ainsi tout de suite des
+  // correspondances (et leurs anciennes URL restent résolues par `mergedFrom`).
+  try {
+    result.tmdbRepaired = await repairAnimeSamaTmdbDocuments(col, errors);
+  } catch (error) {
+    errors.push(`Rapprochement TMDB : ${error instanceof Error ? error.message : String(error)}`);
+  }
+  // L'index est construit après la synchro Miaw et les réparations TMDB pour
+  // voir aussi les fiches qu'elles viennent de créer ou fusionner.
+  const matcher = await buildCatalogueMatcher(col).catch((error) => {
+    errors.push(`Index du catalogue indisponible : ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  });
+
+  // --- TVmaze (séries live‑action) -------------------------------------------
+  result.tvmazeSync = await syncTvmazeNewEpisodes(db, 7).catch((e) => {
+    errors.push(`TVmaze sync : ${e instanceof Error ? e.message : String(e)}`);
+    return { processed: 0, errors: [] } as { processed: number; errors: string[] };
+  });
 
   // --- Franime ------------------------------------------------------------
   const snapshot = await fetchFranimeSnapshot();
@@ -640,57 +1349,134 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
       if (Math.max(vo, vf) > before) changed.push(id);
     }
     const isFirstRun = !state?.franimeFingerprint;
+    const changedSet = new Set(changed);
     result.franimeChanged = !isFirstRun && changed.length > 0;
+    const refreshLimit = Math.max(1, options.refreshLimit ?? MAX_REFRESH_PER_RUN);
 
-    // À la première passe on ne réécrit rien : on ne note que l'état.
-    const toRefresh = isFirstRun
-      ? []
-      : changed.slice(0, Math.max(1, options.refreshLimit ?? MAX_REFRESH_PER_RUN));
-
-    // 1. Fraîcheur (rapide, sans TMDB) pour tous les animés dont la date a bougé.
-    const freshnessTargets = isFirstRun ? [...snapshot.animes.keys()] : changed;
-    for (let index = 0; index < freshnessTargets.length; index += 200) {
-      const slice = freshnessTargets.slice(index, index + 200);
-      await Promise.all(slice.map(async (id) => {
-        const entry = snapshot.animes.get(id);
-        if (entry) await applyFranimeFreshness(col, id, entry).catch(() => undefined);
-      }));
+    // 1. Fraîcheur + rattachement au catalogue.
+    //    Les fiches créées depuis le plan Miaw n'ont pas de `franimeId` : on
+    //    les retrouve par leurs titres (index `matcher`) et on y attache le
+    //    découpage Franime. Seules les fiches nouvelles ou dont la date a
+    //    bougé sont réécrites, pour ne pas marteler Mongo à chaque passe.
+    const baseOps: Array<{ updateOne: { filter: Record<string, unknown>; update: Record<string, unknown> } }> = [];
+    const pendingSeasons: Array<{ franimeId: number; entry: FranimeAnime; matched: MatchDocument; changed: boolean }> = [];
+    // Rapprochement en deux passes : d'abord les titres (fiable), puis les
+    // liens `franimeId` existants encore plausibles. Un ancien lien erroné ne
+    // peut donc plus bloquer la bonne entrée, et une fiche n'est réécrite que
+    // par une seule entrée Franime par passe (les homonymes ne s'écrasent
+    // plus).
+    const claimed = new Map<string, number>();
+    const matchedByEntry = new Map<number, MatchDocument>();
+    for (const [id, entry] of snapshot.animes) {
+      const matched = matcher?.findFranimeByTitle(entry) ?? null;
+      if (!matched) continue;
+      const owner = claimed.get(matched.id);
+      if (owner !== undefined && owner !== id) continue;
+      claimed.set(matched.id, id);
+      matchedByEntry.set(id, matched);
     }
-
-    // 2. Saisons/épisodes des fiches touchées : `getAnimeDetail` réunit TMDB
-    //    (titres, dates, images) et Franime, puis on réécrit le découpage.
-    for (const franimeId of toRefresh) {
-      try {
-        const document = await col.findOne({ franimeId }, { projection: { id: 1, title: 1 } });
-        if (!document) continue;
-        const detail = await getAnimeDetail(document.id);
-        if (!detail) continue;
-        const seasons = detail.seasons.map((season, seasonIndex) => ({
-          number: seasonIndex + 1,
-          absStart: season.episodes[0]?.absoluteNumber ?? null,
-          name: season.name,
-          slug: season.slug,
-          episodes: season.episodes.map((episode) => ({
-            number: episode.number,
-            absNumber: episode.absoluteNumber ?? null,
-            title: episode.titre ?? null,
-            airDate: episode.airDate ?? null,
-            still: episode.still ?? null,
-            overview: episode.overview ?? null,
-            playersVo: [],
-            playersVf: [],
-          })),
-        }));
-        if (seasons.length === 0) continue;
-        await col.updateOne(
-          { _id: (document as { _id?: unknown })._id },
-          { $set: { seasons, seasonsCount: seasons.length, episodesUpdatedAt: new Date() } },
-        );
-        result.refreshed.push({ id: document.id, titre: document.title ?? "" });
-      } catch (error) {
-        errors.push(`Franime ${franimeId} : ${error instanceof Error ? error.message : String(error)}`);
+    for (const [id, entry] of snapshot.animes) {
+      if (matchedByEntry.has(id)) continue;
+      const direct = matcher?.findDirectFranime(entry) ?? null;
+      if (!direct) continue;
+      const owner = claimed.get(direct.id);
+      if (owner !== undefined && owner !== id) continue;
+      claimed.set(direct.id, id);
+      matchedByEntry.set(id, direct);
+    }
+    // Nettoie les liens hérités manifestement faux (année très éloignée ou
+    // aucun mot de titre en commun) qui n'ont trouvé aucune entrée valide.
+    const staleLinks = (matcher?.franimeDocuments() ?? []).filter((doc) => {
+      if (claimed.has(doc.id)) return false;
+      const franimeId = Number(doc.franimeId);
+      const entry = Number.isFinite(franimeId) ? snapshot.animes.get(franimeId) : undefined;
+      return !entry || !matcher!.isCredibleFranimeLink(doc, entry);
+    });
+    if (staleLinks.length > 0) {
+      await col.updateMany(
+        { id: { $in: staleLinks.map((doc) => doc.id) } },
+        {
+          $unset: {
+            franimeId: "",
+            franimeUpdatedAt: "",
+            franimeUpdatedAtVf: "",
+            episodesUpdatedAt: "",
+            seasons: "",
+            seasonsCount: "",
+            latestSeason: "",
+            latestEpisode: "",
+            latestEpisodeTitle: "",
+          },
+          $pull: { sources: "franime" },
+        } as never,
+      ).catch(() => undefined);
+    }
+    for (const [id, entry] of snapshot.animes) {
+      const changedEntry = isFirstRun || changedSet.has(id);
+      const matched = matchedByEntry.get(id) ?? null;
+      if (!matched) continue;
+      const alreadyLinked = Number(matched.franimeId) === id;
+      const reassigned = Number(matched.franimeId) > 0 && !alreadyLinked;
+      if (!changedEntry && alreadyLinked) continue;
+      const build = buildFranimeSeasons(entry);
+      const fields = {
+        franimeId: id,
+        ...franimeFreshnessFields(entry, build),
+      } as Record<string, unknown>;
+      if (!matched.synopsis && entry.description?.trim()) fields.synopsis = entry.description.trim();
+      if (!matched.affiche) {
+        const poster = entry.affiche_small ?? entry.affiche ?? null;
+        if (poster) {
+          fields.affiche = poster;
+          fields.afficheSmall = poster;
+        }
       }
+      baseOps.push({
+        updateOne: {
+          filter: { id: matched.id },
+          update: { $set: fields, $addToSet: { sources: "franime" } },
+        },
+      });
+      pendingSeasons.push({ franimeId: id, entry, matched, changed: changedEntry || reassigned });
     }
+    for (let index = 0; index < baseOps.length; index += 200) {
+      await col.bulkWrite(baseOps.slice(index, index + 200) as Parameters<typeof col.bulkWrite>[0], { ordered: false }).catch(() => undefined);
+    }
+
+    // 2. Saisons/épisodes Franime : les animés qui viennent de bouger d'abord,
+    //    puis les fiches du plan encore vides de découpage (rattrapage
+    //    progressif, borné par passe).
+    pendingSeasons.sort((a, b) => Number(b.changed) - Number(a.changed));
+    let refreshedCount = 0;
+    for (const item of pendingSeasons) {
+      if (refreshedCount >= refreshLimit) break;
+      const needsSeasons = item.changed || item.matched.fromPlan || !item.matched.seasons?.length;
+      if (!needsSeasons) continue;
+      const build = buildFranimeSeasons(item.entry);
+      if (build.stored.length === 0 && Object.keys(build.copies).length === 0) continue;
+      const fields: Record<string, unknown> = {
+        franimeId: item.franimeId,
+        ...franimeFreshnessFields(item.entry, build),
+        episodesUpdatedAt: new Date(),
+      };
+      if (build.stored.length > 0) {
+        fields.seasons = build.stored;
+        fields.seasonsCount = build.stored.length;
+      }
+      // Les copies de saisons alimentent aussi `miawSeasons`, que la fiche
+      // fusionne avec les saisons TMDB : c'est ce qui rend visibles les
+      // épisodes Franime absents de TMDB (et leurs langues disponibles).
+      for (const [key, copy] of Object.entries(build.copies)) {
+        fields[`miawSeasons.${key}`] = copy;
+      }
+      await col.updateOne(
+        { id: item.matched.id },
+        { $set: fields, $addToSet: { sources: "franime" } },
+      ).catch(() => undefined);
+      result.refreshed.push({ id: item.matched.id, titre: item.matched.title?.trim() || item.entry.title || "" });
+      refreshedCount += 1;
+    }
+    clearAnimeCaches();
 
     await saveState(db, {
       franimeFingerprint: snapshot.fingerprint,
@@ -710,23 +1496,57 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     for (const entry of fresh.filter(item => !item.episode).slice(-20)) {
       entry.episode = await animeSamaEpisodeCount(entry.url);
     }
-    // Correspondance avec le catalogue (titre exact, sans la casse) : sert à
-    // savoir sur quelle fiche écrire l'épisode.
+    // Correspondance avec le catalogue : titre normalisé, slug Anime-Sama ou
+    // titre original (les fiches du plan Miaw n'ont pas toujours le même
+    // libellé que la source).
     for (const entry of planning) {
-      const document = await col
-        .findOne({ title: new RegExp(`^${escapeRegex(entry.title)}$`, "i") }, { projection: { id: 1, title: 1 } })
-        .catch(() => null);
+      const document = matcher?.findAnimeSama(entry.title, entry.slug) ?? null;
       if (document) {
         entry.animeId = document.id;
-        entry.catalogueTitle = document.title;
+        entry.catalogueTitle = document.title ?? entry.title;
+      }
+    }
+    // Les nouveautés orphelines créent leur fiche : sans cela un animé diffusé
+    // sur Anime-Sama mais absent du plan Miaw n'existait jamais sur le site.
+    let createdAnimeSama = 0;
+    const seenSlugs = new Set<string>();
+    for (const entry of fresh) {
+      if (entry.animeId || seenSlugs.has(entry.slug) || createdAnimeSama >= MAX_ANIME_SAMA_CREATE) continue;
+      seenSlugs.add(entry.slug);
+      const document = await createAnimeSamaDocument(col, matcher, entry).catch(() => null);
+      if (!document?.id) continue;
+      createdAnimeSama += 1;
+      for (const sibling of planning) {
+        if (sibling.slug === entry.slug && !sibling.animeId) {
+          sibling.animeId = document.id;
+          sibling.catalogueTitle = document.title ?? sibling.title;
+        }
       }
     }
 
     // Écriture : l'épisode vu prend sa place sur la fiche, avec l'heure de
     // diffusion. C'est ce champ que lit `getRecentEpisodes`.
     const now = new Date();
+    const freshIds = [...new Set(fresh.map((entry) => entry.animeId).filter((id): id is string => Boolean(id)))];
+    const freshDocs = freshIds.length > 0
+      ? await col.find(
+          { id: { $in: freshIds } },
+          { projection: { id: 1, franimeId: 1 } },
+        ).toArray().catch(() => [])
+      : [];
+    // Fiches créées uniquement depuis Anime-Sama (id = slug, pas de TMDB ni
+    // Franime) : leurs saisons stockées doivent suivre les nouveaux épisodes,
+    // sinon la fiche (et donc le lecteur) ne connaît pas l'épisode annoncé.
+    const animeSamaOnlyIds = new Set(
+      freshDocs
+        .filter((doc) => !/^(?:tv|movie)-\d+$/i.test(String(doc.id)) && !Number(doc.franimeId))
+        .map((doc) => String(doc.id)),
+    );
+    const seasonRefresh = new Map<string, AnimeSamaNewEpisode>();
     for (const entry of fresh) {
       if (!entry.animeId || entry.episode <= 0) continue;
+      const airedAt = Date.parse(entry.airsAt);
+      const stamp = Number.isFinite(airedAt) ? new Date(airedAt) : now;
       await col.updateOne(
         { id: entry.animeId },
         {
@@ -736,8 +1556,43 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
               airsAt: entry.airsAt,
               checkedAt: now.toISOString(),
             },
-
+            animeSamaSlug: entry.slug,
           },
+          $max: {
+            animeSamaUpdatedAt: stamp,
+            contentUpdatedAt: stamp,
+          },
+          $addToSet: { sources: "anime-sama" },
+        },
+      ).catch(() => undefined);
+      if (animeSamaOnlyIds.has(entry.animeId) && !seasonRefresh.has(entry.animeId)) {
+        seasonRefresh.set(entry.animeId, entry);
+      }
+    }
+    for (const [documentId, entry] of seasonRefresh) {
+      let origin: string | null = null;
+      try { origin = new URL(entry.url).origin; } catch { /* URL relative */ }
+      const build = await fetchAnimeSamaSeasons(
+        entry.slug,
+        origin,
+        Number(entry.saison) || undefined,
+        entry.episode || undefined,
+      ).catch(() => null);
+      if (!build) continue;
+      await col.updateOne(
+        { id: documentId },
+        {
+          $set: {
+            seasons: build.seasons,
+            seasonsCount: build.seasons.length,
+            latestSeason: build.latestSeason,
+            latestEpisode: build.latestEpisode || null,
+            availableLanguages: build.languages,
+            languages: build.languages,
+            genres: ["Animation"],
+            updatedAt: now,
+          },
+          $addToSet: { sources: "anime-sama" },
         },
       ).catch(() => undefined);
     }
@@ -762,6 +1617,18 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     const alive = new Set(planning.map((entry) => entry.key));
     for (const key of Object.keys(seen)) if (!alive.has(key)) delete seen[key];
     await saveState(db, { animeSamaFetchedAt: new Date(), animeSamaSeen: seen });
+  }
+
+  // --- Catalogue Anime-Sama : fiches d'animés encore absentes -------------
+  try {
+    const page = Number(state?.animeSamaCataloguePage) >= 1 ? Number(state?.animeSamaCataloguePage) : 1;
+    const scan = await scanAnimeSamaCataloguePage(col, matcher, page);
+    if (scan) {
+      result.animeSamaCatalogueCreated = scan.created;
+      await saveState(db, { animeSamaCataloguePage: scan.nextPage, animeSamaCatalogueAt: new Date() });
+    }
+  } catch (error) {
+    errors.push(`Catalogue Anime-Sama : ${error instanceof Error ? error.message : String(error)}`);
   }
 
   // --- Calendrier des sorties (Franime + Anime-Sama) ----------------------
@@ -808,6 +1675,10 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
 
   clearAnimeCaches();
   result.durationMs = Date.now() - startedAt;
+  result.tvmazeSync = await syncTvmazeNewEpisodes(db, 7).catch((e) => ({
+    processed: 0,
+    errors: [e instanceof Error ? e.message : String(e)],
+  }));
   await saveState(db, {
     lastRunAt: new Date(),
     lastRunMs: result.durationMs,
