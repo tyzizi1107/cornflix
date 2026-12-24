@@ -17,10 +17,11 @@ export const metadata: Metadata = {
   description:
     "Catalogue d'animés, lecteur HD, reprise de lecture et liste personnelle. Projet de démonstration CornFlix.",
   applicationName: "CornFlix",
+  manifest: "/manifest.json",
   keywords: ["anime", "streaming", "animés", "catalogue", "lecteur vidéo"],
   icons: {
-    icon: [{ url: "/images/cornflix-wordmark.svg", type: "image/svg+xml" }],
-    apple: [{ url: "/images/cornflix-wordmark.svg", type: "image/svg+xml" }],
+    icon: [{ url: "/images/cornflix-logo.png", type: "image/png" }],
+    apple: [{ url: "/images/cornflix-logo.png", type: "image/png" }],
   },
   openGraph: {
     type: "website",
@@ -34,7 +35,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#a51120",
+  themeColor: "#000000",
   colorScheme: "dark",
 };
 
