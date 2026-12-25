@@ -1,0 +1,259 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { cn } from "@/lib/utils";
+
+export type ReaderChapter = { number: number; pages: number };
+
+type Props = {
+  slug: string;
+  workTitle: string;
+  variant: string;
+  variantLabel: string;
+  lang: string;
+  langLabel: string;
+  chapter: number;
+  pageCount: number;
+  oeuvre: string;
+  chapters: ReaderChapter[];
+};
+
+function MangaPageImage({
+  src,
+  alt,
+  page,
+  eager,
+  total,
+}: {
+  src: string;
+  alt: string;
+  page: number;
+  eager: boolean;
+  total: number;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const url = attempt === 0 ? src : `${src}&retry=${attempt}`;
+
+  // Une erreur réseau passagère ne doit pas laisser la page blanche : on
+  // retente une fois automatiquement, puis on laisse un bouton manuel.
+  useEffect(() => {
+    if (status !== "error" || attempt >= 1) return;
+    const timer = window.setTimeout(() => {
+      setAttempt((value) => value + 1);
+      setStatus("loading");
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [status, attempt]);
+
+  const retry = () => {
+    setAttempt((value) => value + 1);
+    setStatus("loading");
+  };
+
+  return (
+    <div
+      id={`page-${page}`}
+      className={cn(
+        "relative flex w-full items-center justify-center bg-[#08070a]",
+        status !== "loaded" && "min-h-[55vh]",
+      )}
+    >
+      {status === "error" ? (
+        <div className="flex flex-col items-center gap-3 px-6 py-16 text-center" role="alert">
+          <p className="text-sm font-semibold text-ink">Impossible de charger la page {page}.</p>
+          <p className="max-w-sm text-xs text-muted">
+            La connexion à la source a échoué. Vous pouvez réessayer sans quitter le chapitre.
+          </p>
+          <button
+            type="button"
+            onClick={retry}
+            className="mt-1 rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white transition hover:brightness-110"
+          >
+            Réessayer
+          </button>
+        </div>
+      ) : (
+        <>
+          {status !== "loaded" && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-panel/60 text-xs font-medium text-muted">
+              <span className="size-5 animate-spin rounded-full border-2 border-brand border-t-transparent" aria-hidden="true" />
+              Chargement de la page {page} / {total}…
+            </div>
+          )}
+          <img
+            key={attempt}
+            src={url}
+            alt={alt}
+            loading={eager ? "eager" : "lazy"}
+            fetchPriority={eager ? "high" : "auto"}
+            decoding="async"
+            draggable={false}
+            ref={(image) => {
+              if (!image || status !== "loading" || !image.complete) return;
+              if (image.naturalWidth > 0) setStatus("loaded");
+              else setStatus("error");
+            }}
+            onLoad={() => setStatus("loaded")}
+            onError={() => setStatus("error")}
+            className={cn(
+              "block h-auto w-full max-w-full select-none transition-opacity duration-200",
+              status === "loaded" ? "opacity-100" : "opacity-0",
+            )}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function MangaReader({
+  slug,
+  workTitle,
+  variant,
+  variantLabel,
+  lang,
+  langLabel,
+  chapter,
+  pageCount,
+  oeuvre,
+  chapters,
+}: Props) {
+  const router = useRouter();
+  const index = chapters.findIndex((item) => item.number === chapter);
+  const previous = index > 0 ? chapters[index - 1]! : null;
+  const next = index >= 0 && index < chapters.length - 1 ? chapters[index + 1]! : null;
+  const query = `variant=${encodeURIComponent(variant)}&lang=${encodeURIComponent(lang)}`;
+  const hrefFor = (number: number) => `/mangas/${slug}/${number}?${query}`;
+  const detailHref = `/mangas/${slug}?${query}`;
+
+  const pages = Array.from({ length: pageCount }, (_, position) => position + 1);
+  const pageUrl = (page: number) =>
+    `/api/mangas/image?o=${encodeURIComponent(oeuvre)}&c=${chapter}&p=${page}`;
+
+  return (
+    <div className="min-h-screen bg-[#08070a] pb-20 pt-16">
+      <div className="sticky top-16 z-30 border-y border-line bg-bg/95 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-[1100px] flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
+          <Link
+            href={detailHref}
+            prefetch={false}
+            className="flex h-9 shrink-0 items-center rounded-full border border-line px-3 text-xs font-semibold text-muted transition hover:border-brand/60 hover:text-ink"
+          >
+            ← Fiche
+          </Link>
+
+          <div className="order-3 min-w-0 flex-1 basis-full text-center sm:order-none sm:basis-auto">
+            <p className="truncate text-sm font-bold text-ink">{workTitle}</p>
+            <p className="truncate text-[11px] text-muted">
+              {variantLabel} · {langLabel} · Chapitre {chapter} · {pageCount} page{pageCount > 1 ? "s" : ""}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <select
+              aria-label="Choisir un chapitre"
+              value={chapter}
+              onChange={(event) => router.push(hrefFor(Number(event.target.value)))}
+              className="h-9 max-w-[130px] rounded-lg border border-line bg-panel px-2 text-xs font-semibold text-ink outline-none focus:border-brand sm:max-w-[170px]"
+            >
+              {chapters.map((item) => (
+                <option key={item.number} value={item.number}>
+                  Chapitre {item.number}
+                </option>
+              ))}
+            </select>
+            {previous ? (
+              <Link
+                href={hrefFor(previous.number)}
+                prefetch={false}
+                aria-label={`Chapitre précédent : ${previous.number}`}
+                className="flex h-9 items-center rounded-lg border border-line bg-panel px-2.5 text-xs font-semibold text-ink transition hover:border-brand/60"
+              >
+                ← Préc.
+              </Link>
+            ) : (
+              <span
+                aria-disabled="true"
+                className="flex h-9 items-center rounded-lg border border-line/60 px-2.5 text-xs font-semibold text-muted/50"
+              >
+                ← Préc.
+              </span>
+            )}
+            {next ? (
+              <Link
+                href={hrefFor(next.number)}
+                prefetch={false}
+                aria-label={`Chapitre suivant : ${next.number}`}
+                className="flex h-9 items-center rounded-lg bg-brand px-2.5 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                Suiv. →
+              </Link>
+            ) : (
+              <span
+                aria-disabled="true"
+                className="flex h-9 items-center rounded-lg border border-line/60 px-2.5 text-xs font-semibold text-muted/50"
+              >
+                Suiv. →
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center bg-[#08070a] sm:px-4">
+        {pages.map((page) => (
+          <MangaPageImage
+            key={`${chapter}-${page}`}
+            src={pageUrl(page)}
+            alt={`${workTitle} — chapitre ${chapter}, page ${page}`}
+            page={page}
+            eager={page <= 2}
+            total={pageCount}
+          />
+        ))}
+      </div>
+
+      <div className="mx-auto max-w-[900px] px-4 pt-10">
+        <div className="rounded-3xl border border-line bg-bg-soft p-6 text-center sm:p-8">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.3em] text-brand-2">
+            Fin du chapitre {chapter}
+          </p>
+          <p className="mt-2 text-sm text-muted">
+            {next ? `La suite est au chapitre ${next.number}.` : "C'est le dernier chapitre disponible pour ce scan."}
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            {previous && (
+              <Link
+                href={hrefFor(previous.number)}
+                prefetch={false}
+                className="inline-flex h-11 items-center rounded-full border border-line px-5 text-sm font-semibold text-ink transition hover:border-brand/60"
+              >
+                ← Chapitre {previous.number}
+              </Link>
+            )}
+            {next && (
+              <Link
+                href={hrefFor(next.number)}
+                prefetch={false}
+                className="inline-flex h-11 items-center rounded-full bg-brand px-5 text-sm font-semibold text-white transition hover:brightness-110"
+              >
+                Chapitre {next.number} →
+              </Link>
+            )}
+            <Link
+              href={detailHref}
+              prefetch={false}
+              className="inline-flex h-11 items-center rounded-full border border-line px-5 text-sm font-semibold text-muted transition hover:border-brand/60 hover:text-ink"
+            >
+              Tous les chapitres
+            </Link>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

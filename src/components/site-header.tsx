@@ -145,5 +145,6 @@ const NAV_ITEMS = [
   { href: "/", label: "Accueil" },
   { href: "/recherche", label: "Recherche" },
   { href: "/catalogue", label: "Catalogue" },
+  { href: "/mangas", label: "Mangas" },
   { href: "/calendrier", label: "Calendrier" },
 ] as const;

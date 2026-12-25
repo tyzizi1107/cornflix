@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 const MOBILE_ITEMS = [
   { href: "/", label: "Accueil" },
   { href: "/catalogue", label: "Catalogue" },
+  { href: "/mangas", label: "Mangas" },
   { href: "/calendrier", label: "Calendrier" },
 ] as const;
 
