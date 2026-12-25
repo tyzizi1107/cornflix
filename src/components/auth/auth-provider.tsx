@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { SafeUser } from "@/lib/db-types";
 import { utilisateurDepuisApi } from "@/lib/api-localization";
 import { setLibraryScope } from "@/lib/library";
+import { setMangaLibraryScope } from "@/lib/manga-library";
 
 type AuthState = {
   user: SafeUser | null;
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Chaque compte a sa propre bibliothèque locale : on bascule avant de
     // déclencher la synchronisation, sinon les reprises se mélangent.
     setLibraryScope(next?.id ?? null);
+    setMangaLibraryScope(next?.id ?? null);
     window.dispatchEvent(new CustomEvent("animevision:auth-changed", { detail: { userId: next?.id ?? null } }));
     const root = document.documentElement;
     root.dataset.theme = next?.preferences.appearance === "light" ? "light" : "dark";

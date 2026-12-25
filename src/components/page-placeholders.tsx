@@ -308,3 +308,23 @@ export function EpisodePlaceholders({ title, count = 3 }: { title: string; count
     </section>
   );
 }
+
+export function MangaPlaceholders({ title, count = 3 }: { title: string; count?: number }) {
+  return (
+    <section>
+      <h2 className="mb-5 font-display text-2xl font-semibold sm:text-[30px]">{title}</h2>
+      <div
+        role="status"
+        aria-label="Chargement des mangas en cours"
+        className="flex gap-5 overflow-hidden lg:mx-[52px]"
+      >
+        {Array.from({ length: Math.min(count, 4) }, (_, i) => (
+          <div key={i} className="w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]">
+            <div className="aspect-[424/167] rounded-lg bg-black" />
+            <Lines />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

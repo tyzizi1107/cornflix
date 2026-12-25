@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
+import { saveMangaProgress } from "@/lib/manga-library";
 import { cn } from "@/lib/utils";
 
 export type ReaderChapter = { number: number; pages: number };
@@ -19,6 +21,7 @@ type Props = {
   pageCount: number;
   oeuvre: string;
   chapters: ReaderChapter[];
+  initialPage?: number | null;
 };
 
 function MangaPageImage({
@@ -57,8 +60,9 @@ function MangaPageImage({
   return (
     <div
       id={`page-${page}`}
+      data-manga-page={page}
       className={cn(
-        "relative flex w-full items-center justify-center bg-[#08070a]",
+        "relative flex w-full scroll-mt-28 items-center justify-center bg-[#08070a]",
         status !== "loaded" && "min-h-[55vh]",
       )}
     >
@@ -121,8 +125,11 @@ export function MangaReader({
   pageCount,
   oeuvre,
   chapters,
+  initialPage = null,
 }: Props) {
   const router = useRouter();
+  const { user } = useAuth();
+  const lastPageRef = useRef(1);
   const index = chapters.findIndex((item) => item.number === chapter);
   const previous = index > 0 ? chapters[index - 1]! : null;
   const next = index >= 0 && index < chapters.length - 1 ? chapters[index + 1]! : null;
@@ -133,6 +140,64 @@ export function MangaReader({
   const pages = Array.from({ length: pageCount }, (_, position) => position + 1);
   const pageUrl = (page: number) =>
     `/api/mangas/image?o=${encodeURIComponent(oeuvre)}&c=${chapter}&p=${page}`;
+
+  // Reprise à la page demandée (lien « Reprendre » de l'accueil).
+  useEffect(() => {
+    if (!initialPage) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(`page-${initialPage}`)?.scrollIntoView({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [slug, chapter, initialPage]);
+
+  // Enregistre le chapitre et la page lus, comme la progression vidéo.
+  useEffect(() => {
+    if (!user) return;
+    const startPage = initialPage && initialPage >= 1 && initialPage <= pageCount ? initialPage : 1;
+    lastPageRef.current = startPage;
+    saveMangaProgress({
+      slug,
+      chapter,
+      page: startPage,
+      pageCount,
+      variant,
+      lang,
+    });
+
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const marker = window.innerHeight * 0.45;
+        let activePage = 1;
+        for (const node of document.querySelectorAll<HTMLElement>("[data-manga-page]")) {
+          const rect = node.getBoundingClientRect();
+          if (rect.top <= marker) activePage = Number(node.dataset.mangaPage) || activePage;
+          else break;
+        }
+        if (activePage === lastPageRef.current) return;
+        lastPageRef.current = activePage;
+        saveMangaProgress({
+          slug,
+          chapter,
+          page: activePage,
+          pageCount,
+          variant,
+          lang,
+        });
+      });
+    };
+    const timer = window.setTimeout(() => {
+      window.addEventListener("scroll", onScroll, { passive: true });
+      onScroll();
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", onScroll);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [user?.id, slug, chapter, variant, lang, pageCount, initialPage]);
 
   return (
     <div className="min-h-screen bg-[#08070a] pb-20 pt-16">

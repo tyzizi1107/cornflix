@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 type PageProps = {
   params: Promise<{ slug: string; chapter: string }>;
-  searchParams: Promise<{ variant?: string; lang?: string }>;
+  searchParams: Promise<{ variant?: string; lang?: string; page?: string }>;
 };
 
 function normalizeSlug(value: string): string {
@@ -77,6 +77,11 @@ export default async function MangaChapterPage({ params, searchParams }: PagePro
   const pageCount = mangaChapterCount(meta, chapter);
   if (pageCount <= 0) notFound();
 
+  const requestedPage = query.page && /^\d{1,5}$/.test(query.page) ? Number(query.page) : null;
+  const initialPage = requestedPage && requestedPage >= 2 && requestedPage <= pageCount
+    ? requestedPage
+    : null;
+
   const chapters = meta.chapters.map((number) => ({
     number,
     pages: mangaChapterCount(meta, number),
@@ -94,6 +99,7 @@ export default async function MangaChapterPage({ params, searchParams }: PagePro
       pageCount={pageCount}
       oeuvre={meta.oeuvre}
       chapters={chapters}
+      initialPage={initialPage}
     />
   );
 }

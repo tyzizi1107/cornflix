@@ -8,6 +8,7 @@ import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
 import { ContinueWatching } from "@/components/continue-watching";
+import { MangaContinueReading } from "@/components/mangas/manga-continue-reading";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
@@ -188,6 +189,7 @@ async function Shelves({ home, layout, pending }: {
             : <CalendarTeaser title={explicitTitle("calendar")} />,
           recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
           continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre la lecture")} />,
+          continueMangaReading: <MangaContinueReading title={titleFor("continueMangaReading", "Reprendre la lecture · Mangas")} />,
           ...Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, shelf(row.title, row.items, row.href)])),
         }}
       />

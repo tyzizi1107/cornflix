@@ -1,4 +1,5 @@
 import type { ObjectId } from "mongodb";
+import type { MangaProgressEntry } from "./manga-progress";
 import type { Preferences } from "./preferences";
 
 export type UserRole = "user" | "admin";
@@ -26,6 +27,8 @@ export type UserDoc = {
     duration?: number;
   }>;
   watchProgressClearedAt?: Record<string, number>;
+  mangaProgress?: Record<string, Omit<MangaProgressEntry, "slug">>;
+  mangaProgressClearedAt?: Record<string, number>;
   createdAt: Date;
   updatedAt: Date;
   lastLoginAt?: Date;

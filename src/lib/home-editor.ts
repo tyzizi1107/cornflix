@@ -47,6 +47,17 @@ function defaultSections(shelves: Shelf[]): HomeSectionSetting[] {
 
 export const emptyLayout: HomeLayout = { hero: [], shelves: [], sections: defaultSections([]) };
 
+function appendMissingSection(sections: HomeSectionSetting[], id: HomeSectionId, enabled: boolean) {
+  if (id === "continueMangaReading") {
+    const anchor = sections.findIndex((section) => section.id === "continueWatching");
+    if (anchor >= 0) {
+      sections.splice(anchor + 1, 0, { id, enabled });
+      return;
+    }
+  }
+  sections.push({ id, enabled });
+}
+
 function validCatalogIds(value: unknown, limit: number, strict: boolean): string[] | null {
   if (!Array.isArray(value)) return strict ? null : [];
   const list = value as unknown[];
@@ -111,7 +122,7 @@ export function normalizeHomeLayout(raw: unknown): HomeLayout {
   for (const option of HOME_SECTION_OPTIONS) {
     if (seen.has(option.id)) continue;
     seen.add(option.id);
-    sections.push({ id: option.id, enabled: true });
+    appendMissingSection(sections, option.id, true);
   }
   for (const shelf of shelves) {
     const id = shelfSectionId(shelf.id);
@@ -177,7 +188,7 @@ export function parseLayout(value: unknown): HomeLayout | null {
   for (const option of HOME_SECTION_OPTIONS) {
     if (seen.has(option.id)) continue;
     seen.add(option.id);
-    sections.push({ id: option.id, enabled: true });
+    appendMissingSection(sections, option.id, true);
   }
   for (const shelf of shelves) {
     const id = shelfSectionId(shelf.id);

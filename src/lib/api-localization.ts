@@ -10,6 +10,7 @@ const SECTION_TO_FRENCH: Record<string, string> = {
   calendar: "calendrier",
   recentAnime: "animesRecents",
   continueWatching: "reprendreLecture",
+  continueMangaReading: "reprendreLectureMangas",
   discoverClassics: "classiquesCinema",
   discoverThriller: "seriesSuspense",
   discoverAnime: "universAnimes",

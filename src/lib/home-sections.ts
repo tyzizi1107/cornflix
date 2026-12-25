@@ -8,6 +8,7 @@ export type DiscoverHomeSectionId =
 
 export type StaticHomeSectionId =
   | "continueWatching"
+  | "continueMangaReading"
   | "trending"
   | "recentAnime"
   | "promo"
@@ -92,6 +93,12 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
     defaultEnabled: true,
   },
   {
+    id: "continueMangaReading",
+    label: "Reprendre la lecture · Mangas",
+    description: "Retrouver les chapitres de mangas commencés.",
+    defaultEnabled: true,
+  },
+  {
     id: "trending",
     label: "Top 10",
     description: "Les films, séries et animés les mieux notés.",
@@ -119,7 +126,7 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
 ];
 
 const STATIC_SECTION_IDS = new Set<string>(HOME_SECTION_OPTIONS.map((option) => option.id));
-const LOCKED_CONTENT_SECTIONS = new Set<string>(["continueWatching", "recentAnime"]);
+const LOCKED_CONTENT_SECTIONS = new Set<string>(["continueWatching", "continueMangaReading", "recentAnime"]);
 
 export function isHomeSectionId(value: unknown): value is HomeSectionId {
   return (
@@ -136,6 +143,7 @@ export function canCustomizeSectionContent(id: HomeSectionId): boolean {
 /** Ordre par défaut de l'administration (les sélections sont insérées après le Top 10). */
 export const DEFAULT_HOME_SECTION_ORDER: Array<StaticHomeSectionId | typeof SHELVES_TOKEN> = [
   "continueWatching",
+  "continueMangaReading",
   "trending",
   SHELVES_TOKEN,
   "recentAnime",

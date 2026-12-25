@@ -131,7 +131,18 @@ export function normalizePreferences(input: unknown): Preferences {
     }
   }
   for (const option of HOME_SECTION_OPTIONS) {
-    if (!seenSections.has(option.id)) addSection(option.id, option.defaultEnabled);
+    if (seenSections.has(option.id)) continue;
+    // Nouvelle rubrique ajoutée aux comptes existants : on la place juste
+    // après « Reprendre la lecture » plutôt qu'en fin de page.
+    if (option.id === "continueMangaReading") {
+      const anchor = homeSections.findIndex((section) => section.id === "continueWatching");
+      if (anchor >= 0) {
+        seenSections.add(option.id);
+        homeSections.splice(anchor + 1, 0, { id: option.id, enabled: option.defaultEnabled });
+        continue;
+      }
+    }
+    addSection(option.id, option.defaultEnabled);
   }
 
   const rawIds = rawSections.map((item) =>
