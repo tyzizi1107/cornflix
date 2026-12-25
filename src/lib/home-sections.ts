@@ -12,7 +12,6 @@ export type StaticHomeSectionId =
   | "recentAnime"
   | "promo"
   | "calendar"
-  | "recentEpisodes"
   | DiscoverHomeSectionId;
 
 export type ShelfHomeSectionId = `shelf:${string}`;
@@ -116,17 +115,11 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
     description: "Les épisodes prévus pour aujourd’hui.",
     defaultEnabled: false,
   },
-  {
-    id: "recentEpisodes",
-    label: "Derniers épisodes",
-    description: "Les derniers épisodes ajoutés au catalogue.",
-    defaultEnabled: true,
-  },
   ...DISCOVER_HOME_SECTION_OPTIONS,
 ];
 
 const STATIC_SECTION_IDS = new Set<string>(HOME_SECTION_OPTIONS.map((option) => option.id));
-const LOCKED_CONTENT_SECTIONS = new Set<string>(["continueWatching", "recentAnime", "recentEpisodes"]);
+const LOCKED_CONTENT_SECTIONS = new Set<string>(["continueWatching", "recentAnime"]);
 
 export function isHomeSectionId(value: unknown): value is HomeSectionId {
   return (
@@ -148,7 +141,6 @@ export const DEFAULT_HOME_SECTION_ORDER: Array<StaticHomeSectionId | typeof SHEL
   "recentAnime",
   "promo",
   "calendar",
-  "recentEpisodes",
   ...DISCOVER_HOME_SECTION_OPTIONS.map((option) => option.id as DiscoverHomeSectionId),
 ];
 

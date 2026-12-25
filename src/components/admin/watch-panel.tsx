@@ -91,7 +91,7 @@ export function WatchPanel() {
             <h2 className="text-lg font-bold text-white">Veille des nouveautés</h2>
             <p className="mt-1 max-w-2xl text-sm text-white/55">
               Toutes les {minutes} minutes, le site relit le catalogue complet Miaw (films et séries), le catalogue Franime et le planning Anime-Sama.
-              Il actualise les fiches touchées et la rubrique « Derniers épisodes ».
+              Il actualise les fiches touchées.
             </p>
           </div>
           <button

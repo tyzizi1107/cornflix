@@ -11,7 +11,6 @@ import { ContinueWatching } from "@/components/continue-watching";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
-import { RecentEpisodes } from "@/components/recent-episodes";
 import { SectionRow } from "@/components/section-row";
 import { classifyMediaType, isFilm, firstPlayable, watchHref, type AnimeSummary } from "@/lib/anime-types";
 import { catalogueBrowserData, getHomeData } from "@/lib/animes";
@@ -187,7 +186,6 @@ async function Shelves({ home, layout, pending }: {
           calendar: calendarCustom.length
             ? shelf(titleFor("calendar", "Calendrier du jour"), calendarCustom)
             : <CalendarTeaser title={explicitTitle("calendar")} />,
-          recentEpisodes: <RecentEpisodes title={titleFor("recentEpisodes", "Derniers épisodes ajoutés")} />,
           recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
           continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre la lecture")} />,
           ...Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, shelf(row.title, row.items, row.href)])),

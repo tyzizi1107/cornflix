@@ -3,7 +3,6 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import { useEffect, useRef } from "react";
-import { loadRecentEpisodes } from "@/lib/load-recent-episodes";
 import { useAuth } from "./auth/auth-provider";
 
 import { warmWatch } from "@/lib/warm-watch";
@@ -43,7 +42,6 @@ export function RoutePreloader() {
       } else {
         router.prefetch(href, { kind: PrefetchKind.FULL });
       }
-      if (href === "/") void loadRecentEpisodes().catch(() => undefined);
     }
 
     const routes = [...PUBLIC, ...(user ? ACCOUNT : [])].filter((href) => href !== pathname);

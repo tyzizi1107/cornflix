@@ -8,7 +8,6 @@ const SECTION_TO_FRENCH: Record<string, string> = {
   trending: "tendances",
   promo: "banniereCatalogue",
   calendar: "calendrier",
-  recentEpisodes: "episodesRecents",
   recentAnime: "animesRecents",
   continueWatching: "reprendreLecture",
   discoverClassics: "classiquesCinema",
