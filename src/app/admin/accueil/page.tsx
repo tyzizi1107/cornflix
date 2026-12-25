@@ -2,6 +2,8 @@ import { readHomeLayout } from "@/lib/home-layout";
 import { catalogueBrowserData } from "@/lib/animes";
 import { HomeEditor } from "@/components/admin/home-editor";
 
+export const dynamic = "force-dynamic";
+
 export default async function Page() {
   const [layout, catalogue] = await Promise.all([readHomeLayout(), catalogueBrowserData()]);
   const selected = new Set([

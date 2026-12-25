@@ -280,7 +280,14 @@ export function AnnouncementsLoading() {
   return <NoticesLoading announcements />;
 }
 export function PlayerLoading() {
-  return <div role="status" aria-label="Chargement du lecteur" className="h-dvh bg-black" />;
+  return (
+    <div role="status" aria-live="polite" aria-label="Chargement du lecteur" className="relative grid h-dvh place-items-center bg-black">
+      <span aria-hidden="true" className="size-11 animate-spin rounded-full border-[3px] border-white/25 border-t-brand" />
+      <span className="absolute top-[calc(50%+2.5rem)] px-4 text-center text-sm font-medium text-white/90">
+        Chargement du lecteur…
+      </span>
+    </div>
+  );
 }
 export function EpisodePlaceholders({ title, count = 3 }: { title: string; count?: number }) {
   return (

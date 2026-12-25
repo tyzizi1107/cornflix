@@ -33,16 +33,35 @@ import { recordProviderAttempt } from "./stats";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
-/**
- * Toutes les sources compatibles sont lancées en parallèle. L'empreinte
- * navigateur (`impersonate.ts`) borne déjà le nombre de processus curl
- * simultanés : inutile de retarder les providers par vagues, ce qui faisait
- * expirer les derniers sur Render avant la fin du budget global.
- */
 export const PROVIDER_TIMEOUT_MS = 30_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
 export const TOTAL_BUDGET_MS = 50_000;
 const startedAt = Date.now();
+
+/**
+ * Ordre de passage des providers.
+ *
+ * Sur Render (CPU/mémoire limités et empreinte navigateur lancée en processus),
+ * interroger les onze providers en même temps saturait l'instance : Miaw et
+ * Purstream — qui fournissent l'essentiel des VF — dépassaient leur budget et
+ * disparaissaient de la réponse. On lance donc d'abord Miaw et Purstream seuls
+ * (le lecteur reçoit leurs flux immédiatement en mode progressif), puis les
+ * autres providers par petits groupes de trois.
+ */
+const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream"]);
+const PROVIDER_PRIORITY = [
+  "miaw",
+  "purstream",
+  "cinestream",
+  "anime-sama",
+  "franime",
+  "coflix",
+  "lumixx",
+  "anicloud",
+  "webflix",
+  "cineregal",
+];
+const PROVIDER_WAVE_SIZE = 3;
 
 export type ProviderDefinition = {
   id: string;
@@ -606,7 +625,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   // saison de série pour un film et ne trouvaient aucune source.
   let mediaType = query.mediaType ?? parsed.mediaType;
   if (parsed.documentId) {
-    const doc = await getCatalogueDocument(parsed.documentId).catch(() => null);
+    const doc = await getCatalogueDocument(parsed.documentId, { format: 1 }).catch(() => null);
     if (String((doc as { format?: unknown } | null)?.format ?? "").toLowerCase() === "film") {
       mediaType = "movie";
     }
@@ -810,6 +829,16 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       previewTimer = setTimeout(() => { previewTimer = undefined; publish(); }, publishedLanguages.has(pair.stream.language) ? 160 : 90);
     }
   };
+  const rankOfProvider = (provider: ProviderDefinition) => {
+    const rank = PROVIDER_PRIORITY.indexOf(provider.id);
+    return rank < 0 ? PROVIDER_PRIORITY.length : rank;
+  };
+  const firstWave = providers
+    .filter(provider => FIRST_WAVE_PROVIDERS.has(provider.id))
+    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
+  const remaining = providers
+    .filter(provider => !FIRST_WAVE_PROVIDERS.has(provider.id))
+    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
   const runOne = (provider: ProviderDefinition) => runProvider(provider, {
     ...context, providerSite: configs.get(provider.id)?.site,
   }, async pair => {
@@ -822,14 +851,27 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   });
-  const runAll = async () => {
-    const flags = await Promise.all(providers.map(runOne));
-    return { flags, ranAll: true };
+  const wavesStartedAt = Date.now();
+  const runWaves = async () => {
+    const flags: boolean[] = [];
+    if (firstWave.length > 0) {
+      flags.push(...await Promise.all(firstWave.map(runOne)));
+    }
+    let ranAll = true;
+    for (let index = 0; index < remaining.length; index += PROVIDER_WAVE_SIZE) {
+      if (Date.now() - wavesStartedAt >= TOTAL_BUDGET_MS) {
+        ranAll = false;
+        break;
+      }
+      const batch = remaining.slice(index, index + PROVIDER_WAVE_SIZE);
+      flags.push(...await Promise.all(batch.map(runOne)));
+    }
+    return { flags, ranAll };
   };
   let deadline: ReturnType<typeof setTimeout>;
   let allProvidersHealthy = false;
   const complete = await Promise.race([
-    runAll().then(({ flags, ranAll }) => {
+    runWaves().then(({ flags, ranAll }) => {
       allProvidersHealthy = ranAll && flags.every(Boolean);
       return true;
     }),

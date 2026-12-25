@@ -156,7 +156,7 @@ export async function resolveCatalogId(value: unknown): Promise<ParsedId | null>
   const parsed = parseCatalogId(raw);
   if (!parsed) return null;
   if (parsed.documentId || !/^\d{1,9}$/.test(raw)) return parsed;
-  const document = await getCatalogueDocument(raw).catch(() => null);
+  const document = await getCatalogueDocument(raw, { id: 1, format: 1 }).catch(() => null);
   if (!document) return parsed;
   const prefixed = /^(tv|movie)-(\d+)$/i.exec(document.id);
   if (prefixed) {
@@ -522,8 +522,8 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
   const summary = toSummary({ ...detail, id: parsed.tmdbId }, parsed.mediaType);
   // Comme pour la fiche : l'identifiant peut être un numéro public, la
   // collection est indexée sur `id` — on essaie les deux formes.
-  const stored = (await getCatalogueDocument(id).catch(() => null))
-    ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`).catch(() => null));
+  const stored = (await getCatalogueDocument(id, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null))
+    ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null));
   const storedTitles = stored
     ? [
         text((stored as { title?: unknown }).title),
@@ -915,7 +915,7 @@ async function storedDocumentFor(id: string): Promise<CatalogueDocument | null> 
     String(parsed.tmdbId),
   ].filter((value): value is string => Boolean(value));
   for (const candidate of candidates) {
-    const found = await getCatalogueDocument(candidate).catch(() => null);
+    const found = await getCatalogueDocument(candidate, { id: 1, adminOverride: 1 }).catch(() => null);
     if (found) return found;
   }
   return null;
@@ -1008,8 +1008,12 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // La fiche est lue par son identifiant public (`tv-<tmdbId>` ou numéro) :
   // `catalogId()` la renvoie déjà sous la forme du numéro, `getCatalogueDocument`
   // ne connaît que `id` — on demande donc les deux formes.
-  const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId)).catch(() => null))
-    ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`).catch(() => null));
+  // Champs de la fiche nécessaires au lecteur : on évite de rapatrier le
+  // document complet (saisons et gros overrides d'épisodes font plus d'1 Mo,
+  // soit plusieurs secondes de latence sur une fiche longue comme One Piece).
+  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1 } as const;
+  const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId), ficheProjection).catch(() => null))
+    ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, ficheProjection).catch(() => null));
   // La fiche n'est pas toujours rangée sous `<type>-<tmdbId>` : l'import Miaw
   // numérote les fiches et l'identifiant public devient le numéro. On la relit
   // alors par son identifiant interne, sinon le titre retombait sur TMDB.
@@ -1020,7 +1024,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
           { id: `${parsed.mediaType}-${parsed.tmdbId}`, numero: { $exists: true } },
           { projection: { id: 1 } },
         )
-        .then((row) => (row ? getCatalogueDocument(String(row.id)).catch(() => null) : null))
+        .then((row) => (row ? getCatalogueDocument(String(row.id), ficheProjection).catch(() => null) : null))
         .catch(() => null);
   const fiche = storedDocument ?? planDocument;
   const catalogTitle = fiche?.title?.trim();

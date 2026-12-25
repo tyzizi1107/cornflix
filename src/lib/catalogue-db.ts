@@ -378,16 +378,22 @@ export async function listCatalogue(options: {
   return documents.map(summaryFromDocument);
 }
 
-export async function getCatalogueDocument(id: string): Promise<CatalogueDocument | null> {
+export type CatalogueProjection = Record<string, 0 | 1>;
+
+export async function getCatalogueDocument(
+  id: string,
+  projection?: CatalogueProjection,
+): Promise<CatalogueDocument | null> {
   const raw = id.trim();
   if (!raw) return null;
   const col = await collection();
-  const byId = await col.findOne({ id: raw });
+  const options = projection ? { projection } : undefined;
+  const byId = await col.findOne({ id: raw }, options);
   if (byId) return byId;
   // Ancien identifiant (slug Anime-Sama, id fusionné) : la fiche canonique
   // garde la trace des identifiants absorbés pour que les anciennes URL
   // continuent de fonctionner.
-  const byAlias = await col.findOne({ mergedFrom: raw });
+  const byAlias = await col.findOne({ mergedFrom: raw }, options);
   if (byAlias) return byAlias;
   // Identifiant public numérique (`/serie/5441`) : le document est rangé
   // sous son id interne (`tv-…`, `movie-…` ou slug Anime-Sama) et porte le
@@ -396,9 +402,9 @@ export async function getCatalogueDocument(id: string): Promise<CatalogueDocumen
   if (/^\d{1,9}$/.test(raw)) {
     const numero = Number(raw);
     if (numero > 0) {
-      const byNumero = await col.findOne({ numero });
+      const byNumero = await col.findOne({ numero }, options);
       if (byNumero) return byNumero;
-      return col.findOne({ mergedNumeros: numero });
+      return col.findOne({ mergedNumeros: numero }, options);
     }
   }
   return null;

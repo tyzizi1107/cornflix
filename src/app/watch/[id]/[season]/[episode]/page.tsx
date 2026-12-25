@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { EmbedPlayer } from "@/components/embed-player";
 import { detailHref, isAnimeLanguage, isFilm, type AnimeLanguage } from "@/lib/anime-types";
-import { watchDetail, watchTitles } from "@/lib/watch-data";
+import { watchSourceDetail, watchTitles } from "@/lib/watch-data";
 import { parseCatalogId, seasonNumberFromSlug } from "@/lib/animes";
 
 type PageProps = {
@@ -12,7 +12,7 @@ type PageProps = {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id, season, episode } = await params;
-  const anime = await watchDetail(id);
+  const anime = await watchSourceDetail(id);
   if (!anime) return { title: "CornFlix" };
   return {
     title: "CornFlix",
@@ -29,7 +29,7 @@ export const dynamic = "force-dynamic";
  */
 export default async function WatchPage({ params, searchParams }: PageProps) {
   const [{ id, season: seasonSlug, episode: episodeParam }, query] = await Promise.all([params, searchParams]);
-  const anime = await watchDetail(id);
+  const anime = await watchSourceDetail(id);
   if (!anime) notFound();
 
   const seasonNumber = seasonNumberFromSlug(seasonSlug, anime.seasons);
