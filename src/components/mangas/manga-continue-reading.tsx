@@ -115,11 +115,11 @@ export function MangaContinueReading({
                   className="h-full w-full object-cover transition duration-500 group-hover/cw:scale-[1.03]"
                 />
                 <div className="absolute inset-0 bg-gradient-to-b from-bg/0 via-bg/5 to-bg/95" />
-                <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
-                  <span className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">
-                    <FigPlayIcon className="h-5 w-5" />
-                  </span>
-                  <span className="text-xs font-medium text-white">{pageText}</span>
+                <div className="flex items-center justify-center left-4 mt-3 pr-8 pt-3">
+                  <h3 className="truncate text-base font-semibold text-white">{manga.titre}</h3>
+                  <p className="mt-1 truncate text-xs text-muted">
+                    {variantLabel(entry.variant)} · {entry.lang.toUpperCase()}
+                  </p>
                 </div>
                 {progressPercent !== null && (
                   <div className="absolute inset-x-4 bottom-[5px] h-[3px] rounded-sm bg-[#59564d]">
@@ -127,11 +127,11 @@ export function MangaContinueReading({
                   </div>
                 )}
               </div>
-              <div className="pr-8 pt-3">
-                <h3 className="truncate text-base font-semibold text-white">{manga.titre}</h3>
-                <p className="mt-1 truncate text-xs text-muted">
-                  {variantLabel(entry.variant)} · {entry.lang.toUpperCase()}
-                </p>
+              <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">
+                  <FigPlayIcon className="h-5 w-5" />
+                </span>
+                <span className="text-xs font-medium text-white">{pageText}</span>
               </div>
             </Link>
             <button
