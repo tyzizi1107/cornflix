@@ -22,7 +22,7 @@ type EpisodeDisplay = { seasonName: string; title: string | null; still: string 
 
 export function ContinueWatching({
   limit = 8,
-  title = "Reprendre la lecture",
+  title = "Reprendre le visionnage",
 }: {
   limit?: number;
   title?: string;
@@ -33,7 +33,7 @@ export function ContinueWatching({
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
   const showEpisodeDetails = user?.preferences.showEpisodeDetails ?? true;
 
-  // « Reprendre la lecture » est réservé aux comptes connectés : la liste
+  // « Reprendre le visionnage » est réservé aux comptes connectés : la liste
   // vient de la progression MongoDB, jamais du stockage local.
   const entries = !authLoading && user
     ? Object.entries(progress)

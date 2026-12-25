@@ -21,7 +21,7 @@ function variantLabel(value: string): string {
 
 export function MangaContinueReading({
   limit = 8,
-  title = "Reprendre la lecture · Mangas",
+  title = "Reprendre la lecture",
 }: {
   limit?: number;
   title?: string;

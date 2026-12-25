@@ -14,7 +14,7 @@ import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
 import { SectionRow } from "@/components/section-row";
 import { classifyMediaType, isFilm, firstPlayable, watchHref, type AnimeSummary } from "@/lib/anime-types";
-import { catalogueBrowserData, getHomeData } from "@/lib/animes";
+import { catalogueBrowserData, filterAvailable, getHomeData } from "@/lib/animes";
 import { shelfSectionId, type HomeSectionId } from "@/lib/home-sections";
 import { unstable_cache } from "next/cache";
 
@@ -26,8 +26,8 @@ const cachedPins = unstable_cache(homePins, ["home-pins"], {
 
 export default async function HomePage() {
   const [home, layout] = await Promise.all([getHomeData(), cachedHomeLayout().catch(() => emptyLayout)]);
-  const pending = cachedShelves(home, layout);
-  let pins = await cachedPins(layout.hero).catch(() => []);
+  const pending = cachedShelves(home, layout).then(filterHomeShelves);
+  let pins = await filterAvailable(await cachedPins(layout.hero).catch(() => []));
   if (pins.length !== layout.hero.length) {
     const { items } = await catalogueBrowserData().catch(() => ({ items: [] as AnimeSummary[] }));
     pins = layout.hero.flatMap(id => items.find(item => item.id === id) ?? []);
@@ -156,6 +156,29 @@ async function selectShelves(home: Home, layout: typeof emptyLayout) {
     rows: { ...discoverSections, ...shelfSections } };
 }
 
+/** Le cache des rubriques peut précéder un changement de disponibilité. */
+async function filterHomeShelves(data: Awaited<ReturnType<typeof selectShelves>>) {
+  const [groups, trendingCustom, promoCustom, calendarCustom, rowEntries] = await Promise.all([
+    Promise.all(data.groups.map(async (group) => ({ ...group, items: await filterAvailable(group.items) }))),
+    filterAvailable(data.trendingCustom),
+    filterAvailable(data.promoCustom),
+    filterAvailable(data.calendarCustom),
+    Promise.all(Object.entries(data.rows).map(async ([id, row]) => [
+      id,
+      { ...row, items: await filterAvailable(row.items) },
+    ] as const)),
+  ]);
+  const rows = Object.fromEntries(rowEntries.filter(([, row]) => row.items.length > 0));
+  return {
+    ...data,
+    groups: groups.filter((group) => group.items.length > 0),
+    trendingCustom,
+    promoCustom,
+    calendarCustom,
+    rows,
+  };
+}
+
 async function Shelves({ home, layout, pending }: {
   home: Home;
   layout: typeof emptyLayout;
@@ -188,8 +211,8 @@ async function Shelves({ home, layout, pending }: {
             ? shelf(titleFor("calendar", "Calendrier du jour"), calendarCustom)
             : <CalendarTeaser title={explicitTitle("calendar")} />,
           recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
-          continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre la lecture")} />,
-          continueMangaReading: <MangaContinueReading title={titleFor("continueMangaReading", "Reprendre la lecture · Mangas")} />,
+          continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre le visionnage")} />,
+          continueMangaReading: <MangaContinueReading title={titleFor("continueMangaReading", "Reprendre la lecture")} />,
           ...Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, shelf(row.title, row.items, row.href)])),
         }}
       />

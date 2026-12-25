@@ -19,6 +19,7 @@
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
 import { getAdminOverrides } from "@/lib/catalogue-db";
 import type { AnimeSummary } from "@/lib/anime-types";
+import { hiddenIds } from "@/lib/availability";
 import { fetchText, type MediaType } from "@/lib/providers/types";
 
 const SITE = "https://miaw.tv";
@@ -360,7 +361,7 @@ export async function miawSearch(query: string): Promise<CatalogueEntry[]> {
   const mem = searchMemory();
   const key = q.toLowerCase();
   const hit = mem.get(key);
-  if (hit && Date.now() - hit.at < SEARCH_TTL) return hit.items;
+  if (hit && Date.now() - hit.at < SEARCH_TTL) return withoutHidden(hit.items);
   let items: CatalogueEntry[] = [];
   try {
     const response = await fetchText(`${SITE}/api/search?q=${encodeURIComponent(q)}`, {
@@ -387,7 +388,9 @@ export async function miawSearch(query: string): Promise<CatalogueEntry[]> {
     items = [];
   }
   mem.set(key, { at: Date.now(), items });
-  return items;
+  const visible = await withoutHidden(items);
+  schedulePlanChecks(visible.map((entry) => entry.id), 4);
+  return visible;
 }
 
 /**
@@ -456,6 +459,21 @@ export async function miawPlanSize(): Promise<number> {
 /* -------------------------------------------------------------------------- */
 /* Ce que le site affiche                                                     */
 /* -------------------------------------------------------------------------- */
+
+/** Retire les fiches vérifiées sans aucun flux (cache local uniquement). */
+async function withoutHidden<T extends { id: string }>(items: T[]): Promise<T[]> {
+  if (items.length === 0) return items;
+  const hidden = await hiddenIds(items.map((entry) => entry.id));
+  return hidden.size === 0 ? items : items.filter((entry) => !hidden.has(entry.id));
+}
+
+/** Vérifie en arrière-plan les fiches inconnues affichables. */
+function schedulePlanChecks(ids: string[], limit = 12): void {
+  if (ids.length === 0) return;
+  void import("./availability-check")
+    .then(({ scheduleAvailabilityChecks }) => scheduleAvailabilityChecks(ids, { limit }))
+    .catch(() => undefined);
+}
 
 /** Affiche TMDB d'un chemin Miaw (`/abc.jpg` → URL `w500`). */
 function posterUrl(path: string | null): string | null {
@@ -625,6 +643,9 @@ export async function miawCataloguePage(options: {
   } else if (options.sort === "note") {
     items = [...items].sort((a, b) => (b.voteAverage ?? 0) - (a.voteAverage ?? 0));
   }
+  // Le masquage doit précéder le total et la pagination : une fiche sans flux
+  // ne doit ni apparaître ni décaler les pages du catalogue.
+  items = await withoutHidden(items);
   const total = items.length;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.max(1, Math.min(pages, Math.floor(options.page ?? 1)));
@@ -650,7 +671,8 @@ export async function homePins(ids: string[]) {
   const collection = await miawPlanCollection();
   const docs = await collection.find({ sort: "all", id: { $in: ids } }).toArray();
   const byId = new Map(docs.map(doc => [doc.id, doc]));
-  return withLogos(ids.flatMap(id => byId.get(id) ?? []), false);
+  const entries = await withoutHidden(ids.flatMap(id => byId.get(id) ?? []));
+  return withLogos(entries, false);
 }
 
 async function homeEntries(sort: "recent" | "rating", limit: number) {
@@ -668,9 +690,10 @@ export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
   // fiches que ce rail (films et séries récemment mis en avant).
   const { homeUpdates } = await import("./miaw-updates");
   const updates = await homeUpdates().catch(() => null);
-  const entries = updates?.recent?.length
+  const rawEntries: CatalogueEntry[] = updates?.recent?.length
     ? updates.recent.slice(0, size)
     : await homeEntries("recent", size);
+  const entries = await withoutHidden(rawEntries);
   const summaries = await withLogos(entries, false);
   const sourceDates = new Map<string, number>();
 
@@ -713,7 +736,8 @@ export async function miawNewReleases(limit = 24): Promise<MiawNewRelease[]> {
 
 /** Les mieux notées du plan (`?sort=rating` chez Miaw). */
 export async function miawTopRated(limit = 12): Promise<AnimeSummary[]> {
-  return withLogos(await homeEntries("rating", limit), false);
+  const entries = await withoutHidden(await homeEntries("rating", limit));
+  return withLogos(entries, false);
 }
 
 export const __miawPlanInternals = { parseMiawList, SITE };

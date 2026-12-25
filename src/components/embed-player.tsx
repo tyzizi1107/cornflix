@@ -340,7 +340,7 @@ function EpisodePlayer({
     setMediaEpoch((value) => value + 1);
   }, [source?.proxyUrl, source?.masterUrl, source?.url, mediaReload]);
 
-  // « Reprendre la lecture » ne s'enregistre que si une source existe vraiment :
+  // « Reprendre le visionnage » ne s'enregistre que si une source existe vraiment :
   // ouvrir un épisode sans flux ne doit pas laisser une fiche en attente à 0:00.
   // On enregistre la langue RÉELLEMENT jouée au passage, sinon la reprise
   // repartait sur la langue de l'URL (VOSTFR) après un épisode vu en VF.

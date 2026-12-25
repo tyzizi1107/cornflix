@@ -8,10 +8,10 @@
  *  - `available` : au moins un flux a été résolu ;
  *  - `empty` : vérifié, aucun flux (la fiche/l'épisode est masqué).
  *
- * Il est alimenté par `/api/streams` (à chaque lecture réelle) et par le
- * préchauffage de `/api/availability` (petits lots, jamais depuis le rendu
- * d'une page). Stockage mémoire du process, plus une copie disque optionnelle
- * pour survivre à un redémarrage en développement.
+ * Il est alimenté par `/api/streams` (à chaque lecture réelle), par le
+ * préchauffage de `/api/availability` et par des lots bornés de vérification
+ * (nouveautés / arrière-plan). Stockage mémoire du process, plus une copie
+ * disque optionnelle pour survivre à un redémarrage en développement.
  */
 
 import { promises as fs } from "node:fs";
@@ -110,6 +110,50 @@ export async function getAvailabilityEntry(key: string): Promise<AvailabilityEnt
   return Date.now() - entry.at > ttlFor(entry.status) ? null : entry;
 }
 
+/**
+ * Les fiches du catalogue portent un numéro public (`/anime/299`) mais leurs
+ * flux sont mémorisés sous l'identifiant interne (`movie-1260649`). On résout
+ * les numéros en interne pour que le masquage s'applique aux deux formes.
+ */
+let numeroAliases: Map<string, string> | null = null;
+let numeroAliasesAt = 0;
+let numeroAliasesPending: Promise<Map<string, string>> | null = null;
+
+async function numeroAliasMap(): Promise<Map<string, string>> {
+  if (numeroAliases && Date.now() - numeroAliasesAt < 5 * 60_000) return numeroAliases;
+  if (numeroAliasesPending) return numeroAliasesPending;
+  numeroAliasesPending = (async () => {
+    try {
+      const { catalogueCollection } = await import("./catalogue-db");
+      const docs = await (await catalogueCollection())
+        .find({ numero: { $gt: 0 } }, { projection: { _id: 0, id: 1, numero: 1 } })
+        .toArray();
+      const map = new Map<string, string>();
+      for (const doc of docs) {
+        const numero = Number((doc as { numero?: unknown }).numero);
+        const id = typeof (doc as { id?: unknown }).id === "string" ? (doc as { id: string }).id : "";
+        if (numero > 0 && id) map.set(String(numero), id);
+      }
+      numeroAliases = map;
+      numeroAliasesAt = Date.now();
+      return map;
+    } catch {
+      return new Map<string, string>();
+    } finally {
+      numeroAliasesPending = null;
+    }
+  })();
+  return numeroAliasesPending;
+}
+
+/** Entrée de disponibilité d'un identifiant public ou interne. */
+export async function getAvailabilityEntryForId(id: string): Promise<AvailabilityEntry | null> {
+  const direct = await getAvailabilityEntry(id);
+  if (direct || !/^\d{1,9}$/.test(id)) return direct;
+  const alias = (await numeroAliasMap()).get(id);
+  return alias ? getAvailabilityEntry(alias) : null;
+}
+
 export async function setAvailability(
   key: string,
   status: AvailabilityStatus,
@@ -130,11 +174,20 @@ export async function setAvailability(
 export async function hiddenIds(ids: string[]): Promise<Set<string>> {
   await loadFromDisk();
   const hidden = new Set<string>();
+  const aliases = ids.some((id) => /^\d{1,9}$/.test(id)) ? await numeroAliasMap() : null;
   for (const id of ids) {
-    const entry = await getAvailabilityEntry(id);
-    // Un épisode sans flux (ex. un épisode spécial) ne doit pas faire
-    // disparaître l'anime de la recherche : seule la fiche elle-même compte.
-    if (entry?.status === "empty") hidden.add(id);
+    const keys = [id];
+    const alias = aliases?.get(id);
+    if (alias && alias !== id) keys.push(alias);
+    for (const key of keys) {
+      const entry = await getAvailabilityEntry(key);
+      // Un épisode sans flux (ex. un épisode spécial) ne doit pas faire
+      // disparaître l'anime de la recherche : seule la fiche elle-même compte.
+      if (entry?.status === "empty") {
+        hidden.add(id);
+        break;
+      }
+    }
   }
   return hidden;
 }

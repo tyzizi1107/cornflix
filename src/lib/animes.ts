@@ -382,7 +382,7 @@ export async function searchCatalog(params: {
     pageSize: PAGE_SIZE,
   });
   return {
-    items: page.items,
+    items: await filterAvailable(page.items),
     total: page.total,
     page: page.page,
     pages: page.pages,
@@ -396,10 +396,18 @@ export async function searchCatalog(params: {
  * Retire les fiches dont le cache de disponibilité dit qu'elles n'ont aucune
  * source. Lecture mémoire uniquement : aucune requête provider déclenchée ici.
  */
-async function filterAvailable(items: AnimeSummary[]): Promise<AnimeSummary[]> {
+export async function filterAvailable(items: AnimeSummary[]): Promise<AnimeSummary[]> {
   if (items.length === 0) return items;
   const hidden = await hiddenIds(items.map((item) => item.id));
   return hidden.size === 0 ? items : items.filter((item) => !hidden.has(item.id));
+}
+
+/** Met en vérification en arrière-plan les fiches encore inconnues du cache. */
+function scheduleChecks(ids: string[], limit = 12): void {
+  if (ids.length === 0) return;
+  void import("./availability-check")
+    .then(({ scheduleAvailabilityChecks }) => scheduleAvailabilityChecks(ids, { limit }))
+    .catch(() => undefined);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1179,14 +1187,18 @@ export async function getSummariesByIds(ids: string[]): Promise<AnimeSummary[]> 
     }
   } catch { /* TMDB reste disponible en secours */ }
   const summaries = await Promise.all(unique.map(id => local.get(id) ?? getCatalogueSummaryTmdb(id).catch(() => null)));
-  return summaries.filter((item): item is AnimeSummary => item !== null);
+  const present = summaries.filter((item): item is AnimeSummary => item !== null);
+  scheduleChecks(present.map((item) => item.id), 6);
+  return filterAvailable(present);
 }
 
 export async function getSimilar(anime: AnimeSummary, limit = 10): Promise<AnimeSummary[]> {
   // Mêmes genres, servis par TMDB (le premier genre de la fiche en tête).
   const genre = (anime.genres ?? []).find((name) => name && !/animation/i.test(name)) ?? anime.genres?.[0];
   const items = await listCatalogueTmdb({ genre, limit: limit + 1, excludeIds: [anime.id] });
-  return items.filter((item) => item.id !== anime.id).slice(0, limit);
+  const visible = await filterAvailable(items.filter((item) => item.id !== anime.id));
+  scheduleChecks(visible.map((item) => item.id), 4);
+  return visible.slice(0, limit);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1212,15 +1224,33 @@ export async function getRecentFrAnime(limit = 12): Promise<AnimeSummary[]> {
     { $sort: { lastUpdate: -1 } },
     { $limit: requested },
   ]).toArray();
-  return documents.map(summaryFromDocument);
+  const items = documents.map(summaryFromDocument);
+  scheduleChecks(items.map((item) => item.id), 4);
+  return filterAvailable(items);
 }
 
 /**
- * Données de l'accueil, gardées 60 s côté serveur : l'ouverture du site ne
- * repaie pas les requêtes Mongo + TMDB à chaque visite. Les sorties changent
- * lentement, 60 s de retard sont invisibles.
+ * Données de l'accueil, gardées côté serveur : l'ouverture du site ne repaie
+ * pas les requêtes Mongo + TMDB à chaque visite. Le filtrage de disponibilité
+ * est appliqué après le cache pour qu'une fiche devenue vide disparaisse tout
+ * de suite.
  */
-export const getHomeData = unstable_cache(rawGetHomeData, ["home-data"], { revalidate: 300, tags: ["home-data"] });
+const cachedHomeData = unstable_cache(rawGetHomeData, ["home-data"], { revalidate: 300, tags: ["home-data"] });
+
+export async function getHomeData(): Promise<HomeData> {
+  const data = await cachedHomeData();
+  const [recent, heroPool] = await Promise.all([
+    filterAvailable(data.recent),
+    filterAvailable(data.heroPool ?? data.trending),
+  ]);
+  return {
+    ...data,
+    recent,
+    heroPool,
+    featured: heroPool.slice(0, 3),
+    trending: heroPool.slice(0, 12),
+  };
+}
 
 type RecentAddition = { summary: AnimeSummary; date: number; keys: string[]; order: number };
 
@@ -1270,7 +1300,7 @@ async function catalogueRecentAdditions(limit: number): Promise<RecentAddition[]
 
 /** Mélange les nouveautés Miaw et les mises à jour réelles du catalogue. */
 async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
-  const [miaw, catalogue] = await Promise.all([
+    const [miaw, catalogue] = await Promise.all([
     miawNewReleases(Math.min(40, Math.max(limit * 2, limit + 4))).catch(() => [] as Awaited<ReturnType<typeof miawNewReleases>>),
     catalogueRecentAdditions(limit).catch(() => [] as RecentAddition[]),
   ]);
@@ -1307,24 +1337,42 @@ async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
   const mixed: RecentAddition[] = [];
   let miawIndex = 0;
   let catalogueIndex = 0;
-  while (mixed.length < limit && (miawIndex < shuffledMiaw.length || catalogueIndex < catalogueQueue.length)) {
-    for (let i = 0; i < 2 && miawIndex < shuffledMiaw.length && mixed.length < limit; i += 1) {
+  while (miawIndex < shuffledMiaw.length || catalogueIndex < catalogueQueue.length) {
+    for (let i = 0; i < 2 && miawIndex < shuffledMiaw.length; i += 1) {
       mixed.push(shuffledMiaw[miawIndex++]!);
     }
-    if (mixed.length >= limit) break;
     if (catalogueIndex < catalogueQueue.length) mixed.push(catalogueQueue[catalogueIndex++]!);
   }
-  return mixed.slice(0, limit).map((item) => item.summary);
+
+  // Aucune fiche n'est proposée dans « Derniers ajouts » avant d'avoir été
+  // vérifiée : on interroge les sources sur un lot borné de candidates et on ne
+  // garde que celles qui ont réellement au moins un flux. Les autres passent en
+  // vérification d'arrière-plan pour les visites suivantes, sans bloquer le
+  // rendu au-delà de quelques secondes.
+  const { scheduleAvailabilityChecks, verifyAvailability } = await import("./availability-check");
+  const sample = mixed.slice(0, Math.min(mixed.length, limit + 6));
+  const ids = sample.map((item) => item.summary.id);
+  const statuses = await verifyAvailability(ids, {
+    concurrency: 8,
+    timeoutMs: 12_000,
+    deadlineMs: 8_000,
+  });
+  const selected = sample
+    .filter((item) => statuses.get(item.summary.id) === "available")
+    .slice(0, limit);
+  scheduleAvailabilityChecks(ids.filter((id) => statuses.get(id) !== "available"), { limit: 6 });
+  return selected.map((item) => item.summary);
 }
 async function rawGetHomeData(): Promise<HomeData> {
-  const [recent, top] = await Promise.all([
+    const [recent, topRaw] = await Promise.all([
     recentAdditions(12),
     miawTopRated(60),
   ]);
+  const top = await filterAvailable(topRaw);
   // Hero aléatoire : on ne force plus trois titres fixes. Le pool (mieux notés)
   // est renvoyé tel quel ; la sélection aléatoire se fait côté page à chaque
   // visite, pour varier l'accueil sans recharger Mongo/TMDB.
-  return { featured: top.slice(0, 3), recent, trending: top.slice(0, 12), heroPool: top };
+  return { featured: top.slice(0, 3), recent: await filterAvailable(recent), trending: top.slice(0, 12), heroPool: top };
 }
 
 type EpisodeDetailDoc = {
@@ -1774,9 +1822,12 @@ export async function getRecentEpisodes(limit = 12, animeIds?: string[]): Promis
   for (const list of [sortedSeries, animeFranime, miawAnime]) {
     for (const ep of list) offer(ep);
   }
-  return [...selected.values()]
-    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .slice(0, requested);
+  const hidden = await hiddenIds([...new Set([...selected.values()].map((entry) => entry.id))]);
+  const visible = [...selected.values()]
+    .filter((entry) => !hidden.has(entry.id))
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  scheduleChecks([...new Set(visible.map((entry) => entry.id))], 4);
+  return visible.slice(0, requested);
 }
 
 /**
@@ -1789,7 +1840,10 @@ export async function findAnimeByTitle(title: string): Promise<AnimeSummary | nu
   const page = await queryCatalogueTmdb({ q: wanted, pageSize: 6 });
   const target = normalize(wanted);
   const exact = page.items.find((item) => normalize(item.titre) === target);
-  return exact ?? page.items[0] ?? null;
+  const found = exact ?? page.items[0] ?? null;
+  if (!found) return null;
+  const [visible] = await filterAvailable([found]);
+  return visible ?? null;
 }
 
 /** Recherche rapide multi-types (utilisée par /api/animes?ids=… et l'admin). */
@@ -1797,7 +1851,9 @@ export async function searchSummaries(query: string, limit = 100): Promise<Anime
   const q = text(query);
   if (!q) return [];
   const page = await queryCatalogueTmdb({ q, pageSize: Math.min(60, limit) });
-  return page.items.slice(0, limit);
+  const visible = await filterAvailable(page.items);
+  scheduleChecks(visible.map((item) => item.id), 6);
+  return visible.slice(0, limit);
 }
 
 /**
@@ -1816,13 +1872,34 @@ export function catalogueBrowserData(query = ""): Promise<BrowserData> {
   const key = query.trim().toLocaleLowerCase("fr-FR");
   const pending = pendingCatalogues.get(key);
   if (pending) return pending;
-  const request = readBrowserData(query).finally(() => pendingCatalogues.delete(key));
+  // Le filtrage de disponibilité est appliqué APRÈS le cache mémoire : une
+  // fiche qui devient « vide » disparaît dès la requête suivante, sans attendre
+  // l'expiration des 10 minutes du catalogue.
+  const request = readBrowserData(query)
+    .then(filterBrowserData)
+    .finally(() => pendingCatalogues.delete(key));
   pendingCatalogues.set(key, request);
   return request;
 }
 
+async function filterBrowserData(data: BrowserData): Promise<BrowserData> {
+  if (data.items.length === 0) return data;
+  const hidden = await hiddenIds(data.items.map((item) => item.id));
+  if (hidden.size === 0) return data;
+  const items = data.items.filter((item) => !hidden.has(item.id));
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    for (const genre of item.genres) counts.set(genre, (counts.get(genre) ?? 0) + 1);
+  }
+  const genres = [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 24);
+  return { items, genres };
+}
+
 async function readBrowserData(query: string): Promise<BrowserData> {
-  const cacheHost = globalThis as typeof globalThis & {
+    const cacheHost = globalThis as typeof globalThis & {
     __catalogueBrowserData?: Map<string, { at: number; data: BrowserData }>;
   };
   const browserCache = cacheHost.__catalogueBrowserData instanceof Map
@@ -1982,7 +2059,8 @@ async function readBrowserData(query: string): Promise<BrowserData> {
 
 /** Première page du catalogue animé (sélecteur de l'administration, collage). */
 export async function getAllAnimesSnapshot(): Promise<AnimeSummary[]> {
-  return listCatalogueTmdb({ sort: "note", limit: 200 });
+  const items = await listCatalogueTmdb({ sort: "note", limit: 200 });
+  return filterAvailable(items);
 }
 
 /** Compatibilité : l'ancien code appelait clearAnimeCaches() après une écriture admin. */

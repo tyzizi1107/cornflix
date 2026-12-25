@@ -8,6 +8,7 @@ import { AnimeDetailHero } from "@/components/anime-detail-hero";
 import { SectionRow } from "@/components/section-row";
 import { firstPlayable, typeLabel, watchHref } from "@/lib/anime-types";
 import { getSimilar } from "@/lib/animes";
+import { hiddenIds } from "@/lib/availability";
 import { watchDetail } from "@/lib/watch-data";
 
 const loadDetail = cache(watchDetail);
@@ -18,6 +19,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { id } = await params;
   const anime = await loadDetail(id);
   if (!anime) return { title: "CornFlix" };
+  const hidden = await hiddenIds([id, anime.id]);
+  if (hidden.has(id) || hidden.has(anime.id)) return { title: "CornFlix" };
   return {
     title: "CornFlix",
     description: anime.synopsis.slice(0, 180) || undefined,
@@ -31,6 +34,8 @@ export default async function AnimeDetailPage({ params }: PageProps) {
   const { id } = await params;
   const anime = await loadDetail(id);
   if (!anime) notFound();
+  const hidden = await hiddenIds([id, anime.id]);
+  if (hidden.has(id) || hidden.has(anime.id)) notFound();
 
   const playable = firstPlayable(anime);
   const releaseYear = anime.date ? new Date(anime.date).getFullYear() : null;

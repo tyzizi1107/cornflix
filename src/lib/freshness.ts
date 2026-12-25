@@ -1276,6 +1276,8 @@ export type WatchRunResult = {
   tmdbRepaired?: number;
   /** Nombre d'entrées écrites dans le calendrier des sorties. */
   calendarEntries: number;
+  /** Fiches récentes vérifiées auprès des providers. */
+  availabilityChecked?: { checked: number; available: number; empty: number; unknown: number };
   /** Résultat de la synchronisation TVmaze (séries). */
   tvmazeSync?: { processed: number; errors: string[] };
   errors: string[];
@@ -1311,6 +1313,14 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     result.catalogueSync = await syncHomeTitles();
     if (result.catalogueSync?.failures) errors.push(result.catalogueSync.failures + " séries à revérifier.");
   } catch { errors.push("Synchronisation des nouveautés indisponible."); }
+  // Vérifie les sources des fiches fraîchement ajoutées : une fiche sans flux
+  // est marquée « vide » et retirée des listes avant d'être proposée.
+  try {
+    const { verifyFreshAvailability } = await import("./availability-check");
+    result.availabilityChecked = await verifyFreshAvailability({ limit: 6, concurrency: 3 });
+  } catch (error) {
+    errors.push(`Disponibilité des nouveautés : ${error instanceof Error ? error.message : String(error)}`);
+  }
   // Répare les fiches Anime-Sama sans correspondance TMDB avant de construire
   // l'index : les doublons fusionnés disparaissent ainsi tout de suite des
   // correspondances (et leurs anciennes URL restent résolues par `mergedFrom`).

@@ -88,13 +88,13 @@ export const DISCOVER_HOME_SECTION_OPTIONS: HomeSectionOption[] = [
 export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
   {
     id: "continueWatching",
-    label: "Reprendre la lecture",
+    label: "Reprendre le visionnage",
     description: "Retrouver les épisodes commencés.",
     defaultEnabled: true,
   },
   {
     id: "continueMangaReading",
-    label: "Reprendre la lecture · Mangas",
+    label: "Reprendre la lecture",
     description: "Retrouver les chapitres de mangas commencés.",
     defaultEnabled: true,
   },

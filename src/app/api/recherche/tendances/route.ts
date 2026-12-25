@@ -23,6 +23,7 @@ import { NextResponse } from "next/server";
 
 import { COLLECTIONS, getDb } from "@/lib/mongodb";
 import { miawCataloguePage } from "@/lib/miaw-plan";
+import { hiddenIds } from "@/lib/availability";
 import { classifyMediaType } from "@/lib/anime-types";
 import { cachedOverview, primeOverviews } from "@/lib/tmdb-overview";
 import type { MediaType } from "@/lib/tmdb";
@@ -64,9 +65,20 @@ function parseId(id: string): { mediaType: MediaType; tmdbId: number } | null {
   return { mediaType: match[1] as MediaType, tmdbId: Number(match[2]) };
 }
 
+/** Retire les fiches dont la vérification a conclu « aucune source ». */
+async function availableHits(hits: TrendHit[]): Promise<TrendHit[]> {
+  if (hits.length === 0) return hits;
+  const hidden = await hiddenIds(hits.map((hit) => hit.id));
+  if (hidden.size === 0) return hits;
+  return hits.filter((hit) => !hidden.has(hit.id));
+}
+
 /** Les candidates (plan Miaw), sans TMDB : rapide. */
 async function candidates() {
   const page = await miawCataloguePage({ sort: "note", pageSize: CANDIDATES, page: 1 });
+  void import("@/lib/availability-check")
+    .then(({ scheduleAvailabilityChecks }) => scheduleAvailabilityChecks(page.items.map((item) => item.id), { limit: 8 }))
+    .catch(() => undefined);
   return page.items;
 }
 
@@ -170,7 +182,7 @@ export async function GET(request: Request) {
           episodes: null,
         }];
       });
-      if (tracked.length > 0) return NextResponse.json({ hits: tracked, tracked: true });
+      if (tracked.length > 0) return NextResponse.json({ hits: await availableHits(tracked), tracked: true });
     } catch {
       // La base peut être indisponible en développement : repli sur le catalogue.
     }
@@ -190,23 +202,23 @@ export async function GET(request: Request) {
           pendingNow = null;
         });
     }
-    return NextResponse.json({ warming: true, hits: cached?.hits ?? [] });
+    return NextResponse.json({ warming: true, hits: await availableHits(cached?.hits ?? []) });
   }
 
   if (cached && Date.now() - cached.at < CACHE_MS) {
-    return NextResponse.json({ hits: cached.hits, cached: true });
+    return NextResponse.json({ hits: await availableHits(cached.hits), cached: true });
   }
 
   // Premier appel à froid : on répond vite avec ce qui est connu.
   const quick = await fastTrends();
   if (quick.length >= TRENDING) {
     cached = { at: Date.now(), hits: quick };
-    return NextResponse.json({ hits: quick, fast: true });
+    return NextResponse.json({ hits: await availableHits(quick), fast: true });
   }
 
   if (pendingNow) {
     const hits = await pendingNow;
-    return NextResponse.json({ hits: hits.length > 0 ? hits : quick });
+    return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) });
   }
   pendingNow = buildTrends()
     .then((hits) => {
@@ -217,7 +229,7 @@ export async function GET(request: Request) {
       pendingNow = null;
     });
   const hits = await pendingNow;
-  return NextResponse.json({ hits: hits.length > 0 ? hits : quick });
+  return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) });
 }
 
 export async function POST(request: Request) {

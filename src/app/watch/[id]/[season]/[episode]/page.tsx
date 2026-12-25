@@ -4,6 +4,7 @@ import { EmbedPlayer } from "@/components/embed-player";
 import { detailHref, isAnimeLanguage, isFilm, type AnimeLanguage } from "@/lib/anime-types";
 import { watchSourceDetail, watchTitles } from "@/lib/watch-data";
 import { parseCatalogId, seasonNumberFromSlug } from "@/lib/animes";
+import { hiddenIds } from "@/lib/availability";
 
 type PageProps = {
   params: Promise<{ id: string; season: string; episode: string }>;
@@ -14,6 +15,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { id, season, episode } = await params;
   const anime = await watchSourceDetail(id);
   if (!anime) return { title: "CornFlix" };
+  const hidden = await hiddenIds([id, anime.id]);
+  if (hidden.has(id) || hidden.has(anime.id)) return { title: "CornFlix" };
   return {
     title: "CornFlix",
     description: anime.synopsis.slice(0, 160) || undefined,
@@ -31,6 +34,8 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
   const [{ id, season: seasonSlug, episode: episodeParam }, query] = await Promise.all([params, searchParams]);
   const anime = await watchSourceDetail(id);
   if (!anime) notFound();
+  const hidden = await hiddenIds([id, anime.id]);
+  if (hidden.has(id) || hidden.has(anime.id)) notFound();
 
   const seasonNumber = seasonNumberFromSlug(seasonSlug, anime.seasons);
   const season = (seasonNumber !== null
