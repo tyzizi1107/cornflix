@@ -14,6 +14,8 @@
  * pas refaire les 26 requêtes du catalogue à chaque visite.
  */
 
+import { gunzipSync, gzipSync } from "node:zlib";
+
 import type { AnimeSummary } from "./anime-types";
 import { fetchTmdbDetails } from "./anime-sama-tmdb";
 import { summaryFromDocument, type CatalogueDocument } from "./catalogue-db";
@@ -27,13 +29,14 @@ import { normalizeTitle } from "./title-search";
 export type { MangaLanguage, MangaEntry, MangaInfo, MangaScanMeta, MangaVariant } from "./mangas-types";
 
 const SITE = "https://anime-sama.tv";
-const LIST_MEMORY_TTL = 6 * 60 * 60 * 1000;
-const LIST_STORE_TTL = 12 * 60 * 60 * 1000;
-const SCAN_META_TTL = 30 * 60 * 1000;
-const CATALOGUE_INDEX_TTL = 10 * 60 * 1000;
+/** Au-delà de ce délai, la liste en cache est servie immédiatement et rafraîchie en arrière-plan. */
+const LIST_REFRESH_TTL = 6 * 60 * 60 * 1000;
+/** Les chapitres changent rarement : le cache est servi tout de suite puis rafraîchi en fond. */
+const SCAN_META_REFRESH_AFTER = 10 * 60 * 1000;
 const MANGA_INFO_MEMORY_TTL = 10 * 60 * 1000;
 const MANGA_INFO_STORE_TTL = 7 * 24 * 60 * 60 * 1000;
-const LIST_DOC_ID = "mangas-catalogue-v4";
+const LIST_DOC_ID = "mangas-catalogue-v5";
+const LIST_ENCODING = "gzip-json-v1";
 
 type CardMeta = { titre: string; affiche: string | null; scanLike: boolean };
 
@@ -41,8 +44,11 @@ type CacheEntry<T> = { at: number; value: T };
 
 let listCache: CacheEntry<MangaEntry[]> | null = null;
 let listInflight: Promise<MangaEntry[]> | null = null;
+let listRefreshInflight: Promise<void> | null = null;
 const scanMetaCache = new Map<string, CacheEntry<MangaScanMeta>>();
 const scanMetaInflight = new Map<string, Promise<MangaScanMeta | null>>();
+/** Entrées dont les métadonnées catalogue/TMDB/Anime-Sama ont déjà été appliquées. */
+const hydratedEntries = new WeakSet<MangaEntry>();
 const mangaInfoCache = new Map<string, CacheEntry<MangaInfo>>();
 const mangaInfoInflight = new Map<string, Promise<MangaInfo>>();
 
@@ -52,16 +58,6 @@ type CatalogueIndexRecord = {
   mediaType: MediaType | null;
   popularite: number;
 };
-
-type CatalogueIndex = {
-  at: number;
-  bySlug: Map<string, CatalogueIndexRecord>;
-  byTmdbId: Map<string, CatalogueIndexRecord>;
-  byTitle: Map<string, CatalogueIndexRecord[]>;
-};
-
-let catalogueIndexCache: CatalogueIndex | null = null;
-let catalogueIndexInflight: Promise<CatalogueIndex | null> | null = null;
 
 type StoredMangaInfo = {
   _id: string;
@@ -74,6 +70,16 @@ type StoredMangaInfo = {
 type StoredMangaInfoRecord = {
   info: MangaInfo;
   checkedAt: number;
+};
+
+type StoredScanMeta = {
+  _id: string;
+  slug: string;
+  variant: string;
+  lang: string;
+  meta: MangaScanMeta;
+  updatedAt: Date;
+  checkedAt: Date;
 };
 
 let enrichmentRun: Promise<void> | null = null;
@@ -288,103 +294,99 @@ function catalogueRecordRank(record: CatalogueIndexRecord): number {
   return rank;
 }
 
-function addTitleIndex(
-  map: Map<string, CatalogueIndexRecord[]>,
-  title: unknown,
-  record: CatalogueIndexRecord,
-): void {
-  const key = normalizeKey(title);
-  if (!key) return;
-  const current = map.get(key);
-  if (current) {
-    if (!current.includes(record)) current.push(record);
-  } else {
-    map.set(key, [record]);
-  }
+const CATALOGUE_PROJECTION = {
+  _id: 0,
+  id: 1,
+  numero: 1,
+  title: 1,
+  originalTitle: 1,
+  titles: 1,
+  synonyms: 1,
+  genres: 1,
+  synopsis: 1,
+  affiche: 1,
+  afficheSmall: 1,
+  banniere: 1,
+  format: 1,
+  rating: 1,
+  tmdbRating: 1,
+  tmdbId: 1,
+  popularite: 1,
+  startDate: 1,
+  year: 1,
+  mediaType: 1,
+  animeSamaSlug: 1,
+  adminOverride: 1,
+} as const;
+
+function isAnimationCatalogueDoc(doc: CatalogueDocument): boolean {
+  if (typeof doc.animeSamaSlug === "string" && doc.animeSamaSlug.trim()) return true;
+  return (doc.genres ?? []).some((genre) => /^(animation|animé|anime)$/i.test(String(genre)));
 }
 
-async function loadCatalogueIndex(): Promise<CatalogueIndex | null> {
-  if (catalogueIndexCache && Date.now() - catalogueIndexCache.at < CATALOGUE_INDEX_TTL) {
-    return catalogueIndexCache;
-  }
-  if (catalogueIndexInflight) return catalogueIndexInflight;
-  catalogueIndexInflight = (async () => {
-    try {
-      const db = await getDb();
-      const docs = await db
-        .collection<CatalogueDocument>(COLLECTIONS.catalogue)
-        .find(
-          {
-            $or: [
-              { genres: /^(animation|animé|anime)$/i },
-              { animeSamaSlug: { $type: "string", $ne: "" } },
-            ],
-          },
-          { projection: { seasons: 0, cast: 0 } },
-        )
-        .toArray();
-      const bySlug = new Map<string, CatalogueIndexRecord>();
-      const byTmdbId = new Map<string, CatalogueIndexRecord>();
-      const byTitle = new Map<string, CatalogueIndexRecord[]>();
-      for (const doc of docs) {
-        const record = catalogueRecordFromDocument(doc);
-        if (!record) continue;
-        const slug = String(doc.animeSamaSlug ?? "").trim().toLowerCase();
-        if (slug) {
-          const existing = bySlug.get(slug);
-          if (!existing || catalogueRecordRank(record) > catalogueRecordRank(existing)) {
-            bySlug.set(slug, record);
-          }
-        }
-        if (record.tmdbId && record.mediaType) {
-          const key = `${record.mediaType}-${record.tmdbId}`;
-          const existing = byTmdbId.get(key);
-          if (!existing || catalogueRecordRank(record) > catalogueRecordRank(existing)) {
-            byTmdbId.set(key, record);
-          }
-        }
-        addTitleIndex(byTitle, record.summary.titre, record);
-        addTitleIndex(byTitle, doc.title, record);
-        addTitleIndex(byTitle, doc.originalTitle, record);
-        if (doc.titles && typeof doc.titles === "object") {
-          for (const value of Object.values(doc.titles)) addTitleIndex(byTitle, value, record);
-        }
-        if (Array.isArray(doc.synonyms)) {
-          for (const value of doc.synonyms) addTitleIndex(byTitle, value, record);
-        }
-        if (doc.animeSamaSlug) {
-          addTitleIndex(byTitle, String(doc.animeSamaSlug).replace(/[-_]+/g, " "), record);
-        }
-      }
-      const index: CatalogueIndex = { at: Date.now(), bySlug, byTmdbId, byTitle };
-      catalogueIndexCache = index;
-      return index;
-    } catch {
-      return null;
-    } finally {
-      catalogueIndexInflight = null;
-    }
-  })();
-  return catalogueIndexInflight;
+function bestCatalogueRecord(docs: CatalogueDocument[]): CatalogueIndexRecord | null {
+  const records = docs
+    .filter(isAnimationCatalogueDoc)
+    .map(catalogueRecordFromDocument)
+    .filter((record): record is CatalogueIndexRecord => Boolean(record));
+  if (!records.length) return null;
+  return records.sort((a, b) => catalogueRecordRank(b) - catalogueRecordRank(a))[0]!;
 }
 
-function lookupCatalogueRecord(
-  index: CatalogueIndex | null,
+/**
+ * Recherche ciblée dans le catalogue (index `animeSamaSlug`, `title`,
+ * `originalTitle`, `titles.fr`) au lieu de charger les 4 000 fiches animées :
+ * le chargement complet de l'index prenait plusieurs dizaines de secondes.
+ */
+async function findCatalogueRecordBySlugOrTitle(
   slug: string,
   titles: string[],
-): CatalogueIndexRecord | null {
-  if (!index) return null;
-  const direct = index.bySlug.get(slug.trim().toLowerCase());
-  if (direct) return direct;
-  for (const title of titles) {
-    const key = normalizeKey(title);
-    if (!key) continue;
-    const matches = index.byTitle.get(key);
-    if (matches?.length) {
-      return [...matches].sort((a, b) => catalogueRecordRank(b) - catalogueRecordRank(a))[0]!;
+): Promise<CatalogueIndexRecord | null> {
+  try {
+    const db = await getDb();
+    const collection = db.collection<CatalogueDocument>(COLLECTIONS.catalogue);
+    const direct = await collection.findOne(
+      { animeSamaSlug: slug.trim().toLowerCase() },
+      { projection: CATALOGUE_PROJECTION },
+    );
+    const directRecord = direct ? catalogueRecordFromDocument(direct) : null;
+    if (directRecord && isAnimationCatalogueDoc(direct)) return directRecord;
+
+    const uniqueTitles = [...new Set(titles.map((title) => title.trim()).filter(Boolean))].slice(0, 8);
+    if (!uniqueTitles.length) return null;
+    for (const field of ["title", "originalTitle", "titles.fr"] as const) {
+      const docs = await collection
+        .find({ [field]: { $in: uniqueTitles } }, { projection: CATALOGUE_PROJECTION })
+        .limit(8)
+        .toArray();
+      const record = bestCatalogueRecord(docs);
+      if (record) return record;
     }
+  } catch {
+    // Sans base, TMDB et Anime-Sama restent disponibles.
   }
   return null;
+}
+
+async function findCatalogueRecordByTmdb(
+  tmdbId: number,
+  mediaType: MediaType,
+): Promise<CatalogueIndexRecord | null> {
+  try {
+    const db = await getDb();
+    const docs = await db
+      .collection<CatalogueDocument>(COLLECTIONS.catalogue)
+      .find({ tmdbId }, { projection: CATALOGUE_PROJECTION })
+      .limit(5)
+      .toArray();
+    const records = docs
+      .filter(isAnimationCatalogueDoc)
+      .map(catalogueRecordFromDocument)
+      .filter((record): record is CatalogueIndexRecord => Boolean(record));
+    return records.find((record) => record.mediaType === mediaType) ?? records[0] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function infoFromCatalogueRecord(record: CatalogueIndexRecord): MangaInfo {
@@ -446,27 +448,11 @@ function infoTitles(entry: MangaEntry, meta?: MangaScanMeta | null): string[] {
 
 function applyInfoToEntry(entry: MangaEntry, info: MangaInfo): void {
   entry.info = info;
+  hydratedEntries.add(entry);
   if (info.source === "anime-sama") return;
   if (!entry.titreScan) entry.titreScan = entry.titre;
   if (info.titre) entry.titre = info.titre;
   if (info.affiche) entry.affiche = info.affiche;
-}
-
-async function updateStoredListEntry(entry: MangaEntry): Promise<void> {
-  try {
-    const db = await getDb();
-    const set: Record<string, unknown> = {
-      "items.$.titre": entry.titre,
-      "items.$.affiche": entry.affiche,
-    };
-    if (entry.titreScan) set["items.$.titreScan"] = entry.titreScan;
-    if (entry.info) set["items.$.info"] = entry.info;
-    await db
-      .collection<StoredList>(COLLECTIONS.freshness)
-      .updateOne({ _id: LIST_DOC_ID, "items.slug": entry.slug }, { $set: set });
-  } catch {
-    // Le cache Mongo de la liste reste facultatif.
-  }
 }
 
 function applyInfoToCachedEntry(slug: string, info: MangaInfo): void {
@@ -474,7 +460,7 @@ function applyInfoToCachedEntry(slug: string, info: MangaInfo): void {
   const entry = listCache.value.find((item) => item.slug === slug);
   if (!entry) return;
   applyInfoToEntry(entry, info);
-  void updateStoredListEntry(entry);
+  scheduleStoredListWrite();
 }
 
 async function readStoredMangaInfo(slug: string): Promise<CacheEntry<MangaInfo> | null> {
@@ -521,26 +507,6 @@ async function persistMangaInfo(slug: string, info: MangaInfo): Promise<void> {
     );
   } catch {
     // La persistance est facultative : le résultat reste en mémoire.
-  }
-}
-
-async function persistMangaInfoMany(items: Array<{ slug: string; info: MangaInfo }>): Promise<void> {
-  if (items.length === 0) return;
-  try {
-    const db = await getDb();
-    const now = new Date();
-    await db.collection<StoredMangaInfo>(COLLECTIONS.mangas).bulkWrite(
-      items.map(({ slug, info }) => ({
-        updateOne: {
-          filter: { _id: slug },
-          update: { $set: { slug, info, updatedAt: now, checkedAt: now } },
-          upsert: true,
-        },
-      })),
-      { ordered: false },
-    );
-  } catch {
-    // Le catalogue garde quand même les métadonnées en mémoire.
   }
 }
 
@@ -679,25 +645,14 @@ async function findStrictTmdbMatch(
   return best ? { mediaType: best.mediaType, tmdbId: best.tmdbId } : null;
 }
 
-function catalogueRecordForInfo(
-  index: CatalogueIndex | null,
-  info: MangaInfo | null | undefined,
-): CatalogueIndexRecord | null {
-  if (!index || !info || info.source !== "tmdb" || !info.tmdbId || !info.mediaType) return null;
-  return index.byTmdbId.get(`${info.mediaType}-${info.tmdbId}`) ?? null;
-}
-
-async function resolveTmdbInfo(
-  titles: string[],
-  index: CatalogueIndex | null,
-): Promise<MangaInfo | null> {
+async function resolveTmdbInfo(titles: string[]): Promise<MangaInfo | null> {
   const match = await findStrictTmdbMatch(titles);
   if (!match) return null;
   const details = await fetchTmdbDetails(match.mediaType, match.tmdbId).catch(() => null);
   if (!details) return null;
   const genres = details.genres.length ? details.genres : [];
   if (!genres.some((genre) => /animation/i.test(genre))) return null;
-  const dbRecord = index?.byTmdbId.get(`${match.mediaType}-${match.tmdbId}`);
+  const dbRecord = await findCatalogueRecordByTmdb(match.tmdbId, match.mediaType);
   if (dbRecord) return infoFromCatalogueRecord(dbRecord);
   const overview = await tmdbOverview(match.mediaType, match.tmdbId).catch(() => null);
   const year = /^(\d{4})/.exec(details.date ?? "")?.[1];
@@ -726,12 +681,12 @@ async function resolveTmdbInfo(
  */
 export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta | null): Promise<MangaInfo> {
   const slug = entry.slug;
+  const now = Date.now();
   const cached = mangaInfoCache.get(slug);
-  if (cached && Date.now() - cached.at < MANGA_INFO_MEMORY_TTL) {
-    if (cached.value.source === "anime-sama") {
+  if (cached && now - cached.at < MANGA_INFO_MEMORY_TTL) {
+    if (cached.value.source === "anime-sama" && meta) {
       const fresh = infoFromAnimeSama(entry, meta);
-      mangaInfoCache.set(slug, { at: Date.now(), value: fresh });
-      applyInfoToCachedEntry(slug, fresh);
+      mangaInfoCache.set(slug, { at: now, value: fresh });
       return fresh;
     }
     return cached.value;
@@ -739,9 +694,26 @@ export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta |
   const inflight = mangaInfoInflight.get(slug);
   if (inflight) return inflight;
   const promise = (async (): Promise<MangaInfo> => {
+    // Les fiches déjà synchronisées dans la liste (`entry.info`) ou dans la
+    // collection `mangas` sont servies sans interroger le catalogue.
+    if (entry.info) {
+      const info = entry.info.source === "anime-sama" && meta
+        ? infoFromAnimeSama(entry, meta)
+        : entry.info;
+      mangaInfoCache.set(slug, { at: Date.now(), value: info });
+      return info;
+    }
+    const stored = await readStoredMangaInfo(slug);
+    if (stored && Date.now() - stored.at < MANGA_INFO_STORE_TTL) {
+      const info = stored.value.source === "anime-sama" && meta
+        ? infoFromAnimeSama(entry, meta)
+        : stored.value;
+      mangaInfoCache.set(slug, { at: Date.now(), value: info });
+      applyInfoToCachedEntry(slug, info);
+      return info;
+    }
     const titles = infoTitles(entry, meta);
-    const index = await loadCatalogueIndex().catch(() => null);
-    const dbRecord = lookupCatalogueRecord(index, slug, titles);
+    const dbRecord = await findCatalogueRecordBySlugOrTitle(slug, titles);
     if (dbRecord) {
       const info = infoFromCatalogueRecord(dbRecord);
       mangaInfoCache.set(slug, { at: Date.now(), value: info });
@@ -749,22 +721,7 @@ export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta |
       await persistMangaInfo(slug, info);
       return info;
     }
-    const stored = await readStoredMangaInfo(slug);
-    if (stored && Date.now() - stored.at < MANGA_INFO_STORE_TTL) {
-      if (stored.value.source === "anime-sama") {
-        const fresh = infoFromAnimeSama(entry, meta);
-        mangaInfoCache.set(slug, { at: Date.now(), value: fresh });
-        applyInfoToCachedEntry(slug, fresh);
-        return fresh;
-      }
-      const dbRecord = catalogueRecordForInfo(index, stored.value);
-      const info = dbRecord ? infoFromCatalogueRecord(dbRecord) : stored.value;
-      mangaInfoCache.set(slug, { at: Date.now(), value: info });
-      applyInfoToCachedEntry(slug, info);
-      if (dbRecord) await persistMangaInfo(slug, info);
-      return info;
-    }
-    const tmdbInfo = await resolveTmdbInfo(titles, index);
+    const tmdbInfo = await resolveTmdbInfo(titles);
     if (tmdbInfo) {
       mangaInfoCache.set(slug, { at: Date.now(), value: tmdbInfo });
       applyInfoToCachedEntry(slug, tmdbInfo);
@@ -828,48 +785,56 @@ async function buildMangas(): Promise<MangaEntry[]> {
       variants,
     });
   }
-  const [index, storedInfo] = await Promise.all([
-    loadCatalogueIndex().catch(() => null),
-    readStoredMangaInfoMap().catch(() => new Map<string, StoredMangaInfoRecord>()),
-  ]);
-  const now = Date.now();
-  const synced: Array<{ slug: string; info: MangaInfo }> = [];
-  for (const entry of entries) {
-    const record = index
-      ? lookupCatalogueRecord(index, entry.slug, [entry.titre, entry.slug.replace(/[-_]+/g, " ")])
-      : null;
-    let info = record ? infoFromCatalogueRecord(record) : null;
-    if (!info) {
-      const stored = storedInfo.get(entry.slug);
-      if (stored && now - stored.checkedAt < MANGA_INFO_STORE_TTL) {
-        const dbRecord = catalogueRecordForInfo(index, stored.info);
-        info = dbRecord ? infoFromCatalogueRecord(dbRecord) : stored.info;
-      }
-    }
-    if (!info) continue;
-    applyInfoToEntry(entry, info);
-    if (info.source === "db") synced.push({ slug: entry.slug, info });
-  }
-  if (synced.length) await persistMangaInfoMany(synced);
   entries.sort((a, b) => a.titre.localeCompare(b.titre, "fr", { sensitivity: "base", numeric: true }));
   return entries;
 }
 
+/** Applique les métadonnées déjà persistées et retourne les fiches encore à résoudre. */
+async function applyStoredMangaInfo(entries: MangaEntry[]): Promise<MangaEntry[]> {
+  const storedInfo = await readStoredMangaInfoMap().catch(
+    () => new Map<string, StoredMangaInfoRecord>(),
+  );
+  const now = Date.now();
+  const pending: MangaEntry[] = [];
+  for (const entry of entries) {
+    if (hydratedEntries.has(entry)) continue;
+    const stored = storedInfo.get(entry.slug);
+    if (stored && now - stored.checkedAt < MANGA_INFO_STORE_TTL) {
+      applyInfoToEntry(entry, stored.info);
+    } else {
+      pending.push(entry);
+    }
+  }
+  return pending;
+}
+
 /**
  * Complète en arrière-plan les fiches qui n'ont pas encore de métadonnées
- * catalogue/TMDB (recherche TMDB puis repli Anime-Sama), sans bloquer la page.
+ * catalogue/TMDB (lecture groupée de `mangas`, puis recherche TMDB / repli
+ * Anime-Sama), sans bloquer la page.
  */
-function scheduleMangaInfoEnrichment(entries: MangaEntry[]): void {
+function scheduleMangaInfoEnrichment(
+  entries: MangaEntry[],
+  preparedPending?: MangaEntry[],
+): void {
   if (enrichmentRun) return;
-  const pending = entries.filter((entry) => !entry.info);
-  if (!pending.length) return;
+  if (!preparedPending && entries.every((entry) => hydratedEntries.has(entry))) return;
   enrichmentRun = (async () => {
+    let pending = preparedPending;
+    if (!pending) {
+      // Les fiches déjà persistées dans `mangas` sont appliquées d'un coup ;
+      // seules les nouvelles œuvres passent par la recherche en ligne.
+      pending = await applyStoredMangaInfo(listCache?.value ?? entries);
+      if (listCache) await writeStoredList(listCache.value, listCache.at);
+    }
+    if (!pending.length) return;
+
     let cursor = 0;
     let sinceWrite = 0;
     const workers = Array.from({ length: Math.min(3, pending.length) }, async () => {
       while (cursor < pending.length) {
         const entry = pending[cursor++]!;
-        if (entry.info) continue;
+        if (hydratedEntries.has(entry)) continue;
         try {
           await resolveMangaInfo(entry);
         } catch {
@@ -889,52 +854,174 @@ function scheduleMangaInfoEnrichment(entries: MangaEntry[]): void {
   });
 }
 
-type StoredList = { _id: string; at: number; items: MangaEntry[] };
+type StoredListDoc = {
+  _id: string;
+  at: number;
+  encoding: string;
+  data: string;
+};
 
-async function readStoredList(): Promise<CacheEntry<MangaEntry[]> | null> {
+const THUMB_BASE = "https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/";
+const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500/";
+type CompactMangaRow = [string, string, string, string, string, number];
+
+function encodeListAffiche(slug: string, affiche: string | null): string {
+  if (!affiche) return "";
+  if (affiche === `${THUMB_BASE}${slug}.webp`) return "";
+  if (affiche.startsWith(TMDB_POSTER_BASE)) return `t:${affiche.slice(TMDB_POSTER_BASE.length)}`;
+  return `u:${affiche}`;
+}
+
+function decodeListAffiche(slug: string, value: string): string {
+  if (!value) return thumbUrl(undefined, slug);
+  if (value.startsWith("t:")) return `${TMDB_POSTER_BASE}${value.slice(2)}`;
+  if (value.startsWith("u:")) return value.slice(2);
+  return value;
+}
+
+function encodeStoredList(items: MangaEntry[], at: number): Omit<StoredListDoc, "_id"> {
+  const rows: CompactMangaRow[] = items.map((entry) => [
+    entry.slug,
+    entry.titre,
+    encodeListAffiche(entry.slug, entry.affiche),
+    entry.variants
+      .map((variant) => `${variant.key}=${variant.langs.map((lang) => lang.code).join(",")}`)
+      .join("|"),
+    entry.titreScan ?? "",
+    hydratedEntries.has(entry) ? 1 : 0,
+  ]);
+  return {
+    at,
+    encoding: LIST_ENCODING,
+    data: gzipSync(Buffer.from(JSON.stringify(rows))).toString("base64"),
+  };
+}
+
+function decodeStoredList(data: unknown): MangaEntry[] | null {
+  if (typeof data !== "string" || !data) return null;
   try {
-    const db = await getDb();
-    const doc = await db.collection<StoredList>(COLLECTIONS.freshness).findOne({ _id: LIST_DOC_ID });
-    if (!doc || !Array.isArray(doc.items) || !doc.items.length) return null;
-    return { at: Number(doc.at) || 0, value: doc.items };
+    const rows = JSON.parse(gunzipSync(Buffer.from(data, "base64")).toString("utf8")) as unknown;
+    if (!Array.isArray(rows)) return null;
+    const entries: MangaEntry[] = [];
+    for (const raw of rows) {
+      if (!Array.isArray(raw) || raw.length < 4) continue;
+      const [slug, titre, affiche, variantsCode, titreScan, hydrated] = raw as Partial<CompactMangaRow>;
+      if (typeof slug !== "string" || typeof titre !== "string") continue;
+      const variants: MangaVariant[] = String(variantsCode ?? "")
+        .split("|")
+        .filter(Boolean)
+        .map((part) => {
+          const separator = part.indexOf("=");
+          const key = separator >= 0 ? part.slice(0, separator) : part;
+          const codes = separator >= 0 ? part.slice(separator + 1) : "";
+          return {
+            key,
+            label: variantLabel(key),
+            langs: codes
+              .split(",")
+              .filter(Boolean)
+              .map((code) => ({ code, label: langLabel(code) })),
+          };
+        })
+        .filter((variant) => Boolean(variant.key) && variant.langs.length > 0);
+      if (!variants.length) continue;
+      const entry: MangaEntry = {
+        slug,
+        titre,
+        ...(typeof titreScan === "string" && titreScan ? { titreScan } : {}),
+        affiche: decodeListAffiche(slug, typeof affiche === "string" ? affiche : ""),
+        variants,
+      };
+      if (hydrated === 1) hydratedEntries.add(entry);
+      entries.push(entry);
+    }
+    return entries.length ? entries : null;
   } catch {
     return null;
   }
 }
 
-async function writeStoredList(items: MangaEntry[], at: number): Promise<void> {
+async function readStoredList(): Promise<CacheEntry<MangaEntry[]> | null> {
   try {
     const db = await getDb();
-    await db
-      .collection<StoredList>(COLLECTIONS.freshness)
-      .updateOne({ _id: LIST_DOC_ID }, { $set: { at, items } }, { upsert: true });
+    const doc = await db.collection<StoredListDoc>(COLLECTIONS.freshness).findOne({ _id: LIST_DOC_ID });
+    if (!doc || doc.encoding !== LIST_ENCODING || !doc.data) return null;
+    const value = decodeStoredList(doc.data);
+    if (!value) return null;
+    return { at: Number(doc.at) || 0, value };
   } catch {
-    // Le cache Mongo est facultatif : la liste reste en mémoire.
+    return null;
   }
+}
+
+let listWriteQueue: Promise<void> = Promise.resolve();
+let listWriteTimer: ReturnType<typeof setTimeout> | null = null;
+
+function writeStoredList(items: MangaEntry[], at: number): Promise<void> {
+  const payload = encodeStoredList(items, at);
+  listWriteQueue = listWriteQueue
+    .then(async () => {
+      try {
+        const db = await getDb();
+        await db
+          .collection<StoredListDoc>(COLLECTIONS.freshness)
+          .updateOne({ _id: LIST_DOC_ID }, { $set: payload }, { upsert: true });
+      } catch {
+        // Le cache Mongo est facultatif : la liste reste en mémoire.
+      }
+    })
+    .catch(() => undefined);
+  return listWriteQueue;
+}
+
+/** Regroupe les écritures quand les fiches sont enrichies une par une. */
+function scheduleStoredListWrite(): void {
+  if (listWriteTimer) return;
+  listWriteTimer = setTimeout(() => {
+    listWriteTimer = null;
+    if (listCache) void writeStoredList(listCache.value, listCache.at);
+  }, 1200);
+  listWriteTimer.unref?.();
+}
+
+/** Reconstruit la liste en arrière-plan sans retarder les visiteurs. */
+function scheduleListRefresh(): void {
+  if (listRefreshInflight) return;
+  listRefreshInflight = (async () => {
+    const built = await buildMangas().catch(() => [] as MangaEntry[]);
+    if (!built.length) return;
+    const pending = await applyStoredMangaInfo(built);
+    const at = Date.now();
+    listCache = { at, value: built };
+    await writeStoredList(built, at);
+    if (pending.length) scheduleMangaInfoEnrichment(built, pending);
+  })().finally(() => {
+    listRefreshInflight = null;
+  });
 }
 
 export async function listMangas(): Promise<MangaEntry[]> {
   const now = Date.now();
-  if (listCache && now - listCache.at < LIST_MEMORY_TTL) return listCache.value;
+  if (listCache) {
+    if (now - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
+    return listCache.value;
+  }
   if (listInflight) return listInflight;
   listInflight = (async () => {
     const stored = await readStoredList();
-    if (stored && stored.value.length && now - stored.at < LIST_STORE_TTL) {
+    if (stored?.value.length) {
       listCache = stored;
       scheduleMangaInfoEnrichment(stored.value);
+      if (Date.now() - stored.at >= LIST_REFRESH_TTL) scheduleListRefresh();
       return stored.value;
     }
     const built = await buildMangas().catch(() => [] as MangaEntry[]);
     if (built.length) {
-      listCache = { at: Date.now(), value: built };
-      void writeStoredList(built, listCache.at);
+      const at = Date.now();
+      listCache = { at, value: built };
+      void writeStoredList(built, at);
       scheduleMangaInfoEnrichment(built);
       return built;
-    }
-    if (stored?.value.length) {
-      listCache = stored;
-      scheduleMangaInfoEnrichment(stored.value);
-      return stored.value;
     }
     return [];
   })().finally(() => {
@@ -1003,54 +1090,107 @@ function parseVariantDisplay(html: string, variant: string, lang: string): strin
   return null;
 }
 
-export async function getMangaScanMeta(slug: string, variant: string, lang: string): Promise<MangaScanMeta | null> {
-  const key = `${slug}/${variant}/${lang}`;
-  const cached = scanMetaCache.get(key);
-  if (cached && Date.now() - cached.at < SCAN_META_TTL) return cached.value;
+async function readStoredScanMeta(key: string): Promise<CacheEntry<MangaScanMeta> | null> {
+  try {
+    const db = await getDb();
+    const doc = await db
+      .collection<StoredScanMeta>(COLLECTIONS.mangaScans)
+      .findOne({ _id: key });
+    if (!doc?.meta || !Array.isArray(doc.meta.chapters)) return null;
+    const at = new Date(doc.checkedAt ?? doc.updatedAt ?? 0).getTime();
+    if (!Number.isFinite(at) || at <= 0) return null;
+    return { at, value: doc.meta };
+  } catch {
+    return null;
+  }
+}
+
+async function persistScanMeta(key: string, meta: MangaScanMeta): Promise<void> {
+  try {
+    const db = await getDb();
+    const now = new Date();
+    await db.collection<StoredScanMeta>(COLLECTIONS.mangaScans).updateOne(
+      { _id: key },
+      {
+        $set: {
+          slug: meta.slug,
+          variant: meta.variant,
+          lang: meta.lang,
+          meta,
+          updatedAt: now,
+          checkedAt: now,
+        },
+      },
+      { upsert: true },
+    );
+  } catch {
+    // Le cache mémoire suffit si Mongo est indisponible.
+  }
+}
+
+async function fetchMangaScanMetaFromSource(
+  slug: string,
+  variant: string,
+  lang: string,
+): Promise<MangaScanMeta | null> {
+  const page = await fetchText(
+    `${SITE}/catalogue/${encodeURIComponent(slug)}/${encodeURIComponent(variant)}/${encodeURIComponent(lang)}/`,
+    { timeoutMs: 15_000, headers: { Accept: "text/html" } },
+  );
+  if (!page?.ok) return null;
+  const html = page.text;
+  const oeuvreMatch = /<h1[^>]*id=["']titreOeuvre["'][^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+  // Anime-Sama lit `titreOeuvre.innerHTML` tel quel pour appeler
+  // `get_nb_chap_et_img.php` : certains dossiers ont des espaces finaux
+  // (« Innocent  », « Kingdom »…), il faut donc ne pas les rogner ici.
+  const oeuvre = decodeHtml((oeuvreMatch?.[1] ?? "").replace(/<[^>]+>/g, ""));
+  if (!oeuvre.trim()) return null;
+  const titleMatch = /<title>([^<]*)<\/title>/i.exec(html);
+  const pageTitle = decodeHtml(titleMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
+  const displayedTitle = pageTitle
+    .replace(/\s*-\s*Scans\b.*$/i, "")
+    .replace(/\s*\|\s*Anime-Sama.*$/i, "")
+    .trim();
+  const descMatch = /<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(html);
+  const rawDescription = decodeHtml(descMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
+  const descriptionMarker = "sur Anime-Sama.";
+  const markerIndex = rawDescription.indexOf(descriptionMarker);
+  const synopsis = markerIndex >= 0
+    ? rawDescription.slice(markerIndex + descriptionMarker.length).trim() || null
+    : null;
+  const imageMatch = /<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']*)["']/i.exec(html);
+  const image = imageMatch?.[1] ? decodeHtml(imageMatch[1]) : null;
+  const { chapters, counts } = await parseChapters(oeuvre);
+  if (!chapters.length) return null;
+  return {
+    slug,
+    variant,
+    lang,
+    titre: displayedTitle || oeuvre.trim(),
+    oeuvre,
+    synopsis,
+    affiche: image,
+    chapters,
+    counts,
+    variantLabel: parseVariantDisplay(html, variant, lang),
+  };
+}
+
+function refreshMangaScanMeta(
+  slug: string,
+  variant: string,
+  lang: string,
+  key: string,
+): Promise<MangaScanMeta | null> {
   const inflight = scanMetaInflight.get(key);
   if (inflight) return inflight;
-  const promise = (async () => {
-    const page = await fetchText(
-      `${SITE}/catalogue/${encodeURIComponent(slug)}/${encodeURIComponent(variant)}/${encodeURIComponent(lang)}/`,
-      { timeoutMs: 15_000, headers: { Accept: "text/html" } },
-    );
-    if (!page?.ok) return null;
-    const html = page.text;
-    const oeuvreMatch = /<h1[^>]*id=["']titreOeuvre["'][^>]*>([\s\S]*?)<\/h1>/i.exec(html);
-    // Anime-Sama lit `titreOeuvre.innerHTML` tel quel pour appeler
-    // `get_nb_chap_et_img.php` : certains dossiers ont des espaces finaux
-    // (« Innocent  », « Kingdom »…), il faut donc ne pas les rogner ici.
-    const oeuvre = decodeHtml((oeuvreMatch?.[1] ?? "").replace(/<[^>]+>/g, ""));
-    if (!oeuvre.trim()) return null;
-    const titleMatch = /<title>([^<]*)<\/title>/i.exec(html);
-    const pageTitle = decodeHtml(titleMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
-    const displayedTitle = pageTitle
-      .replace(/\s*-\s*Scans\b.*$/i, "")
-      .replace(/\s*\|\s*Anime-Sama.*$/i, "")
-      .trim();
-    const descMatch = /<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(html);
-    const rawDescription = decodeHtml(descMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
-    const descriptionMarker = "sur Anime-Sama.";
-    const markerIndex = rawDescription.indexOf(descriptionMarker);
-    const synopsis = markerIndex >= 0 ? rawDescription.slice(markerIndex + descriptionMarker.length).trim() || null : null;
-    const imageMatch = /<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']*)["']/i.exec(html);
-    const image = imageMatch?.[1] ? decodeHtml(imageMatch[1]) : null;
-    const { chapters, counts } = await parseChapters(oeuvre);
-    const value: MangaScanMeta = {
-      slug,
-      variant,
-      lang,
-      titre: displayedTitle || oeuvre.trim(),
-      oeuvre,
-      synopsis,
-      affiche: image,
-      chapters,
-      counts,
-      variantLabel: parseVariantDisplay(html, variant, lang),
-    };
-    if (chapters.length) scanMetaCache.set(key, { at: Date.now(), value });
-    return value;
-  })()
+  const promise = fetchMangaScanMetaFromSource(slug, variant, lang)
+    .then(async (value) => {
+      if (!value?.chapters.length) return value;
+      scanMetaCache.set(key, { at: Date.now(), value });
+      await persistScanMeta(key, value);
+      return value;
+    })
     .catch(() => null)
     .finally(() => {
       scanMetaInflight.delete(key);
@@ -1059,9 +1199,29 @@ export async function getMangaScanMeta(slug: string, variant: string, lang: stri
   return promise;
 }
 
-/** Adresse de la page de scan sur Anime-Sama (servie au navigateur via `/api/mangas/image`). */
-export function mangaPageSourceUrl(oeuvre: string, chapter: number, page: number): string {
-  return `${SITE}/s2/scans/${encodeURIComponent(oeuvre)}/${chapter}/${page}.jpg`;
+export async function getMangaScanMeta(
+  slug: string,
+  variant: string,
+  lang: string,
+): Promise<MangaScanMeta | null> {
+  const key = `${slug}/${variant}/${lang}`;
+  const now = Date.now();
+  const cached = scanMetaCache.get(key);
+  if (cached) {
+    if (now - cached.at >= SCAN_META_REFRESH_AFTER) {
+      void refreshMangaScanMeta(slug, variant, lang, key);
+    }
+    return cached.value;
+  }
+  const stored = await readStoredScanMeta(key);
+  if (stored) {
+    scanMetaCache.set(key, stored);
+    if (now - stored.at >= SCAN_META_REFRESH_AFTER) {
+      void refreshMangaScanMeta(slug, variant, lang, key);
+    }
+    return stored.value;
+  }
+  return refreshMangaScanMeta(slug, variant, lang, key);
 }
 
 export function mangaChapterCount(meta: MangaScanMeta, chapter: number): number {

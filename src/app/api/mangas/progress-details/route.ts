@@ -1,9 +1,21 @@
 import { NextResponse } from "next/server";
 
 import { isMangaSlug } from "@/lib/manga-progress";
-import { listMangas } from "@/lib/mangas";
+import type { MangaInfo } from "@/lib/mangas-types";
+import { COLLECTIONS, getDb } from "@/lib/mongodb";
 
 export const dynamic = "force-dynamic";
+
+type StoredManga = {
+  _id: string;
+  info?: MangaInfo | null;
+};
+
+function fallbackTitle(slug: string): string {
+  return slug
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
 
 /** Métadonnées d'affichage des mangas en cours de lecture (section d'accueil). */
 export async function GET(request: Request) {
@@ -14,17 +26,21 @@ export async function GET(request: Request) {
   if (!slugs.length) return NextResponse.json({ items: [] });
 
   try {
-    const entries = await listMangas();
-    const bySlug = new Map(entries.map((entry) => [entry.slug, entry]));
-    const items = slugs.flatMap((slug) => {
-      const entry = bySlug.get(slug);
-      if (!entry) return [];
-      return [{
+    const db = await getDb();
+    const docs = await db
+      .collection<StoredManga>(COLLECTIONS.mangas)
+      .find({ _id: { $in: slugs } }, { projection: { info: 1 } })
+      .toArray();
+    const bySlug = new Map(docs.map((doc) => [doc._id, doc.info]));
+    const items = slugs.map((slug) => {
+      const info = bySlug.get(slug);
+      return {
         slug,
-        titre: entry.info?.titre ?? entry.titre,
-        affiche: entry.info?.affiche ?? entry.affiche,
-        banniere: entry.info?.banniere ?? null,
-      }];
+        titre: info?.titre?.trim() || fallbackTitle(slug),
+        affiche: info?.affiche
+          || `https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/${slug}.webp`,
+        banniere: info?.banniere ?? null,
+      };
     });
     return NextResponse.json({ items }, {
       headers: { "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=600" },

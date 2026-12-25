@@ -60,6 +60,8 @@ export const COLLECTIONS = {
   searchPopularity: "searchPopularity",
   /** Métadonnées synchronisées des scans (source catalogue / TMDB). */
   mangas: "mangas",
+  /** Chapitres et pages des scans, mis en cache pour un chargement instantané. */
+  mangaScans: "mangaScans",
 } as const;
 
 /**
@@ -147,6 +149,24 @@ async function ensureIndexes(db: Db): Promise<void> {
       .collection(COLLECTIONS.sourceStats)
       .createIndex({ provider: 1 }, { unique: true, name: "source_stats_provider" })
       .catch((error) => console.error("[mongo] index sourceStats.provider:", error.message)),
+  ]);
+
+  // Index de recherche ciblée du catalogue (24 000 fiches volumineuses) : leur
+  // construction ne doit jamais retarder la première requête servie.
+  const catalogue = db.collection(COLLECTIONS.catalogue);
+  void Promise.all([
+    catalogue
+      .createIndex({ animeSamaSlug: 1 }, { sparse: true, name: "animeSamaSlug_1" })
+      .catch((error) => console.error("[mongo] index catalogue.animeSamaSlug:", error.message)),
+    catalogue
+      .createIndex({ title: 1 }, { name: "title_1" })
+      .catch((error) => console.error("[mongo] index catalogue.title:", error.message)),
+    catalogue
+      .createIndex({ originalTitle: 1 }, { sparse: true, name: "originalTitle_1" })
+      .catch((error) => console.error("[mongo] index catalogue.originalTitle:", error.message)),
+    catalogue
+      .createIndex({ "titles.fr": 1 }, { sparse: true, name: "titles_fr_1" })
+      .catch((error) => console.error("[mongo] index catalogue.titles.fr:", error.message)),
   ]);
 }
 

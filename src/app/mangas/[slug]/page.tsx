@@ -29,11 +29,9 @@ export async function generateMetadata({ params }: Pick<PageProps, "params">): P
   const slug = normalizeSlug((await params).slug);
   const entry = /^[a-z0-9._-]+$/.test(slug) ? await getMangaEntry(slug).catch(() => null) : null;
   if (!entry) return { title: "Mangas · CornFlix" };
-  const selection = selectMangaVariant(entry);
-  const meta = selection
-    ? await getMangaScanMeta(slug, selection.variant.key, selection.lang.code).catch(() => null)
-    : null;
-  const info = await resolveMangaInfo(entry, meta).catch(() => null);
+  // Les métadonnées de la fiche (catalogue/TMDB) sont déjà en cache : pas
+  // besoin d'attendre la page Anime-Sama des chapitres pour le <head>.
+  const info = await resolveMangaInfo(entry).catch(() => null);
   const titre = info?.titre ?? entry.titre;
   const description = info?.synopsis?.trim() || `Lire les scans de ${titre} en ligne sur CornFlix.`;
   return {
@@ -222,7 +220,6 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                 <div className="mt-6 flex flex-wrap gap-3">
                   <Link
                     href={`/mangas/${slug}/${firstChapter}?${queryString}`}
-                    prefetch={false}
                     className="inline-flex h-11 items-center rounded-full bg-brand px-5 text-sm font-semibold text-white transition hover:brightness-110"
                   >
                     Lire le chapitre {firstChapter}
@@ -230,7 +227,6 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                   {lastChapter !== firstChapter && (
                     <Link
                       href={`/mangas/${slug}/${lastChapter}?${queryString}`}
-                      prefetch={false}
                       className="inline-flex h-11 items-center rounded-full border border-line px-5 text-sm font-semibold text-ink transition hover:border-brand/60"
                     >
                       Dernier chapitre ({lastChapter})

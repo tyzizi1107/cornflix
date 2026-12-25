@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 
 import { impersonateRequest } from "@/lib/impersonate";
-import { mangaPageSourceUrl } from "@/lib/mangas";
+import { mangaPageSourceUrl } from "@/lib/manga-pages";
 import { BASE_HEADERS } from "@/lib/providers/constants";
+import { hostRequiresImpersonation, rememberImpersonationHost } from "@/lib/providers/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const IMAGE_TIMEOUT_MS = 45_000;
+const IMPERSONATE_STATUSES = new Set([401, 403, 429, 451, 503]);
 
 type ImagePayload = { body: ArrayBuffer; contentType: string };
 
@@ -32,34 +34,42 @@ async function loadImage(url: string): Promise<{ payload: ImagePayload | null; s
     Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     Referer: "https://anime-sama.tv/",
   };
-  try {
-    const response = await fetch(url, {
-      headers,
-      redirect: "follow",
-      cache: "no-store",
-      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
-    });
-    if (response.ok) {
-      const contentType = response.headers.get("content-type") || "image/jpeg";
-      const buffer = await response.arrayBuffer();
-      if (!buffer.byteLength) return { payload: null, status: 502 };
-      return { payload: { body: buffer, contentType }, status: 200 };
+  let requiresImpersonation = hostRequiresImpersonation(url);
+  if (!requiresImpersonation) {
+    try {
+      const response = await fetch(url, {
+        headers,
+        redirect: "follow",
+        cache: "no-store",
+        signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        const contentType = response.headers.get("content-type") || "image/jpeg";
+        const buffer = await response.arrayBuffer();
+        if (!buffer.byteLength) return { payload: null, status: 502 };
+        return { payload: { body: buffer, contentType }, status: 200 };
+      }
+      if (IMPERSONATE_STATUSES.has(response.status)) {
+        requiresImpersonation = true;
+        try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
+      } else {
+        try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
+        return { payload: null, status: response.status };
+      }
+    } catch {
+      // Timeout ou erreur réseau : on tente l'empreinte navigateur ci-dessous.
+      requiresImpersonation = true;
     }
-    if (![403, 408, 429, 500, 502, 503, 504].includes(response.status)) {
-      try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
-      return { payload: null, status: response.status };
-    }
-    try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
-  } catch {
-    // Timeout ou erreur réseau : on tente l'empreinte navigateur ci-dessous.
   }
 
   const relayed = await impersonateRequest(url, {
     headers,
     timeoutMs: IMAGE_TIMEOUT_MS,
     followRedirects: true,
+    priority: true,
   }).catch(() => null);
   if (relayed && relayed.status >= 200 && relayed.status < 300 && relayed.body.byteLength) {
+    if (requiresImpersonation) rememberImpersonationHost(url);
     const body = new Uint8Array(relayed.body.byteLength);
     body.set(relayed.body);
     return {
@@ -76,7 +86,7 @@ async function loadImage(url: string): Promise<{ payload: ImagePayload | null; s
 /**
  * GET /api/mangas/image?o=<oeuvre>&c=<chapitre>&p=<page>
  * Relaie une page de scan d'Anime-Sama (même User-Agent et Referer que la
- * lecture sur le site) pour éviter les blocages Cloudflare / hotlink.
+ * lecture sur le site) quand l'URL directe est bloquée.
  */
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;

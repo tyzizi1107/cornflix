@@ -267,7 +267,7 @@ export function hostRequiresImpersonation(url: string): boolean {
   return true;
 }
 
-function rememberImpersonationHost(url: string): void {
+export function rememberImpersonationHost(url: string): void {
   const host = hostKeyOf(url);
   if (!host) return;
   impersonationHosts.set(host, Date.now() + IMPERSONATE_HOST_TTL_MS);

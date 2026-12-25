@@ -107,7 +107,7 @@ export function MangaContinueReading({
           : `Chapitre ${entry.chapter}`;
         return (
           <div key={slug} className="group group/cw relative w-[300px] shrink-0 snap-start lg:w-[calc((100%-40px)/3)]">
-            <Link href={href} prefetch={false} className="block">
+            <Link href={href} className="block">
               <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
                 <PosterImage
                   src={manga.banniere || manga.affiche}

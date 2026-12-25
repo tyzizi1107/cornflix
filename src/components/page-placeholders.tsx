@@ -328,3 +328,85 @@ export function MangaPlaceholders({ title, count = 3 }: { title: string; count?:
     </section>
   );
 }
+
+export function MangaCatalogueLoading() {
+  return (
+    <Frame>
+      <div className="mb-6 space-y-3">
+        <div className="h-3 w-24 rounded-full bg-black" />
+        <div className="h-11 w-44 rounded-full bg-black" />
+        <div className="h-4 w-full max-w-xl rounded-full bg-black" />
+      </div>
+      <div className="rounded-3xl border border-line bg-bg-soft">
+        <SearchBar />
+        <Toolbar />
+      </div>
+      <div className="mt-8 h-7 w-40 rounded-full bg-black" />
+      <PosterGrid />
+    </Frame>
+  );
+}
+
+export function MangaDetailLoading() {
+  return (
+    <div role="status" aria-label="Chargement du manga" className="relative isolate pb-20">
+      <section className="border-b border-line">
+        <div className="mx-auto max-w-[1200px] px-4 pb-10 pt-24 sm:px-6 lg:px-10 lg:pt-28">
+          <div className="h-4 w-32 rounded-full bg-black" />
+          <div className="mt-6 flex flex-col gap-8 sm:flex-row sm:items-start">
+            <div className="aspect-[2/3] w-[150px] shrink-0 rounded-2xl bg-black sm:w-[210px] lg:w-[230px]" />
+            <div className="min-w-0 flex-1 space-y-5">
+              <div className="h-3 w-32 rounded-full bg-black" />
+              <div className="h-10 w-2/3 max-w-md rounded-full bg-black" />
+              <div className="flex flex-wrap gap-2">
+                {Array.from({ length: 4 }, (_, i) => (
+                  <div key={i} className="h-7 w-20 rounded-full bg-black" />
+                ))}
+              </div>
+              <div className="space-y-2.5">
+                <div className="h-4 w-full max-w-2xl rounded-full bg-black" />
+                <div className="h-4 w-full max-w-xl rounded-full bg-black" />
+                <div className="h-4 w-2/3 max-w-md rounded-full bg-black" />
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <div className="h-11 w-44 rounded-full bg-black" />
+                <div className="h-11 w-40 rounded-full bg-black" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section className="mx-auto max-w-[1200px] px-4 pt-10 sm:px-6 lg:px-10">
+        <div className="h-8 w-48 rounded-full bg-black" />
+        <div className="mt-5 grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
+          {Array.from({ length: 16 }, (_, i) => (
+            <div key={i} className="h-[61px] rounded-xl bg-black" />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function MangaReaderLoading() {
+  return (
+    <div role="status" aria-label="Chargement du lecteur manga" className="min-h-screen bg-[#08070a] pb-20 pt-16">
+      <div className="border-y border-line bg-bg/95">
+        <div className="mx-auto flex max-w-[1100px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="h-9 w-20 rounded-full bg-black" />
+          <div className="flex-1 space-y-2 py-1">
+            <div className="mx-auto h-4 w-40 rounded-full bg-black" />
+            <div className="mx-auto h-3 w-52 rounded-full bg-black" />
+          </div>
+          <div className="h-9 w-28 rounded-lg bg-black" />
+        </div>
+      </div>
+      <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center pt-2 sm:px-4">
+        <div className="h-[72vh] w-full max-w-[900px] animate-pulse rounded bg-panel/60">
+          <span className="sr-only">Chargement des pages…</span>
+        </div>
+        <div className="mt-3 h-[72vh] w-full max-w-[900px] bg-panel/30" />
+      </div>
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { mangaPageProxyUrl, mangaPageSourceUrl } from "@/lib/manga-pages";
 import { saveMangaProgress } from "@/lib/manga-library";
 import { cn } from "@/lib/utils";
 
@@ -25,35 +26,42 @@ type Props = {
 };
 
 function MangaPageImage({
-  src,
+  sourceSrc,
+  proxySrc,
   alt,
   page,
   eager,
   total,
 }: {
-  src: string;
+  sourceSrc: string;
+  proxySrc: string;
   alt: string;
   page: number;
   eager: boolean;
   total: number;
 }) {
+  // 0 = source directe (rapide), puis relais serveur si bloquée/échouée.
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
-  const url = attempt === 0 ? src : `${src}&retry=${attempt}`;
+  const url = attempt === 0
+    ? sourceSrc
+    : attempt === 1
+      ? proxySrc
+      : `${proxySrc}&retry=${attempt}`;
 
   // Une erreur réseau passagère ne doit pas laisser la page blanche : on
-  // retente une fois automatiquement, puis on laisse un bouton manuel.
+  // bascule sur le relais, puis on retente une fois automatiquement.
   useEffect(() => {
-    if (status !== "error" || attempt >= 1) return;
+    if (status !== "error" || attempt >= 2) return;
     const timer = window.setTimeout(() => {
       setAttempt((value) => value + 1);
       setStatus("loading");
-    }, 900);
+    }, 650);
     return () => window.clearTimeout(timer);
   }, [status, attempt]);
 
   const retry = () => {
-    setAttempt((value) => value + 1);
+    setAttempt((value) => Math.max(2, value + 1));
     setStatus("loading");
   };
 
@@ -95,6 +103,7 @@ function MangaPageImage({
             loading={eager ? "eager" : "lazy"}
             fetchPriority={eager ? "high" : "auto"}
             decoding="async"
+            referrerPolicy="no-referrer"
             draggable={false}
             ref={(image) => {
               if (!image || status !== "loading" || !image.complete) return;
@@ -138,16 +147,35 @@ export function MangaReader({
   const detailHref = `/mangas/${slug}?${query}`;
 
   const pages = Array.from({ length: pageCount }, (_, position) => position + 1);
-  const pageUrl = (page: number) =>
-    `/api/mangas/image?o=${encodeURIComponent(oeuvre)}&c=${chapter}&p=${page}`;
+  const focusPage = initialPage ?? 1;
 
-  // Reprise à la page demandée (lien « Reprendre » de l'accueil).
+  // Reprise à la page demandée (lien « Reprendre » de l'accueil) : on recale
+  // la position le temps que les pages situées au-dessus se chargent, sauf si
+  // l'utilisateur reprend la main.
   useEffect(() => {
     if (!initialPage) return;
-    const frame = window.requestAnimationFrame(() => {
+    let cancelled = false;
+    const timers: number[] = [];
+    const stop = () => {
+      cancelled = true;
+      for (const timer of timers) window.clearTimeout(timer);
+    };
+    const scroll = () => {
+      if (cancelled) return;
       document.getElementById(`page-${initialPage}`)?.scrollIntoView({ block: "start" });
+    };
+    const frame = window.requestAnimationFrame(() => {
+      scroll();
+      for (const delay of [140, 420, 900]) timers.push(window.setTimeout(scroll, delay));
     });
-    return () => window.cancelAnimationFrame(frame);
+    const events = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+    for (const event of events) window.addEventListener(event, stop, { once: true, passive: true });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      for (const timer of timers) window.clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, stop);
+    };
   }, [slug, chapter, initialPage]);
 
   // Enregistre le chapitre et la page lus, comme la progression vidéo.
@@ -234,7 +262,6 @@ export function MangaReader({
             {previous ? (
               <Link
                 href={hrefFor(previous.number)}
-                prefetch={false}
                 aria-label={`Chapitre précédent : ${previous.number}`}
                 className="flex h-9 items-center rounded-lg border border-line bg-panel px-2.5 text-xs font-semibold text-ink transition hover:border-brand/60"
               >
@@ -251,7 +278,6 @@ export function MangaReader({
             {next ? (
               <Link
                 href={hrefFor(next.number)}
-                prefetch={false}
                 aria-label={`Chapitre suivant : ${next.number}`}
                 className="flex h-9 items-center rounded-lg bg-brand px-2.5 text-xs font-semibold text-white transition hover:brightness-110"
               >
@@ -273,10 +299,11 @@ export function MangaReader({
         {pages.map((page) => (
           <MangaPageImage
             key={`${chapter}-${page}`}
-            src={pageUrl(page)}
+            sourceSrc={mangaPageSourceUrl(oeuvre, chapter, page)}
+            proxySrc={mangaPageProxyUrl(oeuvre, chapter, page)}
             alt={`${workTitle} — chapitre ${chapter}, page ${page}`}
             page={page}
-            eager={page <= 2}
+            eager={page >= Math.max(1, focusPage - 1) && page <= Math.min(pageCount, focusPage + 2)}
             total={pageCount}
           />
         ))}
@@ -294,7 +321,6 @@ export function MangaReader({
             {previous && (
               <Link
                 href={hrefFor(previous.number)}
-                prefetch={false}
                 className="inline-flex h-11 items-center rounded-full border border-line px-5 text-sm font-semibold text-ink transition hover:border-brand/60"
               >
                 ← Chapitre {previous.number}
@@ -303,7 +329,6 @@ export function MangaReader({
             {next && (
               <Link
                 href={hrefFor(next.number)}
-                prefetch={false}
                 className="inline-flex h-11 items-center rounded-full bg-brand px-5 text-sm font-semibold text-white transition hover:brightness-110"
               >
                 Chapitre {next.number} →

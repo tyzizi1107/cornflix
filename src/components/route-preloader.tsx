@@ -9,7 +9,7 @@ import { warmWatch } from "@/lib/warm-watch";
 import { loadCalendar } from "@/lib/load-calendar";
 import { PAGE_CACHE_MS, recentlyVisited, rememberPage } from "@/lib/visited-pages";
 
-const PUBLIC = ["/calendrier", "/", "/catalogue", "/ma-liste", "/annonces", "/notifications"];
+const PUBLIC = ["/calendrier", "/", "/catalogue", "/mangas", "/ma-liste", "/annonces", "/notifications"];
 const ACCOUNT = ["/compte", "/compte?tab=preferences", "/watch-party"];
 
 export function RoutePreloader() {
