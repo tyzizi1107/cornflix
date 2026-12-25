@@ -32,6 +32,7 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
       entries.map((entry) => ({
         entry,
         title: normalizeTitle(entry.titre),
+        scanTitle: normalizeTitle(entry.titreScan ?? ""),
         slug: normalizeTitle(entry.slug.replace(/[-_]+/g, " ")),
       })),
     [entries],
@@ -60,7 +61,7 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
     const terms = needle.split(" ").filter(Boolean);
     const out: MangaEntry[] = [];
     for (const item of indexed) {
-      const haystack = `${item.title} ${item.slug}`;
+      const haystack = `${item.title} ${item.scanTitle} ${item.slug}`;
       if (terms.length && !terms.every((term) => haystack.includes(term))) continue;
       if (lang && !item.entry.variants.some((variant) => variant.langs.some((code) => code.code === lang))) continue;
       out.push(item.entry);

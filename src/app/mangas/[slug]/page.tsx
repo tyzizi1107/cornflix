@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { MangaChapters } from "@/components/mangas/manga-chapters";
 import { PosterImage } from "@/components/poster-image";
-import { getMangaEntry, getMangaScanMeta, selectMangaVariant } from "@/lib/mangas";
+import { getMangaEntry, getMangaScanMeta, resolveMangaInfo, selectMangaVariant } from "@/lib/mangas";
 
 export const dynamic = "force-dynamic";
 
@@ -21,13 +21,29 @@ function normalizeSlug(value: string): string {
   }
 }
 
+function catalogueHref(info: { catalogueId: string; catalogueType: string }): string {
+  return info.catalogueType === "film" ? `/movie/${info.catalogueId}` : `/serie/${info.catalogueId}`;
+}
+
 export async function generateMetadata({ params }: Pick<PageProps, "params">): Promise<Metadata> {
   const slug = normalizeSlug((await params).slug);
   const entry = /^[a-z0-9._-]+$/.test(slug) ? await getMangaEntry(slug).catch(() => null) : null;
   if (!entry) return { title: "Mangas · CornFlix" };
+  const selection = selectMangaVariant(entry);
+  const meta = selection
+    ? await getMangaScanMeta(slug, selection.variant.key, selection.lang.code).catch(() => null)
+    : null;
+  const info = await resolveMangaInfo(entry, meta).catch(() => null);
+  const titre = info?.titre ?? entry.titre;
+  const description = info?.synopsis?.trim() || `Lire les scans de ${titre} en ligne sur CornFlix.`;
   return {
-    title: `${entry.titre} · Mangas · CornFlix`,
-    description: `Lire les scans de ${entry.titre} en ligne sur CornFlix.`,
+    title: `${titre} · Mangas · CornFlix`,
+    description: description.slice(0, 180),
+    openGraph: {
+      title: titre,
+      description: description.slice(0, 180),
+      images: info?.affiche ? [{ url: info.affiche }] : undefined,
+    },
   };
 }
 
@@ -41,9 +57,15 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
   const selection = selectMangaVariant(entry, query.variant, query.lang);
   if (!selection) notFound();
   const meta = await getMangaScanMeta(slug, selection.variant.key, selection.lang.code);
+  // Titre, synopsis, affiche, genres… viennent du catalogue CornFlix ou de
+  // TMDB (synchronisés dans `mangas`) ; Anime-Sama ne sert que de repli.
+  const info = await resolveMangaInfo(entry, meta).catch(() => null);
   const variantLabel = meta?.variantLabel ?? selection.variant.label;
   const queryString = `variant=${encodeURIComponent(selection.variant.key)}&lang=${encodeURIComponent(selection.lang.code)}`;
-  const poster = entry.affiche ?? meta?.affiche ?? null;
+  const titre = info?.titre ?? entry.titre;
+  const poster = info?.affiche ?? entry.affiche ?? meta?.affiche ?? null;
+  const backdrop = info?.banniere ?? poster;
+  const synopsis = info?.synopsis ?? (info?.source === "anime-sama" ? meta?.synopsis ?? null : null);
   const chapters = meta?.chapters ?? [];
   const firstChapter = chapters[0];
   const lastChapter = chapters[chapters.length - 1];
@@ -52,9 +74,9 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
     <div className="relative isolate pb-20">
       <section className="relative overflow-hidden border-b border-line">
         <div className="absolute inset-0 -z-10">
-          {poster && (
+          {backdrop && (
             <img
-              src={poster}
+              src={backdrop}
               alt=""
               aria-hidden="true"
               referrerPolicy="no-referrer"
@@ -76,7 +98,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
           <div className="mt-6 flex flex-col gap-8 sm:flex-row sm:items-start">
             <div className="w-[150px] shrink-0 sm:w-[210px] lg:w-[230px]">
               <div className="aspect-[2/3] overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl shadow-black/50">
-                <PosterImage src={poster} alt={entry.titre} />
+                <PosterImage src={poster} alt={titre} />
               </div>
             </div>
 
@@ -85,10 +107,33 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                 Manga · {variantLabel}
               </p>
               <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl lg:text-5xl">
-                {entry.titre}
+                {titre}
               </h1>
-              {meta?.oeuvre?.trim() && meta.oeuvre.trim() !== entry.titre && (
+              {meta?.oeuvre?.trim() && meta.oeuvre.trim() !== titre && (
                 <p className="mt-1.5 text-sm font-medium text-muted">{meta.oeuvre.trim()}</p>
+              )}
+
+              {(info?.year || (info?.genres?.length ?? 0) > 0 || (info?.score ?? 0) > 0) && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {info?.year && (
+                    <span className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-ink">
+                      {info.year}
+                    </span>
+                  )}
+                  {info && info.score > 0 && (
+                    <span className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-brand-2">
+                      ★ {info.score.toFixed(1)}
+                    </span>
+                  )}
+                  {info?.genres.slice(0, 4).map((genre) => (
+                    <span
+                      key={genre}
+                      className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-muted"
+                    >
+                      {genre}
+                    </span>
+                  ))}
+                </div>
               )}
 
               <div className="mt-5 flex flex-wrap gap-4 text-xs font-semibold text-muted">
@@ -157,8 +202,20 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                 </div>
               )}
 
-              {meta?.synopsis && (
-                <p className="mt-5 max-w-2xl text-sm leading-relaxed text-muted">{meta.synopsis}</p>
+              {synopsis && (
+                <p className="mt-5 max-w-2xl text-sm leading-relaxed text-muted">{synopsis}</p>
+              )}
+
+              {info?.catalogueId && (
+                <div className="mt-4">
+                  <Link
+                    href={catalogueHref({ catalogueId: info.catalogueId, catalogueType: info.catalogueType ?? "serie" })}
+                    prefetch={false}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-2 transition hover:text-ink"
+                  >
+                    Voir la fiche de l’animé →
+                  </Link>
+                </div>
               )}
 
               {firstChapter !== undefined && lastChapter !== undefined ? (

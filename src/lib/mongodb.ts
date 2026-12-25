@@ -58,6 +58,8 @@ export const COLLECTIONS = {
   sourceStats: "sourceStats",
   /** Compteurs agrégés des fiches ouvertes depuis une recherche. */
   searchPopularity: "searchPopularity",
+  /** Métadonnées synchronisées des scans (source catalogue / TMDB). */
+  mangas: "mangas",
 } as const;
 
 /**

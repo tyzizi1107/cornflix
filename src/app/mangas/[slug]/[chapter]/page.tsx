@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { MangaReader } from "@/components/mangas/manga-reader";
-import { getMangaEntry, getMangaScanMeta, mangaChapterCount, selectMangaVariant } from "@/lib/mangas";
+import { getMangaEntry, getMangaScanMeta, mangaChapterCount, resolveMangaInfo, selectMangaVariant } from "@/lib/mangas";
 
 export const dynamic = "force-dynamic";
 
@@ -51,11 +51,13 @@ export default async function MangaChapterPage({ params, searchParams }: PagePro
   if (!selection) notFound();
 
   const meta = await getMangaScanMeta(slug, selection.variant.key, selection.lang.code);
+  const info = await resolveMangaInfo(entry, meta).catch(() => null);
+  const workTitle = info?.titre ?? entry.titre;
   if (!meta) {
     return (
       <div className="mx-auto flex min-h-[70svh] max-w-lg flex-col items-center justify-center px-4 py-28 text-center">
         <p className="text-[11px] font-semibold uppercase tracking-[0.3em] text-brand-2">Lecture</p>
-        <h1 className="mt-3 font-display text-3xl font-bold tracking-tight">{entry.titre}</h1>
+        <h1 className="mt-3 font-display text-3xl font-bold tracking-tight">{workTitle}</h1>
         <p className="mt-3 text-sm text-muted">
           Impossible de charger ce chapitre pour le moment. La source de lecture n’a pas répondu.
         </p>
@@ -83,7 +85,7 @@ export default async function MangaChapterPage({ params, searchParams }: PagePro
   return (
     <MangaReader
       slug={slug}
-      workTitle={entry.titre}
+      workTitle={workTitle}
       variant={selection.variant.key}
       variantLabel={meta.variantLabel ?? selection.variant.label}
       lang={selection.lang.code}
