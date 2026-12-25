@@ -5,6 +5,7 @@
  * CornFlix.
  */
 import type { CalendarDay, CalendarEntry } from "./calendar";
+import { maskedAddedClock } from "./added-time";
 import { serverEnv } from "@/lib/server-env";
 import { fetchText } from "@/lib/providers/types";
 
@@ -23,7 +24,8 @@ const FRANIME_CALENDAR = "https://api.franime.fr/api/calendrier_data";
 const CACHE_TTL = 15 * 60 * 1000;
 const TMDB_KEY = serverEnv("TMDB_API_KEY")?.trim();
 
-type WeekSnapshot = { week: string; at: number; days: CalendarDay[] };
+const CALENDAR_VERSION = 2;
+type WeekSnapshot = { week: string; at: number; days: CalendarDay[]; version?: number };
 let memoryCache: WeekSnapshot | null = null;
 const MAX_AGE = 6 * 3600000;
 
@@ -126,6 +128,8 @@ async function fetchMiawAdditionEntries(
       const poster = title.posterPath
         ? title.posterPath.startsWith("http") ? title.posterPath : `https://image.tmdb.org/t/p/w500${title.posterPath}`
         : null;
+      // L'heure d'ajout de Miaw ne doit pas être recopiée telle quelle.
+      const time = maskedAddedClock(`${doc.kind}:${doc.slug}`, sourceDate.time, sourceDate.date);
       events.push({
         dayIndex,
         entry: {
@@ -141,8 +145,8 @@ async function fetchMiawAdditionEntries(
           episode: null,
           episodeTitle: null,
           episodeStill: null,
-          time: sourceDate.time,
-          startMinutes: parseTimeToMinutes(sourceDate.time),
+          time,
+          startMinutes: parseTimeToMinutes(time),
         },
       });
     }
@@ -607,7 +611,7 @@ export async function scrapeAnimeCalendar(schedule?: ScheduleRefresh): Promise<C
   if (inFlightPromise) return schedule && local ? local.days : inFlightPromise;
 
   const saved = local ?? await weeklyStore().then(store => store.findOne({
-    _id: "weekly-calendar", week: startDateStr, at: { $gt: Date.now() - MAX_AGE },
+    _id: "weekly-calendar", week: startDateStr, at: { $gt: Date.now() - MAX_AGE }, version: CALENDAR_VERSION,
   })).catch(() => null);
   if (inFlightPromise) return schedule && saved ? saved.days : inFlightPromise;
   if (saved) {
@@ -800,7 +804,7 @@ export async function scrapeAnimeCalendar(schedule?: ScheduleRefresh): Promise<C
         }
       }
 
-      const snapshot = { week: startDateStr, at: Date.now(), days };
+      const snapshot = { week: startDateStr, at: Date.now(), days, version: CALENDAR_VERSION };
       if (!partial && days.some(day => day.vo.length || day.vf.length)) {
         memoryCache = snapshot;
         await saveCalendarSnapshot(snapshot).catch(() => console.warn("[calendrier] Sauvegarde indisponible"));

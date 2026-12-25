@@ -21,6 +21,7 @@ import {
 import { mergeSeasons } from "./miaw-seasons";
 import { orderedSeasons } from "./media-layout";
 import { episodeMetadataFallback } from "./episode-metadata";
+import { maskedAddedTimestamp, seededShuffle } from "./added-time";
 import { miawCataloguePage, miawNewReleases, miawTopRated, tmdbLogo } from "./miaw-plan";
 import { imageUrl, localeParams, tmdbCached, tmdbGet, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
 import { isFrenchSynopsis, TMDB_OVERVIEW_FALLBACK } from "./tmdb-overview";
@@ -1270,18 +1271,20 @@ async function catalogueRecentAdditions(limit: number): Promise<RecentAddition[]
 /** Mélange les nouveautés Miaw et les mises à jour réelles du catalogue. */
 async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
   const [miaw, catalogue] = await Promise.all([
-    miawNewReleases(limit).catch(() => [] as Awaited<ReturnType<typeof miawNewReleases>>),
+    miawNewReleases(Math.min(40, Math.max(limit * 2, limit + 4))).catch(() => [] as Awaited<ReturnType<typeof miawNewReleases>>),
     catalogueRecentAdditions(limit).catch(() => [] as RecentAddition[]),
   ]);
   const seen = new Set<string>();
-  // Les nouveautés Miaw gardent l'ordre exact de son rail « Ajoutés
-  // récemment » : on les réserve d'abord, puis le catalogue vient en complément.
+  // Les nouveautés Miaw ne sont pas présentées dans l'ordre exact de son rail
+  // « Ajoutés récemment » : on mélange de façon stable et on décale leurs dates
+  // d'ajout pour ne pas exposer la source telle quelle.
   const miawQueue: RecentAddition[] = [];
   for (const [order, entry] of miaw.entries()) {
-    const date = entry.sourceUpdatedAt && Number.isFinite(entry.sourceUpdatedAt) ? entry.sourceUpdatedAt : 0;
+    const rawDate = entry.sourceUpdatedAt && Number.isFinite(entry.sourceUpdatedAt) ? entry.sourceUpdatedAt : 0;
+    const key = entry.id;
     const item: RecentAddition = {
       summary: entry,
-      date,
+      date: maskedAddedTimestamp(key, rawDate),
       keys: [entry.id, normalize(entry.titre)].filter(Boolean),
       order,
     };
@@ -1289,23 +1292,24 @@ async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
     for (const key of item.keys) seen.add(key);
     miawQueue.push(item);
   }
+  const shuffleSeed = new Date().toISOString().slice(0, 10);
+  const shuffledMiaw = seededShuffle(miawQueue, `home-recent:${shuffleSeed}`);
   const catalogueQueue: RecentAddition[] = [];
   for (const item of catalogue) {
     if (item.keys.some((key) => seen.has(key))) continue;
     for (const key of item.keys) seen.add(key);
-    catalogueQueue.push(item);
+    catalogueQueue.push({ ...item, date: maskedAddedTimestamp(item.keys[0] ?? String(item.order), item.date) });
   }
   const byDate = (a: RecentAddition, b: RecentAddition) => b.date - a.date || a.order - b.order;
   catalogueQueue.sort(byDate);
   // Deux nouveautés Miaw pour une mise à jour catalogue : les fiches créées
-  // en masse depuis Anime-Sama ne monopolisent plus les 12 places, et le rail
-  // « Ajoutés récemment » de Miaw reste largement visible à l'accueil.
+  // en masse depuis Anime-Sama ne monopolisent plus les 12 places.
   const mixed: RecentAddition[] = [];
   let miawIndex = 0;
   let catalogueIndex = 0;
-  while (mixed.length < limit && (miawIndex < miawQueue.length || catalogueIndex < catalogueQueue.length)) {
-    for (let i = 0; i < 2 && miawIndex < miawQueue.length && mixed.length < limit; i += 1) {
-      mixed.push(miawQueue[miawIndex++]!);
+  while (mixed.length < limit && (miawIndex < shuffledMiaw.length || catalogueIndex < catalogueQueue.length)) {
+    for (let i = 0; i < 2 && miawIndex < shuffledMiaw.length && mixed.length < limit; i += 1) {
+      mixed.push(shuffledMiaw[miawIndex++]!);
     }
     if (mixed.length >= limit) break;
     if (catalogueIndex < catalogueQueue.length) mixed.push(catalogueQueue[catalogueIndex++]!);
