@@ -4,13 +4,20 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { ChevronDownIcon, CloseIcon, SearchIcon } from "@/components/icons";
-import { PosterImage } from "@/components/poster-image";
+import { TitlePoster } from "@/components/title-poster";
+import { SearchSelect } from "@/components/search-select";
+import { useMangaProgress } from "@/lib/manga-library";
 import { normalizeTitle } from "@/lib/title-search";
 import type { MangaEntry } from "@/lib/mangas-types";
 
 const PAGE_SIZE = 36;
 
-type Sort = "az" | "za";
+type Sort = "recent" | "az" | "za";
+const SORTS = [
+  { value: "recent", label: "Derniers ajouts" },
+  { value: "az", label: "De A à Z" },
+  { value: "za", label: "De Z à A" },
+];
 
 function entryLanguages(entry: MangaEntry): string[] {
   const codes = new Set<string>();
@@ -21,10 +28,14 @@ function entryLanguages(entry: MangaEntry): string[] {
   return [...codes].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((code) => code.toUpperCase());
 }
 
-export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
-  const [query, setQuery] = useState("");
-  const [lang, setLang] = useState("");
-  const [sort, setSort] = useState<Sort>("az");
+export function MangaBrowser({ entries, initialQuery = "", initialLang = "", initialSort = "recent" }: {
+  entries: MangaEntry[]; initialQuery?: string; initialLang?: string; initialSort?: string;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const [lang, setLang] = useState(initialLang);
+  const [sort, setSort] = useState<Sort>(initialSort === "az" || initialSort === "za" ? initialSort : "recent");
+  const { progress } = useMangaProgress();
+  const recentThreshold = Date.now() - 7 * 24 * 3600_000;
   const [visible, setVisible] = useState(PAGE_SIZE);
 
   const indexed = useMemo(
@@ -68,6 +79,7 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
     }
     out.sort((a, b) => {
       const result = a.titre.localeCompare(b.titre, "fr", { sensitivity: "base", numeric: true });
+      if (sort === "recent") return (b.addedAt ?? 0) - (a.addedAt ?? 0) || result;
       return sort === "az" ? result : -result;
     });
     return out;
@@ -75,29 +87,24 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
 
   useEffect(() => {
     setVisible(PAGE_SIZE);
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries({ q: query.trim(), lang, sort: sort === "recent" ? "" : sort })) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (url.href !== location.href) window.history.replaceState(null, "", url);
   }, [query, lang, sort]);
 
-  const hasFilters = Boolean(query.trim() || lang || sort !== "az");
+  const hasFilters = Boolean(query.trim() || lang || sort !== "recent");
   const reset = () => {
     setQuery("");
     setLang("");
-    setSort("az");
+    setSort("recent");
   };
 
   return (
     <div className="relative mx-auto max-w-[1480px] px-4 pb-24 pt-24 sm:px-6 lg:px-10 lg:pt-28">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.3em] text-brand-2">Lecture</p>
-          <h1 className="mt-1 font-display text-4xl font-bold tracking-tight text-ink sm:text-5xl">Mangas</h1>
-          <p className="mt-2 max-w-2xl text-sm text-muted">
-            Les scans et webtoons des animes, à lire chapitre par chapitre.
-          </p>
-        </div>
-        <span className="rounded-full border border-line bg-panel px-3.5 py-1.5 text-xs font-semibold text-muted">
-          {entries.length.toLocaleString("fr-FR")} série{entries.length > 1 ? "s" : ""}
-        </span>
-      </div>
+      <h1 className="mb-6 font-display text-4xl font-bold tracking-tight text-ink sm:text-5xl">Mangas</h1>
 
       {!entries.length ? (
         <div className="rounded-3xl border border-line bg-bg-soft px-6 py-16 text-center">
@@ -157,17 +164,14 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2">
-                <span className="hidden text-xs font-semibold uppercase tracking-wider text-muted sm:inline">Tri</span>
-                <button
-                  type="button"
-                  onClick={() => setSort((current) => (current === "az" ? "za" : "az"))}
-                  aria-label={sort === "az" ? "Trier de Z à A" : "Trier de A à Z"}
-                  className="flex h-11 items-center gap-2 rounded-xl border border-line bg-panel px-4 text-sm font-semibold text-ink transition hover:border-brand/60"
-                >
-                  {sort === "az" ? "A → Z" : "Z → A"}
-                  <ChevronDownIcon className="size-4 text-brand-2" />
-                </button>
+              <div className="min-w-0 max-sm:w-full sm:w-56">
+                <SearchSelect
+                  label="Trier par"
+                  icon={<svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4" /></svg>}
+                  value={sort}
+                  onChange={(value) => setSort(value as Sort)}
+                  options={SORTS}
+                />
               </div>
             </div>
           </section>
@@ -198,24 +202,19 @@ export function MangaBrowser({ entries }: { entries: MangaEntry[] }) {
             <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
               {filtered.slice(0, visible).map((entry) => {
                 const langs = entryLanguages(entry);
-                const versions = entry.variants.length > 1 ? `${entry.variants.length} versions` : entry.variants[0]?.label ?? "Scans";
+                const format = entry.variants.some((variant) => /webtoon/i.test(variant.label)) ? "Webtoon" : "Manga";
                 return (
                   <li key={entry.slug} className="min-w-0">
-                    <Link href={`/mangas/${entry.slug}`} prefetch={false} className="group block" aria-label={entry.titre}>
-                      <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel transition group-hover:border-brand/70 sm:rounded-2xl">
-                        <PosterImage
-                          src={entry.affiche}
-                          alt={entry.titre}
-                          className="motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-105"
-                        />
-                        <span className="absolute left-2 top-2 rounded-lg cf-tag px-2 py-1 text-[10px] font-semibold uppercase text-white">
-                          {langs.slice(0, 2).join(" · ") || "Scan"}
-                        </span>
-                      </div>
-                      <p className="mt-2.5 truncate text-sm font-bold text-ink transition group-hover:text-brand-2" title={entry.titre}>
-                        {entry.titre}
-                      </p>
-                      <p className="mt-1 truncate text-xs text-muted">{versions}</p>
+                    <Link href={`/mangas/${entry.slug}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`} prefetch={false} className="group block" aria-label={entry.titre}>
+                      <TitlePoster
+                        title={entry.titre}
+                        poster={entry.affiche}
+                        type={[format, ...langs.slice(0, 2)].join(" · ")}
+                        year={entry.info?.year ?? null}
+                        score={entry.info?.score ?? null}
+                        started={Boolean(progress[entry.slug])}
+                        fresh={Boolean(entry.addedAt && entry.addedAt >= recentThreshold)}
+                      />
                     </Link>
                   </li>
                 );

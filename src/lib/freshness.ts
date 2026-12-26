@@ -21,6 +21,7 @@
 // `crypto`, `os`…
 import { serverEnv } from "@/lib/server-env";
 import type { Db } from "mongodb";
+import type { MangaWatchResult } from "./mangas-types";
 import { catalogueCollectionFor, type CatalogueDocument, type StoredEpisode, type StoredSeason as DbSeason } from "./catalogue-db";
 import {
   enrichAndMergeAnimeSama,
@@ -139,6 +140,10 @@ export type FreshnessState = {
   /** Curseur de parcours du catalogue public Anime-Sama (pages). */
   animeSamaCataloguePage?: number;
   animeSamaCatalogueAt?: Date | null;
+  mangaCatalogueFetchedAt?: Date | null;
+  mangaScanCursor?: number;
+  mangaWatchAt?: Date | null;
+  mangaWatch?: MangaWatchResult;
   lastRunAt: Date | null;
   lastRunMs: number | null;
   lastError: string | null;
@@ -1272,6 +1277,7 @@ export type WatchRunResult = {
   newAnimeSama: AnimeSamaNewEpisode[];
   /** Fiches créées depuis le catalogue public Anime-Sama. */
   animeSamaCatalogueCreated?: number;
+  mangaWatch?: MangaWatchResult;
   /** Fiches Anime-Sama rattachées ou fusionnées à une fiche TMDB. */
   tmdbRepaired?: number;
   /** Nombre d'entrées écrites dans le calendrier des sorties. */
@@ -1306,6 +1312,14 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     durationMs: 0,
   };
   const state = (await getFreshnessState(db)) ?? null;
+  // La veille manga a son propre lot tournant; elle tourne en parallèle pour
+  // ne pas ralentir la synchronisation des animés et des films.
+  const mangaWatchTask = import("./mangas")
+    .then(({ refreshMangaWatch }) => refreshMangaWatch(state?.mangaScanCursor ?? 0))
+    .catch((error) => {
+      errors.push(`Veille mangas : ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    });
   const col = await catalogueCollectionFor(db);
   const calendarEntries: CalendarSourceEntry[] = [];
   try {
@@ -1683,6 +1697,20 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
     console.error("[veille] calendrier disponible :", error instanceof Error ? error.message : error);
   });
 
+  const mangaWatch = await mangaWatchTask;
+  if (mangaWatch) {
+    result.mangaWatch = mangaWatch;
+    if (mangaWatch.error) errors.push(mangaWatch.error);
+    await saveState(db, {
+      mangaScanCursor: mangaWatch.nextCursor,
+      mangaWatchAt: new Date(),
+      mangaWatch: { ...mangaWatch, ...(mangaWatch.error ? { error: mangaWatch.error } : { error: null }) },
+      ...(mangaWatch.catalogueRefreshed ? { mangaCatalogueFetchedAt: new Date() } : {}),
+    }).catch((error) => {
+      errors.push(`Veille mangas : état non enregistré (${error instanceof Error ? error.message : String(error)}).`);
+    });
+  }
+
   clearAnimeCaches();
   result.durationMs = Date.now() - startedAt;
   result.tvmazeSync = await syncTvmazeNewEpisodes(db, 7).catch((e) => ({
@@ -1753,7 +1781,9 @@ export function startWatchLoop(): void {
       console.log(
         `[veille] ${cache.last.refreshed.length} fiche(s) mise(s) à jour, `
         + `${cache.last.newAnimeSama.length} nouveauté(s) Anime-Sama, `
-        + `${cache.last.miawCatalogueCount} fiche(s) Miaw vérifiée(s), ${Math.round(cache.last.durationMs / 1000)} s`,
+        + `${cache.last.miawCatalogueCount} fiche(s) Miaw vérifiée(s), `
+        + `${cache.last.mangaWatch?.catalogueAdded ?? 0} manga(s) ajouté(s), ${cache.last.mangaWatch?.checked ?? 0} version(s) manga vérifiée(s), `
+        + `${Math.round(cache.last.durationMs / 1000)} s`,
       );
     } catch (error) {
       console.error("[veille] passe impossible :", error);

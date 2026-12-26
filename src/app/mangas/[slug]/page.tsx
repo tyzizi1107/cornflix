@@ -3,22 +3,23 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { MangaChapters } from "@/components/mangas/manga-chapters";
+import { MangaDetailActions } from "@/components/mangas/manga-detail-actions";
+import { mangaVariantDisplayLabel } from "@/lib/mangas-types";
 import { PosterImage } from "@/components/poster-image";
-import { getMangaEntry, getMangaScanMeta, resolveMangaInfo, selectMangaVariant } from "@/lib/mangas";
+import { HeroBackdrop } from "@/components/hero-backdrop";
+import { ArrowLeftIcon, AlertTriangleIcon } from "@/components/icons";
+import { getMangaEntry, resolveMangaDisplayInfo, resolveMangaSelection } from "@/lib/mangas";
 
 export const dynamic = "force-dynamic";
 
 type PageProps = {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ variant?: string; lang?: string }>;
+  searchParams: Promise<{ variant?: string; lang?: string; retry?: string }>;
 };
 
 function normalizeSlug(value: string): string {
-  try {
-    return decodeURIComponent(value).trim().toLowerCase();
-  } catch {
-    return value.trim().toLowerCase();
-  }
+  try { return decodeURIComponent(value).trim().toLowerCase(); }
+  catch { return value.trim().toLowerCase(); }
 }
 
 function catalogueHref(info: { catalogueId: string; catalogueType: string }): string {
@@ -29,19 +30,14 @@ export async function generateMetadata({ params }: Pick<PageProps, "params">): P
   const slug = normalizeSlug((await params).slug);
   const entry = /^[a-z0-9._-]+$/.test(slug) ? await getMangaEntry(slug).catch(() => null) : null;
   if (!entry) return { title: "Mangas · CornFlix" };
-  // Les métadonnées de la fiche (catalogue/TMDB) sont déjà en cache : pas
-  // besoin d'attendre la page Anime-Sama des chapitres pour le <head>.
-  const info = await resolveMangaInfo(entry).catch(() => null);
+  // La fiche ne doit pas attendre TMDB pour simplement fournir son titre.
+  const info = entry.info;
   const titre = info?.titre ?? entry.titre;
-  const description = info?.synopsis?.trim() || `Lire les scans de ${titre} en ligne sur CornFlix.`;
+  const description = info?.synopsis?.trim() || `Lire les scans de ${titre} sur CornFlix.`;
   return {
     title: `${titre} · Mangas · CornFlix`,
     description: description.slice(0, 180),
-    openGraph: {
-      title: titre,
-      description: description.slice(0, 180),
-      images: info?.affiche ? [{ url: info.affiche }] : undefined,
-    },
+    openGraph: { title: titre, description: description.slice(0, 180), images: entry.affiche ? [{ url: entry.affiche }] : undefined },
   };
 }
 
@@ -52,213 +48,113 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
   const entry = await getMangaEntry(slug);
   if (!entry) notFound();
 
-  const selection = selectMangaVariant(entry, query.variant, query.lang);
-  if (!selection) notFound();
-  const meta = await getMangaScanMeta(slug, selection.variant.key, selection.lang.code);
-  // Titre, synopsis, affiche, genres… viennent du catalogue CornFlix ou de
-  // TMDB (synchronisés dans `mangas`) ; Anime-Sama ne sert que de repli.
-  const info = await resolveMangaInfo(entry, meta).catch(() => null);
-  const variantLabel = meta?.variantLabel ?? selection.variant.label;
-  const queryString = `variant=${encodeURIComponent(selection.variant.key)}&lang=${encodeURIComponent(selection.lang.code)}`;
+  const resolved = await resolveMangaSelection(entry, { variant: query.variant, lang: query.lang, retry: query.retry === "1" });
+  if (!resolved) notFound();
+  const { selection, meta, fallback } = resolved;
+  const info = await resolveMangaDisplayInfo(entry, meta).catch(() => null);
+  const variantLabel = mangaVariantDisplayLabel({ ...selection.variant, label: meta?.variantLabel ?? selection.variant.label }, entry.variants);
+  const queryString = new URLSearchParams({ variant: selection.variant.key, lang: selection.lang.code });
+  const retryQuery = new URLSearchParams({ retry: "1", ...(query.variant ? { variant: query.variant } : {}), ...(query.lang ? { lang: query.lang } : {}) });
   const titre = info?.titre ?? entry.titre;
   const poster = info?.affiche ?? entry.affiche ?? meta?.affiche ?? null;
-  const backdrop = info?.banniere ?? poster;
-  const synopsis = info?.synopsis ?? (info?.source === "anime-sama" ? meta?.synopsis ?? null : null);
+  const synopsis = info?.synopsis ?? meta?.synopsis ?? null;
   const chapters = meta?.chapters ?? [];
   const firstChapter = chapters[0];
   const lastChapter = chapters[chapters.length - 1];
 
   return (
-    <div className="relative isolate pb-20">
-      <section className="relative overflow-hidden border-b border-line">
-        <div className="absolute inset-0 -z-10">
-          {backdrop && (
-            <img
-              src={backdrop}
-              alt=""
-              aria-hidden="true"
-              referrerPolicy="no-referrer"
-              className="h-full w-full scale-110 object-cover opacity-25 blur-2xl"
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-b from-bg/70 via-bg/85 to-bg" />
+    <div className="relative isolate pb-24">
+      <section className="hero-canvas relative isolate text-white">
+        <div className="absolute inset-x-0 top-0 -bottom-28 -z-10 overflow-hidden">
+          <HeroBackdrop image={info?.banniere ?? poster} />
+          <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(15,9,10,.94),rgba(15,9,10,.72)_45%,rgba(15,9,10,.35))]" />
+          <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(15,9,10,.75),transparent_35%,rgba(15,9,10,.55)_70%,var(--color-bg)_100%)]" />
         </div>
 
-        <div className="mx-auto max-w-[1200px] px-4 pb-10 pt-24 sm:px-6 lg:px-10 lg:pt-28">
-          <Link
-            href="/mangas"
-            prefetch={false}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted transition hover:text-ink"
-          >
-            ← Tous les mangas
+        <div className="mx-auto max-w-[1480px] px-4 pb-8 pt-24 sm:px-6 lg:px-10 lg:pt-28">
+          <Link href="/mangas" prefetch={false} className="inline-flex items-center gap-2 text-sm font-semibold text-white/75 transition hover:text-white">
+            <ArrowLeftIcon className="size-4" /> Tous les mangas
           </Link>
-
-          <div className="mt-6 flex flex-col gap-8 sm:flex-row sm:items-start">
-            <div className="w-[150px] shrink-0 sm:w-[210px] lg:w-[230px]">
-              <div className="aspect-[2/3] overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl shadow-black/50">
-                <PosterImage src={poster} alt={titre} />
-              </div>
+          <div className="mt-8 grid items-end gap-7 md:grid-cols-[200px_minmax(0,1fr)] lg:grid-cols-[245px_minmax(0,1fr)] lg:gap-10">
+            <div className="aspect-[2/3] w-40 overflow-hidden rounded-2xl border border-white/15 bg-panel shadow-2xl md:w-full">
+              <PosterImage src={poster} alt={titre} />
             </div>
-
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.3em] text-brand-2">
-                Manga · {variantLabel}
-              </p>
-              <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl lg:text-5xl">
-                {titre}
-              </h1>
-              {meta?.oeuvre?.trim() && meta.oeuvre.trim() !== titre && (
-                <p className="mt-1.5 text-sm font-medium text-muted">{meta.oeuvre.trim()}</p>
-              )}
-
-              {(info?.year || (info?.genres?.length ?? 0) > 0 || (info?.score ?? 0) > 0) && (
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  {info?.year && (
-                    <span className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-ink">
-                      {info.year}
-                    </span>
-                  )}
-                  {info && info.score > 0 && (
-                    <span className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-brand-2">
-                      ★ {info.score.toFixed(1)}
-                    </span>
-                  )}
-                  {info?.genres.slice(0, 4).map((genre) => (
-                    <span
-                      key={genre}
-                      className="rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-muted"
-                    >
-                      {genre}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="mt-5 flex flex-wrap gap-4 text-xs font-semibold text-muted">
-                <span>{meta ? `${chapters.length} chapitre${chapters.length > 1 ? "s" : ""}` : "Chapitres en chargement"}</span>
-                {meta && firstChapter !== undefined && lastChapter !== undefined && (
-                  <span>
-                    Du chapitre {firstChapter} au {lastChapter}
-                  </span>
-                )}
+            <div className="min-w-0 max-w-3xl">
+              <h1 className="font-display text-4xl font-bold tracking-tight sm:text-5xl lg:text-6xl">{titre}</h1>
+              <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm font-semibold text-white/80">
+                {info && info.score > 0 && <span className="text-amber-300">★ {info.score.toFixed(1)}</span>}
+                {info?.year && <span>{info.year}</span>}
+                <span>Manga</span>
+                {chapters.length > 0 && <span>{chapters.length} chapitre{chapters.length > 1 ? "s" : ""}</span>}
+                <span>{selection.lang.label}</span>
+                <span>{variantLabel}</span>
               </div>
-
-              {entry.variants.length > 0 && (
-                <div className="mt-5">
-                  <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">Versions</p>
-                  <div className="flex flex-wrap gap-2">
-                    {entry.variants.map((variant) => {
-                      const active = variant.key === selection.variant.key;
-                      const label = active ? variantLabel : variant.label;
-                      const lang = variant.langs.some((item) => item.code === selection.lang.code)
-                        ? selection.lang.code
-                        : variant.langs[0]?.code;
-                      if (!lang) return null;
-                      return (
-                        <Link
-                          key={variant.key}
-                          href={`/mangas/${slug}?variant=${encodeURIComponent(variant.key)}&lang=${encodeURIComponent(lang)}`}
-                          prefetch={false}
-                          aria-current={active ? "page" : undefined}
-                          className={
-                            active
-                              ? "rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white"
-                              : "rounded-full border border-line bg-panel px-4 py-2 text-xs font-semibold text-muted transition hover:border-brand/60 hover:text-ink"
-                          }
-                        >
-                          {label}
-                        </Link>
-                      );
-                    })}
-                  </div>
+              {synopsis && <p className="mt-4 max-w-2xl leading-7 text-white/85">{synopsis}</p>}
+              {Boolean(info?.genres.length) && (
+                <div className="mt-5 flex flex-wrap gap-2">
+                  {info?.genres.slice(0, 6).map((genre) => <span key={genre} className="rounded-full bg-brand px-3.5 py-2 text-xs font-semibold text-white">{genre}</span>)}
                 </div>
               )}
-
-              {selection.variant.langs.length > 1 && (
-                <div className="mt-3">
-                  <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">Langues</p>
-                  <div className="flex flex-wrap gap-2">
-                    {selection.variant.langs.map((item) => {
-                      const active = item.code === selection.lang.code;
-                      return (
-                        <Link
-                          key={item.code}
-                          href={`/mangas/${slug}?variant=${encodeURIComponent(selection.variant.key)}&lang=${encodeURIComponent(item.code)}`}
-                          prefetch={false}
-                          aria-current={active ? "page" : undefined}
-                          className={
-                            active
-                              ? "rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white"
-                              : "rounded-full border border-line bg-panel px-4 py-2 text-xs font-semibold text-muted transition hover:border-brand/60 hover:text-ink"
-                          }
-                        >
-                          {item.label}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {synopsis && (
-                <p className="mt-5 max-w-2xl text-sm leading-relaxed text-muted">{synopsis}</p>
-              )}
-
-              {info?.catalogueId && (
-                <div className="mt-4">
-                  <Link
-                    href={catalogueHref({ catalogueId: info.catalogueId, catalogueType: info.catalogueType ?? "serie" })}
-                    prefetch={false}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-2 transition hover:text-ink"
-                  >
-                    Voir la fiche de l’animé →
-                  </Link>
-                </div>
-              )}
-
-              {firstChapter !== undefined && lastChapter !== undefined ? (
-                <div className="mt-6 flex flex-wrap gap-3">
-                  <Link
-                    href={`/mangas/${slug}/${firstChapter}?${queryString}`}
-                    className="inline-flex h-11 items-center rounded-full bg-brand px-5 text-sm font-semibold text-white transition hover:brightness-110"
-                  >
-                    Lire le chapitre {firstChapter}
-                  </Link>
-                  {lastChapter !== firstChapter && (
-                    <Link
-                      href={`/mangas/${slug}/${lastChapter}?${queryString}`}
-                      className="inline-flex h-11 items-center rounded-full border border-line px-5 text-sm font-semibold text-ink transition hover:border-brand/60"
-                    >
-                      Dernier chapitre ({lastChapter})
-                    </Link>
-                  )}
-                </div>
-              ) : (
-                <div className="mt-6 rounded-2xl border border-line bg-panel/70 px-5 py-4 text-sm text-muted">
-                  {meta
-                    ? "Aucun chapitre n'est disponible pour cette version pour le moment."
-                    : "Impossible de charger les chapitres pour le moment."}{" "}
-                  <Link href={`/mangas/${slug}?${queryString}`} className="font-semibold text-brand-2 hover:underline">
-                    Réessayer
-                  </Link>
-                </div>
-              )}
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <MangaDetailActions slug={slug} variant={selection.variant.key} lang={selection.lang.code} chapters={chapters} />
+                {info?.catalogueId && <Link href={catalogueHref({ catalogueId: info.catalogueId, catalogueType: info.catalogueType ?? "serie" })} prefetch={false}
+                  className="inline-flex h-13 items-center gap-2 rounded-2xl border border-white/20 bg-black/20 px-5 text-sm font-bold text-white transition hover:bg-white/15">
+                  Voir l’animé
+                </Link>}
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {chapters.length > 0 && meta && (
-        <section className="mx-auto max-w-[1200px] px-4 pt-10 sm:px-6 lg:px-10">
-          <MangaChapters
-            slug={slug}
-            variant={selection.variant.key}
-            lang={selection.lang.code}
-            chapters={chapters}
-            counts={meta.counts}
-          />
-        </section>
-      )}
+      <section className="mx-auto max-w-[1480px] px-4 pt-5 sm:px-6 lg:px-10">
+        <div className="flex flex-wrap items-end justify-between gap-5 rounded-2xl border border-line bg-bg-soft p-4 sm:p-5">
+          <div className="min-w-0">
+            <p className="mb-2 text-xs font-semibold text-muted">Version</p>
+            <div className="flex flex-wrap gap-1.5 rounded-xl bg-panel p-1">
+              {entry.variants.map((variant) => {
+                const active = variant.key === selection.variant.key;
+                const lang = variant.langs.find((item) => item.code === selection.lang.code) ?? variant.langs.find((item) => item.code === "vf") ?? variant.langs[0];
+                if (!lang) return null;
+                return <Link key={variant.key}
+                  href={`/mangas/${slug}?${new URLSearchParams({ variant: variant.key, lang: lang.code })}`}
+                  prefetch={false} aria-current={active ? "page" : undefined}
+                  className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${active ? "bg-brand text-white" : "text-muted hover:bg-panel-2 hover:text-ink"}`}>
+                  {active ? variantLabel : mangaVariantDisplayLabel(variant, entry.variants)}
+                </Link>;
+              })}
+            </div>
+          </div>
+          {selection.variant.langs.length > 0 && (
+            <div>
+              <p className="mb-2 text-xs font-semibold text-muted">Langue</p>
+              <div className="flex flex-wrap gap-1.5 rounded-xl bg-panel p-1">
+                {selection.variant.langs.map((lang) => (
+                  <Link key={lang.code}
+                    href={`/mangas/${slug}?${new URLSearchParams({ variant: selection.variant.key, lang: lang.code })}`}
+                    prefetch={false} aria-current={lang.code === selection.lang.code ? "page" : undefined}
+                    className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${lang.code === selection.lang.code ? "bg-brand text-white" : "text-muted hover:bg-panel-2 hover:text-ink"}`}>
+                    {lang.label}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
+          {firstChapter !== undefined && lastChapter !== undefined && <p className="pb-2 text-sm text-muted">Chapitres {firstChapter} à {lastChapter}</p>}
+        </div>
+
+        {fallback && <p className="mt-3 text-sm text-muted">La version par défaut ne répond pas. Une autre version disponible est affichée.</p>}
+        {meta && chapters.length ? (
+          <div className="pt-8"><MangaChapters key={queryString.toString()} slug={slug} variant={selection.variant.key} lang={selection.lang.code} chapters={chapters} counts={meta.counts} /></div>
+        ) : (
+          <div className="mt-8 flex flex-col items-center rounded-2xl border border-line bg-bg-soft px-5 py-12 text-center">
+            <AlertTriangleIcon className="size-8 text-brand-2" />
+            <h2 className="mt-4 font-display text-xl font-bold text-ink">Chapitres momentanément indisponibles</h2>
+            <p className="mt-2 max-w-md text-sm text-muted">La source n’a pas fourni la liste des chapitres. Réessayez dans quelques instants ou choisissez une autre version si elle est disponible.</p>
+            <a href={`/mangas/${slug}?${retryQuery}`} className="mt-5 inline-flex h-11 items-center rounded-xl bg-brand px-5 text-sm font-semibold text-white">Réessayer</a>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

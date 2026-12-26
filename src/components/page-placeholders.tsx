@@ -289,15 +289,16 @@ export function PlayerLoading() {
     </div>
   );
 }
-export function EpisodePlaceholders({ title, count = 3 }: { title: string; count?: number }) {
+function ResumePlaceholders({ title, subtitle, label, count }: {
+  title: string; subtitle: string; label: string; count: number;
+}) {
   return (
     <section>
-      <h2 className="mb-5 font-display text-2xl font-semibold sm:text-[30px]">{title}</h2>
-      <div
-        role="status"
-        aria-label="Chargement des épisodes"
-        className="flex gap-5 overflow-hidden lg:mx-[52px]"
-      >
+      <div className="mb-5">
+        <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-[30px]">{title}</h2>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted">{subtitle}</p>
+      </div>
+      <div role="status" aria-label={label} className="flex gap-3 overflow-hidden px-1 pb-2 sm:gap-5">
         {Array.from({ length: Math.min(count, 4) }, (_, i) => (
           <div key={i} className="w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]">
             <div className="aspect-[424/167] rounded-lg bg-black" />
@@ -309,34 +310,18 @@ export function EpisodePlaceholders({ title, count = 3 }: { title: string; count
   );
 }
 
+export function EpisodePlaceholders({ title, count = 3 }: { title: string; count?: number }) {
+  return <ResumePlaceholders title={title} count={count} subtitle="La suite de vos histoires préférées." label="Chargement des épisodes" />;
+}
+
 export function MangaPlaceholders({ title, count = 3 }: { title: string; count?: number }) {
-  return (
-    <section>
-      <h2 className="mb-5 font-display text-2xl font-semibold sm:text-[30px]">{title}</h2>
-      <div
-        role="status"
-        aria-label="Chargement des mangas en cours"
-        className="flex gap-5 overflow-hidden lg:mx-[52px]"
-      >
-        {Array.from({ length: Math.min(count, 4) }, (_, i) => (
-          <div key={i} className="w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]">
-            <div className="aspect-[424/167] rounded-lg bg-black" />
-            <Lines />
-          </div>
-        ))}
-      </div>
-    </section>
-  );
+  return <ResumePlaceholders title={title} count={count} subtitle="La suite de vos scans et webtoons préférés." label="Chargement des mangas en cours" />;
 }
 
 export function MangaCatalogueLoading() {
   return (
     <Frame>
-      <div className="mb-6 space-y-3">
-        <div className="h-3 w-24 rounded-full bg-black" />
-        <div className="h-11 w-44 rounded-full bg-black" />
-        <div className="h-4 w-full max-w-xl rounded-full bg-black" />
-      </div>
+      <h1 className="mb-6 font-display text-4xl font-bold tracking-tight sm:text-5xl">Mangas</h1>
       <div className="rounded-3xl border border-line bg-bg-soft">
         <SearchBar />
         <Toolbar />
@@ -349,39 +334,33 @@ export function MangaCatalogueLoading() {
 
 export function MangaDetailLoading() {
   return (
-    <div role="status" aria-label="Chargement du manga" className="relative isolate pb-20">
-      <section className="border-b border-line">
-        <div className="mx-auto max-w-[1200px] px-4 pb-10 pt-24 sm:px-6 lg:px-10 lg:pt-28">
-          <div className="h-4 w-32 rounded-full bg-black" />
-          <div className="mt-6 flex flex-col gap-8 sm:flex-row sm:items-start">
-            <div className="aspect-[2/3] w-[150px] shrink-0 rounded-2xl bg-black sm:w-[210px] lg:w-[230px]" />
-            <div className="min-w-0 flex-1 space-y-5">
-              <div className="h-3 w-32 rounded-full bg-black" />
-              <div className="h-10 w-2/3 max-w-md rounded-full bg-black" />
-              <div className="flex flex-wrap gap-2">
-                {Array.from({ length: 4 }, (_, i) => (
-                  <div key={i} className="h-7 w-20 rounded-full bg-black" />
-                ))}
-              </div>
+    <div role="status" aria-label="Chargement du manga" className="relative isolate pb-24">
+      <section className="bg-gradient-to-b from-panel to-bg">
+        <div className="mx-auto max-w-[1480px] px-4 pb-8 pt-24 sm:px-6 lg:px-10 lg:pt-28">
+          <div className="h-4 w-32 rounded-full bg-black/50" />
+          <div className="mt-8 grid items-end gap-7 md:grid-cols-[200px_minmax(0,1fr)] lg:grid-cols-[245px_minmax(0,1fr)] lg:gap-10">
+            <div className="aspect-[2/3] w-40 animate-pulse rounded-2xl bg-black/50 md:w-full" />
+            <div className="max-w-3xl space-y-5">
+              <div className="h-12 w-2/3 max-w-md animate-pulse rounded-full bg-black/50" />
+              <div className="h-4 w-1/2 rounded-full bg-black/50" />
               <div className="space-y-2.5">
-                <div className="h-4 w-full max-w-2xl rounded-full bg-black" />
-                <div className="h-4 w-full max-w-xl rounded-full bg-black" />
-                <div className="h-4 w-2/3 max-w-md rounded-full bg-black" />
+                <div className="h-4 w-full rounded-full bg-black/50" />
+                <div className="h-4 w-4/5 rounded-full bg-black/50" />
+                <div className="h-4 w-2/3 rounded-full bg-black/50" />
               </div>
               <div className="flex flex-wrap gap-3">
-                <div className="h-11 w-44 rounded-full bg-black" />
-                <div className="h-11 w-40 rounded-full bg-black" />
+                <div className="h-13 w-40 rounded-2xl bg-black/50" />
+                <div className="h-13 w-44 rounded-2xl bg-black/50" />
               </div>
             </div>
           </div>
         </div>
       </section>
-      <section className="mx-auto max-w-[1200px] px-4 pt-10 sm:px-6 lg:px-10">
-        <div className="h-8 w-48 rounded-full bg-black" />
-        <div className="mt-5 grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
-          {Array.from({ length: 16 }, (_, i) => (
-            <div key={i} className="h-[61px] rounded-xl bg-black" />
-          ))}
+      <section className="mx-auto max-w-[1480px] px-4 pt-5 sm:px-6 lg:px-10">
+        <div className="h-24 rounded-2xl border border-line bg-bg-soft" />
+        <div className="mt-8 h-8 w-40 rounded-full bg-black" />
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {Array.from({ length: 12 }, (_, i) => <div key={i} className="h-20 animate-pulse rounded-xl border border-line bg-panel" />)}
         </div>
       </section>
     </div>
@@ -390,22 +369,20 @@ export function MangaDetailLoading() {
 
 export function MangaReaderLoading() {
   return (
-    <div role="status" aria-label="Chargement du lecteur manga" className="min-h-screen bg-[#08070a] pb-20 pt-16">
-      <div className="border-y border-line bg-bg/95">
-        <div className="mx-auto flex max-w-[1100px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="h-9 w-20 rounded-full bg-black" />
-          <div className="flex-1 space-y-2 py-1">
-            <div className="mx-auto h-4 w-40 rounded-full bg-black" />
-            <div className="mx-auto h-3 w-52 rounded-full bg-black" />
-          </div>
-          <div className="h-9 w-28 rounded-lg bg-black" />
+    <div role="status" aria-label="Chargement du lecteur manga" className="flex h-full flex-col bg-[#101013] text-white">
+      <div className="flex items-center justify-between gap-4 border-b border-white/10 bg-[#171619] px-4 py-4">
+        <div className="flex items-center gap-3"><div className="size-10 animate-pulse rounded-xl bg-white/10" /><div className="h-4 w-28 animate-pulse rounded bg-white/10" /></div>
+        <div className="hidden h-10 w-64 animate-pulse rounded-xl bg-white/10 sm:block" />
+        <div className="h-10 w-24 animate-pulse rounded-lg bg-white/10" />
+      </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+        <div className="flex h-full max-h-[840px] w-full max-w-[500px] animate-pulse items-center justify-center rounded bg-white/5">
+          <span className="text-sm text-white/50">Chargement des pages…</span>
         </div>
       </div>
-      <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center pt-2 sm:px-4">
-        <div className="h-[72vh] w-full max-w-[900px] animate-pulse rounded bg-panel/60">
-          <span className="sr-only">Chargement des pages…</span>
-        </div>
-        <div className="mt-3 h-[72vh] w-full max-w-[900px] bg-panel/30" />
+      <div className="space-y-4 border-t border-white/10 bg-[#171619] px-6 py-5">
+        <div className="mx-auto h-1 max-w-[900px] rounded bg-white/10" />
+        <div className="mx-auto h-9 w-52 animate-pulse rounded-lg bg-white/10" />
       </div>
     </div>
   );

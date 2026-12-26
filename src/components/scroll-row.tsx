@@ -12,6 +12,7 @@ type Props = {
   label?: string;
   /** Gouttière nulle sur téléphone : la rangée colle au bord comme avant. */
   mobileGutter?: boolean;
+  showArrows?: boolean;
 };
 
 /**
@@ -23,7 +24,7 @@ type Props = {
  * aucun décalage interne, donc `snap-start` cale chaque carte sur le bord de la
  * zone visible, pas sous une flèche.
  */
-export function ScrollRow({ children, className, label = "la liste", mobileGutter = false }: Props) {
+export function ScrollRow({ children, className, label = "la liste", mobileGutter = false, showArrows = true }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const scrollBy = (direction: 1 | -1) => {
@@ -52,6 +53,7 @@ export function ScrollRow({ children, className, label = "la liste", mobileGutte
         {children}
       </div>
 
+      {showArrows && <>
       <button
         type="button"
         aria-label={`Faire défiler ${label} vers la gauche`}
@@ -70,6 +72,7 @@ export function ScrollRow({ children, className, label = "la liste", mobileGutte
       >
         <ChevronRightIcon className="h-5 w-5" />
       </button>
+      </>}
     </div>
   );
 }

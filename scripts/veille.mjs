@@ -63,6 +63,7 @@ async function runOnce() {
       + `${result.miawCatalogueCount ?? 0} fiche(s) du catalogue Miaw vérifiée(s), `
       + `${result.refreshed?.length ?? 0} fiche(s) réécrite(s), `
       + `${result.newAnimeSama?.length ?? 0} nouveauté(s) Anime-Sama, `
+      + `${result.mangaWatch?.catalogueAdded ?? 0} manga(s) ajouté(s), ${result.mangaWatch?.newChapters ?? 0} chapitre(s) supplémentaire(s), `
       + `${Math.round((Date.now() - startedAt) / 1000)} s`
       + (result.errors?.length ? ` · ${result.errors.join(" · ")}` : ""),
     );

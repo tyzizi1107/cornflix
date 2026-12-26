@@ -12,9 +12,10 @@ type Props = {
   href?: string;
   children: ReactNode;
   className?: string;
+  showArrows?: boolean;
 };
 
-export function SectionRow({ title, subtitle, href, children, className }: Props) {
+export function SectionRow({ title, subtitle, href, children, className, showArrows }: Props) {
   return (
     <section className={cn("group/row relative", className)}>
       <div className="mb-5 flex items-center justify-between gap-4">
@@ -36,7 +37,7 @@ export function SectionRow({ title, subtitle, href, children, className }: Props
         )}
       </div>
 
-      <ScrollRow label={title} mobileGutter>
+      <ScrollRow label={title} mobileGutter showArrows={showArrows}>
         {children}
       </ScrollRow>
     </section>

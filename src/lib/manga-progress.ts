@@ -1,3 +1,5 @@
+import { parseMangaChapterNumber } from "./manga-source-data";
+
 /** Progression de lecture des mangas, partagée entre le client et l'API. */
 
 export type MangaProgressEntry = {
@@ -49,8 +51,8 @@ export function parseMangaProgressEntry(
 ): MangaProgressEntry | null {
   if (!isMangaSlug(slugValue) || !value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  const chapter = Number(raw.chapitre ?? raw.chapter);
-  if (!Number.isSafeInteger(chapter) || chapter < 1 || chapter > 20_000) return null;
+  const chapter = parseMangaChapterNumber(raw.chapitre ?? raw.chapter);
+  if (chapter === null) return null;
   const variant = String(raw.version ?? raw.variant ?? "");
   const lang = String(raw.langue ?? raw.lang ?? "");
   if (!MANGA_VARIANT_PATTERN.test(variant) || !MANGA_LANG_PATTERN.test(lang)) return null;

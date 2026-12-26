@@ -10,11 +10,12 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function MangasPage() {
+export default async function MangasPage({ searchParams }: { searchParams: Promise<{ q?: string; lang?: string; sort?: string }> }) {
+  const query = await searchParams;
   const entries = await listMangas().catch(() => []);
   return (
     <main className="relative isolate min-h-screen">
-      <MangaBrowser entries={entries} />
+      <MangaBrowser entries={entries} initialQuery={query.q} initialLang={query.lang} initialSort={query.sort} />
     </main>
   );
 }

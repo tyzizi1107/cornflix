@@ -10,7 +10,8 @@ const IMMERSIVE_PREFIXES = ["/regarder/", "/watch/"];
 
 export function SiteChrome({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? "";
-  const immersive = IMMERSIVE_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const immersive = IMMERSIVE_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+    || /^\/mangas\/[^/]+\/\d+(?:\.\d+)?\/?$/.test(pathname);
 
   if (immersive) {
     return <main className="h-dvh overflow-hidden bg-black">{children}</main>;

@@ -21,16 +21,21 @@ import { fetchTmdbDetails } from "./anime-sama-tmdb";
 import { summaryFromDocument, type CatalogueDocument } from "./catalogue-db";
 import { COLLECTIONS, getDb } from "./mongodb";
 import { fetchText } from "./providers/types";
-import type { MangaLanguage, MangaEntry, MangaInfo, MangaScanMeta, MangaVariant } from "./mangas-types";
+import { selectMangaVariant, isColorMangaVariant, isMonochromeMangaVariant, type MangaLanguage, type MangaEntry, type MangaInfo, type MangaScanMeta, type MangaVariant, type MangaWatchResult } from "./mangas-types";
+import { mergeMangaCatalogue, mangaWatchBatch, parseMangaChapterCounts, parseMangaChapterNumber } from "./manga-source-data";
+import { MANGA_SCAN_ORIGIN } from "./manga-pages";
+export { selectMangaVariant } from "./mangas-types";
 import { imageUrl, localeParams, tmdbCached, type MediaType } from "./tmdb";
 import { TMDB_OVERVIEW_FALLBACK, tmdbOverview } from "./tmdb-overview";
 import { normalizeTitle } from "./title-search";
 
 export type { MangaLanguage, MangaEntry, MangaInfo, MangaScanMeta, MangaVariant } from "./mangas-types";
 
-const SITE = "https://anime-sama.tv";
+const SITE = MANGA_SCAN_ORIGIN;
 /** Au-delà de ce délai, la liste en cache est servie immédiatement et rafraîchie en arrière-plan. */
-const LIST_REFRESH_TTL = 6 * 60 * 60 * 1000;
+const LIST_REFRESH_TTL = 30 * 60 * 1000;
+const LIST_RETRY_AFTER = 3 * 60 * 1000;
+const SCAN_RETRY_AFTER = 90_000;
 /** Les chapitres changent rarement : le cache est servi tout de suite puis rafraîchi en fond. */
 const SCAN_META_REFRESH_AFTER = 10 * 60 * 1000;
 const MANGA_INFO_MEMORY_TTL = 10 * 60 * 1000;
@@ -44,7 +49,13 @@ type CacheEntry<T> = { at: number; value: T };
 
 let listCache: CacheEntry<MangaEntry[]> | null = null;
 let listInflight: Promise<MangaEntry[]> | null = null;
-let listRefreshInflight: Promise<void> | null = null;
+type MangaCatalogueRefresh = { refreshed: boolean; count: number; added: number; addedSlugs?: string[]; error?: string };
+let listRefreshInflight: Promise<MangaCatalogueRefresh> | null = null;
+let listLastAttempt = 0;
+let listLastStoreCheck = 0;
+let listStoreCheckInflight: Promise<void> | null = null;
+const scanLastFailure = new Map<string, number>();
+let mangaWatchInflight: Promise<MangaWatchResult> | null = null;
 const scanMetaCache = new Map<string, CacheEntry<MangaScanMeta>>();
 const scanMetaInflight = new Map<string, Promise<MangaScanMeta | null>>();
 /** Entrées dont les métadonnées catalogue/TMDB/Anime-Sama ont déjà été appliquées. */
@@ -154,8 +165,8 @@ function thumbUrl(raw: string | undefined, slug: string): string {
 
 function parseSitemap(xml: string): Map<string, Map<string, Set<string>>> {
   const works = new Map<string, Map<string, Set<string>>>();
-  for (const match of xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)) {
-    const raw = match[1]!.trim();
+  for (const match of xml.matchAll(/<loc>\s*(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+?))\s*<\/loc>/gi)) {
+    const raw = decodeHtml((match[1] ?? match[2] ?? "").trim());
     let url: URL;
     try {
       url = new URL(raw);
@@ -171,7 +182,7 @@ function parseSitemap(xml: string): Map<string, Map<string, Set<string>>> {
     });
     if (segments[0] !== "catalogue" || segments.length < 4) continue;
     const slug = segments[1];
-    if (!slug) continue;
+    if (!slug || !/^[a-z0-9._-]{1,180}$/.test(slug)) continue;
     const variantIndex = segments.findIndex((segment, index) => index >= 2 && /^scan(?:[_-]|$)/i.test(segment));
     if (variantIndex < 0) continue;
     const variant = segments[variantIndex]!;
@@ -193,24 +204,53 @@ function parseSitemap(xml: string): Map<string, Map<string, Set<string>>> {
   return works;
 }
 
+// Une limitation explicite de la source suspend les nouvelles requêtes manga
+// pendant un court délai; les copies déjà disponibles restent lisibles.
+let mangaRateLimitedUntil = 0;
+async function fetchMangaSource(url: string, options: Parameters<typeof fetchText>[1]) {
+  if (Date.now() < mangaRateLimitedUntil) return null;
+  const response = await fetchText(url, options);
+  if (response?.status === 429) mangaRateLimitedUntil = Date.now() + 120_000;
+  return response;
+}
+
 async function fetchSitemap(): Promise<string | null> {
-  const response = await fetchText(`${SITE}/sitemap.xml`, {
-    timeoutMs: 20_000,
-    headers: { Accept: "application/xml,text/xml,*/*" },
-  });
-  return response?.ok ? response.text : null;
+  const options = { timeoutMs: 20_000, headers: { Accept: "application/xml,text/xml,*/*" }, redirect: "follow" as const };
+  const response = await fetchMangaSource(`${SITE}/sitemap.xml`, options);
+  if (!response?.ok) return null;
+  if (!/<sitemapindex\b/i.test(response.text)) return response.text;
+  const origin = new URL(response.url).origin;
+  const children = [...response.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].flatMap((match) => {
+    try {
+      const url = new URL(decodeHtml(match[1]!.trim()), origin);
+      return url.origin === origin && url.protocol === "https:" ? [url.href] : [];
+    } catch { return []; }
+  }).slice(0, 12);
+  const documents = await mapLimit([...new Set(children)], 3, (url) => fetchMangaSource(url, options));
+  return documents.filter((item) => item?.ok).map((item) => item!.text).join("\n") || null;
+}
+
+function readHtmlAttribute(tag: string, name: string): string | undefined {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
+  const value = match?.[1] ?? match?.[2] ?? match?.[3];
+  return value == null ? undefined : decodeHtml(value);
 }
 
 function parseCards(html: string, cards: Map<string, CardMeta>) {
-  for (const chunk of html.split('<div class="as-carte as-carte-oeuvre"').slice(1)) {
-    const slugMatch = /data-url="\/catalogue\/([^/"?#]+)\//.exec(chunk);
-    if (!slugMatch) continue;
-    const slug = slugMatch[1]!.toLowerCase();
-    const nameMatch = /data-nom="([^"]*)"/.exec(chunk);
-    const imageMatch = /data-img="([^"]*)"/.exec(chunk);
-    const titre = decodeHtml(nameMatch?.[1] ?? "").replace(/\s+/g, " ").trim() || prettifySlug(slug);
-    const rawImage = imageMatch?.[1] ? decodeHtml(imageMatch[1]) : undefined;
-    const scanLike = /as-badge-(?:scan|webtoon)\b/.test(chunk);
+  const matches = [...html.matchAll(/<div\b[^>]*>/gi)].filter((match) => {
+    const classes = readHtmlAttribute(match[0], "class")?.split(/\s+/) ?? [];
+    return classes.includes("as-carte") && classes.includes("as-carte-oeuvre");
+  });
+  for (let i = 0; i < matches.length; i++) {
+    const current = matches[i]!;
+    const chunk = html.slice(current.index, matches[i + 1]?.index ?? html.length);
+    const rawUrl = readHtmlAttribute(current[0], "data-url") ?? readHtmlAttribute(chunk, "data-url");
+    if (!rawUrl) continue;
+    const slug = /(?:^|\/)catalogue\/([a-z0-9._-]{1,180})(?:\/|$)/i.exec(rawUrl)?.[1]?.toLowerCase();
+    if (!slug) continue;
+    const titre = (readHtmlAttribute(current[0], "data-nom") ?? readHtmlAttribute(chunk, "data-nom") ?? "").replace(/\s+/g, " ").trim() || prettifySlug(slug);
+    const rawImage = readHtmlAttribute(current[0], "data-img") ?? readHtmlAttribute(chunk, "data-img");
+    const scanLike = /as-badge-(?:scan|webtoon)\b/i.test(chunk);
     cards.set(slug, { titre, affiche: thumbUrl(rawImage, slug), scanLike });
   }
 }
@@ -232,9 +272,10 @@ async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Prom
 async function fetchFragmentPage(page: number): Promise<{ liste?: string; total?: number } | null> {
   // `type[]=Scans` renvoie les œuvres qui ont au moins un scan ou un webtoon
   // (1219 œuvres, 26 pages) : inutile de parcourir les 55 pages du catalogue complet.
-  const response = await fetchText(`${SITE}/catalogue/fragment.php?type%5B%5D=Scans&page=${page}`, {
+  const response = await fetchMangaSource(`${SITE}/catalogue/fragment.php?type%5B%5D=Scans&page=${page}`, {
     timeoutMs: 12_000,
     headers: { Accept: "application/json" },
+    redirect: "follow",
   });
   if (!response?.ok) return null;
   try {
@@ -253,7 +294,7 @@ async function fetchCatalogueCards(): Promise<Map<string, CardMeta>> {
   const pages = Math.min(90, Math.max(1, Math.ceil(total / 48)));
   if (pages <= 1) return cards;
   const pageNumbers = Array.from({ length: pages - 1 }, (_, index) => index + 2);
-  const results = await mapLimit(pageNumbers, 8, (page) => fetchFragmentPage(page).catch(() => null));
+  const results = await mapLimit(pageNumbers, 4, (page) => fetchFragmentPage(page).catch(() => null));
   for (const result of results) {
     if (result?.liste) parseCards(result.liste, cards);
   }
@@ -740,13 +781,22 @@ export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta |
   return promise;
 }
 
+/** Le rapprochement TMDB continue en arrière-plan si la fiche est encore à enrichir. */
+export async function resolveMangaDisplayInfo(entry: MangaEntry, meta?: MangaScanMeta | null): Promise<MangaInfo> {
+  const fallback = entry.info ?? infoFromAnimeSama(entry, meta);
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<MangaInfo>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), 1800);
+  });
+  return Promise.race([resolveMangaInfo(entry, meta).catch(() => fallback), deadline]).finally(() => clearTimeout(timer));
+}
+
 async function buildMangas(): Promise<MangaEntry[]> {
   const [sitemapXml, cards] = await Promise.all([
     fetchSitemap().catch(() => null),
     fetchCatalogueCards().catch(() => new Map<string, CardMeta>()),
   ]);
-  if (!sitemapXml) return [];
-  const works = parseSitemap(sitemapXml);
+  const works = sitemapXml ? parseSitemap(sitemapXml) : new Map<string, Map<string, Set<string>>>();
   const slugs = new Set<string>(works.keys());
   for (const [slug, card] of cards) {
     if (card.scanLike) slugs.add(slug);
@@ -758,7 +808,10 @@ async function buildMangas(): Promise<MangaEntry[]> {
     // Le sitemap d'Anime-Sama omet parfois le scan de base (ex. Solo Leveling,
     // qui n'y a que ses spin-offs) : le catalogue, lui, indique l'œuvre comme
     // scan/webtoon. On ajoute alors la version `/scan/vf/` par défaut.
-    if (card?.scanLike && !variantsMap.has("scan")) {
+    if (card?.scanLike && !variantsMap.has("scan") && ![...variantsMap.keys()].some((key) => {
+      const candidate = { key, label: variantLabel(key) };
+      return isColorMangaVariant(candidate) || isMonochromeMangaVariant(candidate);
+    })) {
       variantsMap.set("scan", new Set(["vf"]));
     }
     if (!variantsMap.size) continue;
@@ -863,7 +916,7 @@ type StoredListDoc = {
 
 const THUMB_BASE = "https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/";
 const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500/";
-type CompactMangaRow = [string, string, string, string, string, number];
+type CompactMangaRow = [string, string, string, string, string, number, number?];
 
 function encodeListAffiche(slug: string, affiche: string | null): string {
   if (!affiche) return "";
@@ -889,6 +942,7 @@ function encodeStoredList(items: MangaEntry[], at: number): Omit<StoredListDoc, 
       .join("|"),
     entry.titreScan ?? "",
     hydratedEntries.has(entry) ? 1 : 0,
+    entry.addedAt,
   ]);
   return {
     at,
@@ -905,7 +959,7 @@ function decodeStoredList(data: unknown): MangaEntry[] | null {
     const entries: MangaEntry[] = [];
     for (const raw of rows) {
       if (!Array.isArray(raw) || raw.length < 4) continue;
-      const [slug, titre, affiche, variantsCode, titreScan, hydrated] = raw as Partial<CompactMangaRow>;
+      const [slug, titre, affiche, variantsCode, titreScan, hydrated, addedAt] = raw as Partial<CompactMangaRow>;
       if (typeof slug !== "string" || typeof titre !== "string") continue;
       const variants: MangaVariant[] = String(variantsCode ?? "")
         .split("|")
@@ -931,6 +985,7 @@ function decodeStoredList(data: unknown): MangaEntry[] | null {
         ...(typeof titreScan === "string" && titreScan ? { titreScan } : {}),
         affiche: decodeListAffiche(slug, typeof affiche === "string" ? affiche : ""),
         variants,
+        ...(typeof addedAt === "number" && addedAt > 0 ? { addedAt } : {}),
       };
       if (hydrated === 1) hydratedEntries.add(entry);
       entries.push(entry);
@@ -965,7 +1020,7 @@ function writeStoredList(items: MangaEntry[], at: number): Promise<void> {
         const db = await getDb();
         await db
           .collection<StoredListDoc>(COLLECTIONS.freshness)
-          .updateOne({ _id: LIST_DOC_ID }, { $set: payload }, { upsert: true });
+          .updateOne({ _id: LIST_DOC_ID, $or: [{ at: { $lte: at } }, { at: { $exists: false } }] }, { $set: payload }, { upsert: true });
       } catch {
         // Le cache Mongo est facultatif : la liste reste en mémoire.
       }
@@ -984,99 +1039,126 @@ function scheduleStoredListWrite(): void {
   listWriteTimer.unref?.();
 }
 
-/** Reconstruit la liste en arrière-plan sans retarder les visiteurs. */
-function scheduleListRefresh(): void {
-  if (listRefreshInflight) return;
+/** Synchronisation sans destruction des données : un catalogue incomplet reste exploitable. */
+async function refreshMangaCatalogue(): Promise<MangaCatalogueRefresh> {
+  if (listRefreshInflight) return listRefreshInflight;
   listRefreshInflight = (async () => {
+    const stored = await readStoredList();
+    listLastStoreCheck = Date.now();
+    if (stored && (!listCache || stored.at > listCache.at)) listCache = stored;
+    const previous = listCache?.value ?? [];
+    const count = previous.length;
+    const now = Date.now();
+    if (listCache && now - listCache.at < LIST_REFRESH_TTL) return { refreshed: false, count, added: 0 };
+    if (listLastAttempt && now - listLastAttempt < LIST_RETRY_AFTER) return { refreshed: false, count, added: 0 };
+    listLastAttempt = now;
     const built = await buildMangas().catch(() => [] as MangaEntry[]);
-    if (!built.length) return;
-    const pending = await applyStoredMangaInfo(built);
+    if (!built.length) {
+      return { refreshed: false, count, added: 0, error: "Catalogue manga indisponible : dernière copie conservée." };
+    }
+    const known = new Set(previous.map((entry) => entry.slug));
+    const addedSlugs = previous.length ? built.filter((entry) => !known.has(entry.slug)).map((entry) => entry.slug) : [];
+    const merged = mergeMangaCatalogue(previous, built, Date.now());
+    for (const entry of merged) {
+      if (entry.info) hydratedEntries.add(entry);
+    }
+    const pending = await applyStoredMangaInfo(merged);
     const at = Date.now();
-    listCache = { at, value: built };
-    await writeStoredList(built, at);
-    if (pending.length) scheduleMangaInfoEnrichment(built, pending);
-  })().finally(() => {
-    listRefreshInflight = null;
-  });
+    listCache = { at, value: merged };
+    await writeStoredList(merged, at);
+    if (pending.length) scheduleMangaInfoEnrichment(merged, pending);
+    return { refreshed: true, count: merged.length, added: Math.max(0, merged.length - count), addedSlugs };
+  })().finally(() => { listRefreshInflight = null; });
+  return listRefreshInflight;
+}
+
+function scheduleListRefresh(): void {
+  if (!listRefreshInflight && Date.now() - listLastAttempt >= LIST_RETRY_AFTER) void refreshMangaCatalogue().catch((error) => console.warn("[mangas] catalogue :", error instanceof Error ? error.message : String(error)));
 }
 
 export async function listMangas(): Promise<MangaEntry[]> {
-  const now = Date.now();
   if (listCache) {
-    if (now - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
+    if (Date.now() - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
+    else if (!listStoreCheckInflight && Date.now() - listLastStoreCheck >= 60_000) {
+      listLastStoreCheck = Date.now();
+      listStoreCheckInflight = readStoredList().then((stored) => {
+        if (stored && (!listCache || stored.at > listCache.at)) {
+          listCache = stored;
+          scheduleMangaInfoEnrichment(stored.value);
+        }
+      }).finally(() => { listStoreCheckInflight = null; });
+    }
     return listCache.value;
   }
   if (listInflight) return listInflight;
   listInflight = (async () => {
     const stored = await readStoredList();
+    listLastStoreCheck = Date.now();
     if (stored?.value.length) {
-      listCache = stored;
-      scheduleMangaInfoEnrichment(stored.value);
-      if (Date.now() - stored.at >= LIST_REFRESH_TTL) scheduleListRefresh();
-      return stored.value;
+      // Ne pas remplacer une liste plus récente publiée par la veille.
+      if (!listCache || stored.at > listCache.at) listCache = stored;
+      scheduleMangaInfoEnrichment(listCache.value);
+      if (Date.now() - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
+      return listCache.value;
     }
-    const built = await buildMangas().catch(() => [] as MangaEntry[]);
-    if (built.length) {
-      const at = Date.now();
-      listCache = { at, value: built };
-      void writeStoredList(built, at);
-      scheduleMangaInfoEnrichment(built);
-      return built;
-    }
-    return [];
-  })().finally(() => {
-    listInflight = null;
-  });
+    await refreshMangaCatalogue();
+    return listCache?.value ?? [];
+  })().finally(() => { listInflight = null; });
   return listInflight;
 }
 
 export async function getMangaEntry(slug: string): Promise<MangaEntry | null> {
   const entries = await listMangas();
-  return entries.find((entry) => entry.slug === slug) ?? null;
+  const found = entries.find((entry) => entry.slug === slug);
+  if (found) return found;
+  // Le catalogue peut avoir été rafraîchi par un autre bundle Next.
+  if (Date.now() - listLastStoreCheck >= 10_000) {
+    listLastStoreCheck = Date.now();
+    const stored = await readStoredList();
+    if (stored && (!listCache || stored.at > listCache.at)) listCache = stored;
+    return listCache?.value.find((entry) => entry.slug === slug) ?? null;
+  }
+  return null;
 }
 
-export function selectMangaVariant(
-  entry: MangaEntry,
-  requestedVariant?: string | null,
-  requestedLang?: string | null,
-): { variant: MangaVariant; lang: MangaLanguage } | null {
-  if (!entry.variants.length) return null;
-  const variant =
-    entry.variants.find((item) => item.key === requestedVariant) ??
-    entry.variants.find((item) => item.key === "scan") ??
-    entry.variants[0]!;
-  if (!variant.langs.length) return null;
-  const lang =
-    variant.langs.find((item) => item.code === requestedLang) ??
-    variant.langs.find((item) => item.code === "vf") ??
-    variant.langs[0]!;
-  return { variant, lang };
+function logMangaSourceFailure(operation: string, status?: number | null): void {
+  if (process.env.PROVIDER_DEBUG === "1") {
+    console.warn(`[mangas] ${operation} : ${status ? `HTTP ${status}` : "réponse absente ou invalide"}`);
+  }
 }
 
-async function parseChapters(oeuvre: string): Promise<{ chapters: number[]; counts: Record<number, number> }> {
-  const response = await fetchText(
-    `${SITE}/s2/scans/get_nb_chap_et_img.php?oeuvre=${encodeURIComponent(oeuvre)}`,
-    { timeoutMs: 12_000, headers: { Accept: "application/json" }, redirect: "follow" },
+async function fetchMangaDetailText(url: string, accept: string) {
+  const options = { timeoutMs: 8_000, headers: { Accept: accept, Referer: `${SITE}/` }, redirect: "follow" as const };
+  const response = await fetchMangaSource(url, options);
+  if (Date.now() < mangaRateLimitedUntil) return response;
+  if (response && response.status !== 502 && response.status !== 504) return response;
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  return fetchMangaSource(url, options);
+}
+
+async function parseChapters(oeuvre: string): Promise<ReturnType<typeof parseMangaChapterCounts>> {
+  const response = await fetchMangaDetailText(
+    `${SITE}/s2/scans/get_nb_chap_et_img.php?oeuvre=${encodeURIComponent(oeuvre)}`, "application/json",
   );
-  if (!response?.ok) return { chapters: [], counts: {} };
-  let payload: unknown;
+  if (!response?.ok) {
+    logMangaSourceFailure("chapitres", response?.status);
+    return { chapters: [], counts: {}, chapterPaths: {} };
+  }
   try {
-    payload = JSON.parse(response.text);
+    const parsed = parseMangaChapterCounts(JSON.parse(response.text.replace(/^\uFEFF/, "").trim()));
+    if (!parsed.chapters.length) logMangaSourceFailure("chapitres : données vides");
+    return parsed;
   } catch {
-    return { chapters: [], counts: {} };
+    logMangaSourceFailure("chapitres : JSON invalide");
+    return { chapters: [], counts: {}, chapterPaths: {} };
   }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return { chapters: [], counts: {} };
-  const counts: Record<number, number> = {};
-  for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
-    const chapter = Number.parseInt(key, 10);
-    const count = Number(value);
-    if (!Number.isInteger(chapter) || chapter <= 0 || !Number.isFinite(count) || count <= 0) continue;
-    counts[chapter] = Math.floor(count);
-  }
-  const chapters = Object.keys(counts)
-    .map((value) => Number(value))
-    .sort((a, b) => a - b);
-  return { chapters, counts };
+}
+
+function parseMangaWorkName(html: string): string | null {
+  const match = /<(h[1-6]|div|span|p)\b[^>]*\sid\s*=\s*(?:"titreOeuvre"|'titreOeuvre'|titreOeuvre(?=\s|>))[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(html);
+  // Les espaces finaux font parfois partie du nom du dossier de la source.
+  const value = decodeHtml((match?.[2] ?? "").replace(/<[^>]+>/g, ""));
+  return value.trim() && value.length <= 200 && !/[\u0000-\u001f]/.test(value.trim()) && ![".", ".."].includes(value.trim()) ? value : null;
 }
 
 function parseVariantDisplay(html: string, variant: string, lang: string): string | null {
@@ -1096,10 +1178,16 @@ async function readStoredScanMeta(key: string): Promise<CacheEntry<MangaScanMeta
     const doc = await db
       .collection<StoredScanMeta>(COLLECTIONS.mangaScans)
       .findOne({ _id: key });
-    if (!doc?.meta || !Array.isArray(doc.meta.chapters)) return null;
+    if (!doc?.meta || !doc.meta.oeuvre?.trim()) return null;
+    const parsed = parseMangaChapterCounts(doc.meta.counts);
+    if (!parsed.chapters.length) return null;
     const at = new Date(doc.checkedAt ?? doc.updatedAt ?? 0).getTime();
     if (!Number.isFinite(at) || at <= 0) return null;
-    return { at, value: doc.meta };
+    const chapterPaths = { ...parsed.chapterPaths };
+    for (const [number, path] of Object.entries(doc.meta.chapterPaths ?? {})) {
+      if (parsed.counts[Number(number)] && parseMangaChapterNumber(path) === Number(number)) chapterPaths[Number(number)] = path;
+    }
+    return { at, value: { ...doc.meta, ...parsed, chapterPaths } };
   } catch {
     return null;
   }
@@ -1133,18 +1221,19 @@ async function fetchMangaScanMetaFromSource(
   variant: string,
   lang: string,
 ): Promise<MangaScanMeta | null> {
-  const page = await fetchText(
-    `${SITE}/catalogue/${encodeURIComponent(slug)}/${encodeURIComponent(variant)}/${encodeURIComponent(lang)}/`,
-    { timeoutMs: 15_000, headers: { Accept: "text/html" } },
+  const page = await fetchMangaDetailText(
+    `${SITE}/catalogue/${encodeURIComponent(slug)}/${encodeURIComponent(variant)}/${encodeURIComponent(lang)}/`, "text/html",
   );
-  if (!page?.ok) return null;
+  if (!page?.ok) {
+    logMangaSourceFailure(`fiche ${slug}/${variant}/${lang}`, page?.status);
+    return null;
+  }
   const html = page.text;
-  const oeuvreMatch = /<h1[^>]*id=["']titreOeuvre["'][^>]*>([\s\S]*?)<\/h1>/i.exec(html);
-  // Anime-Sama lit `titreOeuvre.innerHTML` tel quel pour appeler
-  // `get_nb_chap_et_img.php` : certains dossiers ont des espaces finaux
-  // (« Innocent  », « Kingdom »…), il faut donc ne pas les rogner ici.
-  const oeuvre = decodeHtml((oeuvreMatch?.[1] ?? "").replace(/<[^>]+>/g, ""));
-  if (!oeuvre.trim()) return null;
+  const oeuvre = parseMangaWorkName(html);
+  if (!oeuvre) {
+    logMangaSourceFailure(`fiche ${slug}/${variant}/${lang} : nom du scan absent`);
+    return null;
+  }
   const titleMatch = /<title>([^<]*)<\/title>/i.exec(html);
   const pageTitle = decodeHtml(titleMatch?.[1] ?? "").replace(/\s+/g, " ").trim();
   const displayedTitle = pageTitle
@@ -1160,7 +1249,7 @@ async function fetchMangaScanMetaFromSource(
     : null;
   const imageMatch = /<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']*)["']/i.exec(html);
   const image = imageMatch?.[1] ? decodeHtml(imageMatch[1]) : null;
-  const { chapters, counts } = await parseChapters(oeuvre);
+  const { chapters, counts, chapterPaths } = await parseChapters(oeuvre);
   if (!chapters.length) return null;
   return {
     slug,
@@ -1172,56 +1261,125 @@ async function fetchMangaScanMetaFromSource(
     affiche: image,
     chapters,
     counts,
+    chapterPaths,
     variantLabel: parseVariantDisplay(html, variant, lang),
   };
 }
 
+async function readCachedScanMeta(key: string): Promise<CacheEntry<MangaScanMeta> | null> {
+  const memory = scanMetaCache.get(key);
+  if (memory) return memory;
+  const stored = await readStoredScanMeta(key);
+  if (stored) scanMetaCache.set(key, stored);
+  return stored;
+}
+
 function refreshMangaScanMeta(
-  slug: string,
-  variant: string,
-  lang: string,
-  key: string,
+  slug: string, variant: string, lang: string, key: string, previous?: MangaScanMeta, force = false,
 ): Promise<MangaScanMeta | null> {
   const inflight = scanMetaInflight.get(key);
   if (inflight) return inflight;
-  const promise = fetchMangaScanMetaFromSource(slug, variant, lang)
-    .then(async (value) => {
-      if (!value?.chapters.length) return value;
-      scanMetaCache.set(key, { at: Date.now(), value });
-      await persistScanMeta(key, value);
-      return value;
-    })
-    .catch(() => null)
-    .finally(() => {
-      scanMetaInflight.delete(key);
-    });
+  if (Date.now() - (scanLastFailure.get(key) ?? 0) < (force ? 10_000 : SCAN_RETRY_AFTER)) return Promise.resolve(null);
+  const promise = (async () => {
+    // Pour une fiche connue, l'endpoint de chapitres suffit. Si son dossier a
+    // changé, relire la fiche; ne jamais écraser le dernier résultat valide.
+    let value: MangaScanMeta | null = null;
+    if (previous) {
+      const chapters = await parseChapters(previous.oeuvre);
+      if (chapters.chapters.length) value = { ...previous, ...chapters };
+    }
+    if (!value) value = await fetchMangaScanMetaFromSource(slug, variant, lang);
+    if (!value?.chapters.length) {
+      scanLastFailure.set(key, Date.now());
+      return null;
+    }
+    scanLastFailure.delete(key);
+    scanMetaCache.set(key, { at: Date.now(), value });
+    await persistScanMeta(key, value);
+    return value;
+  })().catch(() => {
+    scanLastFailure.set(key, Date.now());
+    return null;
+  }).finally(() => scanMetaInflight.delete(key));
   scanMetaInflight.set(key, promise);
   return promise;
 }
 
 export async function getMangaScanMeta(
-  slug: string,
-  variant: string,
-  lang: string,
+  slug: string, variant: string, lang: string,
+  options: { force?: boolean; chapter?: number } = {},
 ): Promise<MangaScanMeta | null> {
   const key = `${slug}/${variant}/${lang}`;
-  const now = Date.now();
-  const cached = scanMetaCache.get(key);
-  if (cached) {
-    if (now - cached.at >= SCAN_META_REFRESH_AFTER) {
-      void refreshMangaScanMeta(slug, variant, lang, key);
+  const cached = await readCachedScanMeta(key);
+  const missingChapter = options.chapter != null && !cached?.value.counts[options.chapter];
+  if (cached && Date.now() - cached.at < (options.force ? 10_000 : 60_000)) return cached.value;
+  if (cached && !options.force && !missingChapter) {
+    if (Date.now() - cached.at >= SCAN_META_REFRESH_AFTER) {
+      void refreshMangaScanMeta(slug, variant, lang, key, cached.value);
     }
     return cached.value;
   }
-  const stored = await readStoredScanMeta(key);
-  if (stored) {
-    scanMetaCache.set(key, stored);
-    if (now - stored.at >= SCAN_META_REFRESH_AFTER) {
-      void refreshMangaScanMeta(slug, variant, lang, key);
-    }
-    return stored.value;
+  // Une URL vers un chapitre tout juste ajouté doit attendre la vérification,
+  // au lieu de renvoyer une erreur depuis une ancienne copie.
+  const refreshed = await refreshMangaScanMeta(slug, variant, lang, key, cached?.value, options.force);
+  return refreshed ?? cached?.value ?? null;
+}
+
+export async function resolveMangaSelection(
+  entry: MangaEntry,
+  options: { variant?: string; lang?: string; chapter?: number; retry?: boolean } = {},
+) {
+  const selection = selectMangaVariant(entry, options.variant, options.lang);
+  if (!selection) return null;
+  const read = (item: NonNullable<ReturnType<typeof selectMangaVariant>>) =>
+    getMangaScanMeta(entry.slug, item.variant.key, item.lang.code, { force: options.retry, chapter: options.chapter });
+  const primary = await read(selection);
+  if ((primary && (options.chapter == null || primary.counts[options.chapter])) || options.variant) return { selection, meta: primary, fallback: false };
+  // Le catalogue peut annoncer une version standard qui n'existe pas.
+  // Seul le choix automatique peut alors être remplacé par une autre édition.
+  const alternatives = [
+    ...selection.variant.langs.filter((lang) => lang.code !== selection.lang.code).map((lang) => ({ variant: selection.variant, lang })),
+    ...entry.variants.filter((variant) => variant.key !== selection.variant.key && (variant.key === "scan" || isColorMangaVariant(variant) || isMonochromeMangaVariant(variant))).map((variant) => selectMangaVariant(entry, variant.key, selection.lang.code)),
+  ]
+    .filter((item): item is NonNullable<typeof item> => Boolean(item) && (!options.lang || item.lang.code === options.lang))
+    .slice(0, 2);
+  for (const candidate of alternatives) {
+    const meta = await read(candidate);
+    if (meta && (options.chapter == null || meta.counts[options.chapter])) return { selection: candidate, meta, fallback: true };
   }
-  return refreshMangaScanMeta(slug, variant, lang, key);
+  return { selection, meta: primary, fallback: false };
+}
+
+/** Une passe de veille récupère les nouveaux titres puis contrôle un lot tournant de versions. */
+export function refreshMangaWatch(cursor = 0, limit = 12): Promise<MangaWatchResult> {
+  if (mangaWatchInflight) return mangaWatchInflight;
+  mangaWatchInflight = (async () => {
+    const catalogue = await refreshMangaCatalogue();
+    const entries = listCache?.value ?? [];
+    const recent = new Set(catalogue.addedSlugs ?? []);
+    const priority = entries.filter((entry) => recent.has(entry.slug)).slice(0, Math.min(4, limit)).flatMap((entry) => {
+      const selection = selectMangaVariant(entry);
+      return selection ? [{ slug: entry.slug, variant: selection.variant.key, lang: selection.lang.code }] : [];
+    });
+    const batch = mangaWatchBatch(entries, cursor, Math.max(0, limit - priority.length));
+    const targets = [...new Map([...priority, ...batch.targets].map((target) => [`${target.slug}/${target.variant}/${target.lang}`, target])).values()];
+    const result: MangaWatchResult = {
+      catalogueRefreshed: catalogue.refreshed, catalogueCount: catalogue.count, catalogueAdded: catalogue.added,
+      checked: 0, available: 0, failed: 0, newChapters: 0, nextCursor: batch.nextCursor, error: catalogue.error,
+    };
+    await mapLimit(targets, 3, async (target) => {
+      const key = `${target.slug}/${target.variant}/${target.lang}`;
+      const previous = await readCachedScanMeta(key);
+      if (previous && Date.now() - previous.at < SCAN_META_REFRESH_AFTER) return;
+      result.checked++;
+      const fresh = await refreshMangaScanMeta(target.slug, target.variant, target.lang, key, previous?.value);
+      if (!fresh) { result.failed++; return; }
+      result.available++;
+      if (previous) result.newChapters += fresh.chapters.filter((chapter) => !previous.value.counts[chapter]).length;
+    });
+    return result;
+  })().finally(() => { mangaWatchInflight = null; });
+  return mangaWatchInflight;
 }
 
 export function mangaChapterCount(meta: MangaScanMeta, chapter: number): number {
@@ -1231,7 +1389,11 @@ export function mangaChapterCount(meta: MangaScanMeta, chapter: number): number 
 export function clearMangaCache(): void {
   listCache = null;
   scanMetaCache.clear();
+  scanLastFailure.clear();
+  listLastAttempt = 0;
+  listLastStoreCheck = 0;
+  mangaRateLimitedUntil = 0;
   mangaInfoCache.clear();
 }
 
-export const __mangasInternals = { parseSitemap, parseCards, prettifySlug, variantLabel, thumbUrl };
+export const __mangasInternals = { parseSitemap, parseCards, prettifySlug, variantLabel, thumbUrl, parseMangaWorkName };
