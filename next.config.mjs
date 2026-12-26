@@ -1,8 +1,10 @@
-import type { NextConfig } from "next";
+import { createRequire } from "node:module";
 
-import pageCache from "./src/lib/page-cache.json";
+const require = createRequire(import.meta.url);
+const pageCache = require("./src/lib/page-cache.json");
 
-const nextConfig: NextConfig = {
+/** @type {import('next').NextConfig} */
+const nextConfig = {
   allowedDevOrigins: ["192.168.1.24"],
   /**
    * `mongodb` est un paquet Node (net, crypto, os…) : il ne doit jamais être
