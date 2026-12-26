@@ -173,6 +173,7 @@ export async function GET(request: Request) {
       : Number.isFinite(requestedAbsoluteEpisode) && requestedAbsoluteEpisode > 0 ? requestedAbsoluteEpisode : null;
   }
   if (absoluteEpisode === null && canonicalId.startsWith("movie-")) absoluteEpisode = 1;
+  log("métadonnées prêtes", diagnostic);
   // Les lecteurs attendent une numérotation ABSOLUE continue (One Piece : la saga
   // « Elbaf » = épisodes 1156…1180), différente des numéros des données
   // d'épisode de `anime-seasons`. Un numéro affiché ≥ 1000 est déjà absolu ;

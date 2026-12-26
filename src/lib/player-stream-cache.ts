@@ -40,7 +40,7 @@ export const recentStreams = new Map<string, { at: number; streams: StreamItem[]
 
 export async function readStreams(url: string, signal: AbortSignal, receive: (data: StreamsPayload & { partial?: boolean }) => void) {
   const response = await fetch(url, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error("Sources indisponibles");
+  if (!response.ok) throw new Error(`API sources : HTTP ${response.status}`);
   if (!response.body || !response.headers.get("content-type")?.includes("ndjson")) {
     receive(await response.json());
     return;

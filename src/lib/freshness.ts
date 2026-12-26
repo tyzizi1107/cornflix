@@ -1331,7 +1331,9 @@ export async function runWatch(db: Db, options: { refreshLimit?: number } = {}):
   // est marquée « vide » et retirée des listes avant d'être proposée.
   try {
     const { verifyFreshAvailability } = await import("./availability-check");
-    result.availabilityChecked = await verifyFreshAvailability({ limit: 6, concurrency: 3 });
+    // Sur Render, la veille partage les ressources du service avec le lecteur.
+    // Conserver les mêmes vérifications, mais éviter trois recherches lourdes concurrentes.
+    result.availabilityChecked = await verifyFreshAvailability({ limit: 6, concurrency: process.env.RENDER === "true" ? 1 : 3 });
   } catch (error) {
     errors.push(`Disponibilité des nouveautés : ${error instanceof Error ? error.message : String(error)}`);
   }

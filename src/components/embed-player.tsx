@@ -317,7 +317,11 @@ function EpisodePlayer({
       if (!cached.partial) return () => controller.abort();
     }
     void readStreams(`/api/streams?${params.toString()}&progressive=1`, controller.signal, accept)
-      .catch(() => { if (!controller.signal.aborted && !started) setStatus("error"); });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        console.warn("[CornFlix lecteur] recherche interrompue", error instanceof Error && /^API sources : HTTP \d{3}$/.test(error.message) ? error.message : error instanceof Error ? error.name : typeof error);
+        if (!started) setStatus("error");
+      });
     return () => controller.abort();
   }, [animeId, seasonNumber, seasonEpisodeNumber, episodeNumber, requestedLanguage, attempt]);
 
@@ -847,7 +851,12 @@ function EpisodePlayer({
     video.addEventListener("playing", verifyPicture);
     const onPlay = () => { wantsPlay = true; lastProgress = Date.now(); };
     const onPause = () => { if (!video.error && !failed) wantsPlay = false; };
-    const onError = () => { if (video.error) fail(); };
+    const onError = () => {
+      if (video.error) {
+        console.warn("[CornFlix lecteur] erreur vidéo", { code: video.error.code });
+        fail();
+      }
+    };
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
     video.addEventListener("error", onError);
@@ -1017,7 +1026,10 @@ function EpisodePlayer({
             play();
           });
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
-            if (data.fatal) fail();
+            if (data.fatal) {
+              console.warn("[CornFlix lecteur] erreur HLS", { type: data.type, details: data.details, status: data.response?.code });
+              fail();
+            }
           });
         })
         .catch(() => {

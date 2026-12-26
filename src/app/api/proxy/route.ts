@@ -231,6 +231,11 @@ function relayResponse(
  * pour que segments et clés passent eux aussi par le proxy.
  */
 export async function GET(request: Request) {
+  const startedAt = Date.now();
+  const reportFailure = (status: number, upstream: number | null, kind: string, error?: string) => {
+    // Pas d'URL signée, de référent ni de jeton dans les journaux.
+    console.warn("[api/proxy] échec", JSON.stringify({ status, upstream, kind, error, ms: Date.now() - startedAt }));
+  };
   warmImpersonation();
   const requestUrl = new URL(request.url);
   // `raw=1` : le master part intact (ses URI relatives sont résolues par le
@@ -308,6 +313,7 @@ export async function GET(request: Request) {
     });
     if (relayed) {
       if (!relayed.ok && relayed.status !== 206) {
+        reportFailure(relayed.status === 404 ? 404 : 502, relayed.status, mp4 ? "mp4" : "relay");
         return NextResponse.json(
           { error: `Flux indisponible (HTTP ${relayed.status}).` },
           { status: relayed.status === 404 ? 404 : 502 },
@@ -349,6 +355,7 @@ export async function GET(request: Request) {
       // (`play_limit_box` dans l'embed). On le transmet tel quel pour que le
       // lecteur puisse redemander un embed neuf au lieu de boucler.
       const status = response.status === 404 ? 404 : response.status === 403 ? 403 : 502;
+      reportFailure(status, response.status, mp4 ? "mp4" : "relay");
       return NextResponse.json({ error: `Flux indisponible (HTTP ${response.status}).`, upstream: response.status }, { status });
     }
 
@@ -378,8 +385,7 @@ export async function GET(request: Request) {
     passthrough.set("Cache-Control", "private, max-age=300");
     return new NextResponse(response.body, { status: response.status, headers: passthrough });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.warn("[api/proxy]", message);
+    reportFailure(502, null, mp4 ? "mp4" : "relay", error instanceof Error ? error.name : typeof error);
     return NextResponse.json({ error: "Impossible de relayer ce flux." }, { status: 502 });
   }
 }

@@ -31,7 +31,7 @@ import { extractWebflixStreams } from "./webflix";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
 import { recordProviderAttempt } from "./stats";
 import { PROVIDER_LABELS } from "@/lib/providers/labels";
-import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+import { providerHttpDiagnostics, slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 export const PROVIDER_TIMEOUT_MS = 30_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
@@ -499,6 +499,7 @@ async function runProvider(
   provider: ProviderDefinition,
   context: Omit<ProviderContext, "signal">,
   onResolved: (pair: ResolvedPair) => Promise<void>,
+  lookupId: string,
 ): Promise<boolean> {
   const providerStartedAt = Date.now();
   const controller = new AbortController();
@@ -506,6 +507,8 @@ async function runProvider(
   let timedOut = false;
   let errored = false;
   let served = 0;
+  const httpOutcomes: Record<string, number> = Object.create(null);
+  let resolutionErrors = 0;
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -520,12 +523,14 @@ async function runProvider(
         served += 1;
         return onResolved({ stream, resolved: ready });
       }
-    }).catch(() => undefined));
+    }).catch(() => { resolutionErrors += 1; }));
   };
   try {
-    const streams = await provider.extract({ ...context, signal: controller.signal, onStream });
-    streams.forEach(onStream);
-    await Promise.allSettled(pending.values());
+    await providerHttpDiagnostics.run(httpOutcomes, async () => {
+      const streams = await provider.extract({ ...context, signal: controller.signal, onStream });
+      streams.forEach(onStream);
+      await Promise.allSettled(pending.values());
+    });
   } catch (error) {
     errored = true;
     if (!controller.signal.aborted) console.warn(`[providers:${provider.id}]`, error instanceof Error ? error.message : "indisponible");
@@ -533,7 +538,10 @@ async function runProvider(
     clearTimeout(timeout);
   }
   if (process.env.PROVIDER_DEBUG === "1" || process.env.RENDER === "true") {
-    console.log(`[providers:${provider.id}] ${Date.now() - providerStartedAt} ms, ${served} flux résolus${timedOut ? " (budget dépassé)" : ""}${errored ? " (erreur)" : ""}`);
+    console.log(`[providers:${provider.id}] diagnostic`, JSON.stringify({
+      id: lookupId, season: context.season, episode: context.episode, ms: Date.now() - providerStartedAt,
+      candidates: pending.size, resolved: served, resolutionErrors, http: httpOutcomes, timedOut, errored,
+    }));
   }
   // Compteurs d'usage affichés dans le centre de contrôle : c'est ce qui
   // permet de repérer une source jamais utilisée ou qui ne répond plus.
@@ -853,7 +861,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       audioLanguages: resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages,
     };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
-  });
+  }, id);
   const wavesStartedAt = Date.now();
   const runWaves = async () => {
     const flags: boolean[] = [];
