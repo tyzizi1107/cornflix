@@ -71,6 +71,14 @@ async function progressiveStreams(query: StreamQuery, notify: Listener, signal: 
  *   → flux prêts à être lus via /api/proxy (HLS / MP4), toutes sources FR.
  */
 export async function GET(request: Request) {
+  const startedAt = Date.now();
+  const trace = process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1";
+  const log = (event: string, details: Record<string, unknown> = {}) => {
+    if (trace) console.info(`[api/streams] ${event}`, JSON.stringify({ ...details, ms: Date.now() - startedAt }));
+  };
+  // Ne jamais inclure les URLs des flux, les cookies ou les identifiants de connexion.
+  const errorType = (error: unknown) => error instanceof Error ? error.name : typeof error;
+  log("requête reçue");
   warmImpersonation();
   const params = new URL(request.url).searchParams;
   const id = (params.get("id") ?? params.get("tmdbId") ?? "").trim();
@@ -88,6 +96,11 @@ export async function GET(request: Request) {
     .filter((value): value is "vf" | "vostfr" => value === "vf" || value === "vostfr");
   // `force=1` : relance explicite (le cache de disponibilité est ignoré).
   const force = /^(?:1|true|oui)$/i.test(params.get("force") ?? "");
+  const diagnostic = { id: id.slice(0, 120), season, episode, force, progressive: params.get("progressive") === "1" };
+  log("recherche", diagnostic);
+  const logResult = (result: StreamsResponse | null) => log("résultat", {
+    ...diagnostic, found: result !== null, streams: result?.streams.length ?? 0, cached: result?.cached === true,
+  });
 
   /**
    * Remakes condensés : épisode absolu de départ de l'arc ET épisodes
@@ -138,7 +151,7 @@ export async function GET(request: Request) {
     const fromTmdb = Number(wantedEpisodeData?.absoluteNumber);
     if (process.env.PROVIDER_DEBUG === "1") console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
       "| slug:", wantedSeasonData?.slug,
-      "| 1er épisode:", JSON.stringify(wantedSeasonData?.episodes?.[0]?.number).slice(0, 40),
+      "| 1er épisode:", wantedSeasonData?.episodes?.[0]?.number ?? "aucun",
       "| abs du 1er:", wantedSeasonData?.episodes?.[0]?.absoluteNumber);
     // Un remake condensé (One Piece Log : Fish-Man Island Saga, 21 ép.)
     // porte sur un arc précis : son épisode 1 correspond à l'épisode absolu
@@ -154,7 +167,8 @@ export async function GET(request: Request) {
     seasonsForLayout = detail?.seasons ?? [];
     seasonLengths = seasonsForLayout.map((item) => item.episodes.length);
     total = seasonLengths.reduce((sum, length) => sum + length, 0);
-  } catch {
+  } catch (cause) {
+    log("détail indisponible", { ...diagnostic, error: errorType(cause) });
     absoluteEpisode = remake ? remake.start + Math.max(1, episode) - 1
       : Number.isFinite(requestedAbsoluteEpisode) && requestedAbsoluteEpisode > 0 ? requestedAbsoluteEpisode : null;
   }
@@ -203,8 +217,10 @@ export async function GET(request: Request) {
           };
           try {
             const result = await progressiveStreams(query, streams => send({ streams, partial: true }), request.signal);
+            logResult(result);
             send(result ?? { streams: [] });
-          } catch {
+          } catch (cause) {
+            console.error("[api/streams] échec progressif", JSON.stringify({ ...diagnostic, error: errorType(cause), ms: Date.now() - startedAt }));
             send({ error: "Sources temporairement indisponibles.", streams: [] });
           } finally {
             if (!cancelled) output.close();
@@ -218,6 +234,7 @@ export async function GET(request: Request) {
       } });
     }
     const result = await getStreams(query);
+    logResult(result);
     if (!result) {
       if (process.env.PROVIDER_DEBUG === "1") {
         const parsedId = parseCatalogId(id);

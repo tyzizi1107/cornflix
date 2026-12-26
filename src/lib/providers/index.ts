@@ -532,8 +532,8 @@ async function runProvider(
   } finally {
     clearTimeout(timeout);
   }
-  if (process.env.PROVIDER_DEBUG === "1") {
-    console.log(`[providers:${provider.id}] ${Date.now() - providerStartedAt} ms${timedOut ? " (budget dépassé)" : ""}${errored ? " (erreur)" : ""}`);
+  if (process.env.PROVIDER_DEBUG === "1" || process.env.RENDER === "true") {
+    console.log(`[providers:${provider.id}] ${Date.now() - providerStartedAt} ms, ${served} flux résolus${timedOut ? " (budget dépassé)" : ""}${errored ? " (erreur)" : ""}`);
   }
   // Compteurs d'usage affichés dans le centre de contrôle : c'est ce qui
   // permet de repérer une source jamais utilisée ou qui ne répond plus.
@@ -649,6 +649,9 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     && switchedOn(provider)
     && (!allowed || allowed.has(provider.id))
   ));
+  if (process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1") {
+    console.info(`[providers] recherche ${id}: ${providers.length} fournisseurs actifs (${mediaType})`);
+  }
 
   const context = {
     tmdbId: parsed.tmdbId,
@@ -896,6 +899,9 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   // de téléchargement sur Render).
   const coldStart = Date.now() - startedAt < 120_000;
   const cacheableEmpty = complete && allProvidersHealthy && !coldStart;
+  if (process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1") {
+    console.info(`[providers] résultat ${id}: ${streams.length} flux, terminé=${complete}, fournisseursOK=${allProvidersHealthy}, démarrage=${coldStart}`);
+  }
   if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || cacheableEmpty)) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
