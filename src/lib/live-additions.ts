@@ -19,7 +19,10 @@ type Memory = {
 const SOURCE_URLS = { "anime-sama": "https://anime-sama.tv/", miaw: "https://miaw.tv/" };
 const REFRESH = 60_000;
 const STORE_ID = "live-home-additions-v1";
-const globalCache = globalThis as typeof globalThis & { __cornflixLiveAdditions?: Memory };
+const globalCache = globalThis as typeof globalThis & {
+  __cornflixLiveAdditions?: Memory;
+  __cornflixLiveAdditionsTimer?: ReturnType<typeof setInterval>;
+};
 function memory() {
   return globalCache.__cornflixLiveAdditions ??= { feeds: { "anime-sama": [], miaw: [] }, checkedAt: {}, due: {} };
 }
@@ -142,6 +145,15 @@ async function resolveFeed(mem: Memory): Promise<Result> {
 }
 
 export async function getLiveRecentAdditions(): Promise<Result> {
+  // Vérifie Miaw et Anime-Sama en arrière-plan, même sans visiteur, pour que
+  // le rail « Ajoutés récemment » soit déjà à jour (VEILLE_MINUTES, 10 min).
+  if (!globalCache.__cornflixLiveAdditionsTimer) {
+    const minutes = Number.parseInt(process.env.VEILLE_MINUTES ?? "10", 10);
+    const intervalMs = (Number.isFinite(minutes) && minutes > 0 ? minutes : 10) * 60_000;
+    const timer = setInterval(() => { void getLiveRecentAdditions().catch(() => undefined); }, intervalMs);
+    timer.unref?.();
+    globalCache.__cornflixLiveAdditionsTimer = timer;
+  }
   const mem = memory();
   if (mem.result && Date.now() - (mem.resultAt ?? 0) < REFRESH - 1000) return mem.result;
   if (mem.pending) return mem.pending;
