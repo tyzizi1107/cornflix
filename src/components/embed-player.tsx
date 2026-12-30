@@ -430,8 +430,15 @@ function EpisodePlayer({
   // repartait sur la langue de l'URL (VOSTFR) après un épisode vu en VF.
   const playedForSave = useRef(source?.language ?? null);
   playedForSave.current = source?.language ?? playedForSave.current;
+  // Une Watch Party ne doit pas alimenter « Reprendre le visionnage » : le
+  // programme est choisi par l’hôte, pas par le spectateur.
+  const partyNoProgressRef = useRef(Boolean(initialPartyId || openParty));
+  const saveWatchPosition = useCallback((...args: Parameters<typeof savePosition>) => {
+    if (partyNoProgressRef.current) return;
+    savePosition(...args);
+  }, [savePosition]);
   useEffect(() => {
-    if (!source) return;
+    if (!source || partyNoProgressRef.current) return;
     const played = playedForSave.current === "vf" ? "vf" : playedForSave.current === "vostfr" ? "vostfr" : language;
     saveEpisode(animeId, seasonSlug, seasonName, episodeNumber, played, seasonEpisodeNumber, legacyEpisode);
   }, [animeId, seasonSlug, seasonName, episodeNumber, seasonEpisodeNumber, legacyEpisode, language, saveEpisode, source]);
@@ -491,13 +498,16 @@ function EpisodePlayer({
     } catch { /* Création manuelle si le stockage est indisponible. */ }
   }, [openParty, initialPartyId, authUser, animeId, party.active, party.pending, party.create]);
   const partyFollowing = party.following;
+  const partyFollowingRef = useRef(false);
+  partyFollowingRef.current = partyFollowing;
+  partyNoProgressRef.current = Boolean(partyFollowing || party.active || party.pending || openParty);
   const syncParty = party.sync;
   const changeEpisode = (href: string) => {
     if (partyFollowing || party.pending) return;
     if (!party.room) {
       const video = videoRef.current;
       if (video && Number.isFinite(video.currentTime) && video.currentTime >= 5) {
-        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
       const target = withLanguage(href);
       if (!openLocalEpisode(target)) router.push(target);
@@ -645,6 +655,7 @@ function EpisodePlayer({
       // Contexte déjà fermé ou média démonté.
     }
   }, []);
+  const [autoSkipIntroOn, setAutoSkipIntroOn] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   // Panneau ouvert : l'état vit dans une ref, pas dans un `useState`. Les
   // gestionnaires du <video> sont posés une seule fois (éléments DOM stables) ;
@@ -745,7 +756,8 @@ function EpisodePlayer({
     setAutoplayOn(playerPrefs.playerAutoplay);
     setAutoNextOn(playerPrefs.playerAutoNext);
     setStartMutedOn(playerPrefs.playerStartMuted);
-  }, [playerPrefs.playerAutoplay, playerPrefs.playerAutoNext, playerPrefs.playerStartMuted]);
+    setAutoSkipIntroOn(Boolean(playerPrefs.playerAutoSkipIntro));
+  }, [playerPrefs.playerAutoplay, playerPrefs.playerAutoNext, playerPrefs.playerStartMuted, playerPrefs.playerAutoSkipIntro]);
   const prefsRef = useRef(playerPrefs);
   prefsRef.current = playerPrefs;
   const resumeAt = useMemo(() => {
@@ -846,12 +858,32 @@ function EpisodePlayer({
    */
   const introLiveRef = useRef(0);
   const introVisibleRef = useRef(false);
+  const autoIntroSkippedRef = useRef(false);
   const [introVisible, setIntroVisible] = useState(false);
   const introRangeLiveRef = useRef<{ start: number; end: number } | null>(null);
   introRangeLiveRef.current = introRange && (!duration || introRange.end <= duration) ? introRange : null;
   const syncIntroButton = (time: number) => {
     introLiveRef.current = time;
     const range = introRangeLiveRef.current;
+    // « Passer le générique » : saute l'ouverture une fois par épisode, dès
+    // que sa position est connue et que la lecture entre dedans.
+    if (
+      range
+      && prefsRef.current.playerAutoSkipIntro
+      && !autoIntroSkippedRef.current
+      && !partyFollowingRef.current
+      && time >= range.start
+      && time < range.end
+    ) {
+      const video = videoRef.current;
+      if (video && Number.isFinite(video.duration) && range.end < video.duration - 1) {
+        autoIntroSkippedRef.current = true;
+        video.currentTime = range.end + 0.5;
+        introVisibleRef.current = false;
+        setIntroVisible(false);
+        return;
+      }
+    }
     const visible = Boolean(range && time >= range.start && time < range.end);
     if (visible === introVisibleRef.current) return;
     introVisibleRef.current = visible;
@@ -1344,7 +1376,7 @@ function EpisodePlayer({
         lastSaved.current = video.currentTime;
         // Langue et épisode explicites : la position est rangée par épisode,
         // jamais dans l'entrée de fiche que le changement de langue réécrit.
-        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
     const onPlay = () => { playingSourceRef.current = true; setPlaying(true); };
@@ -1353,18 +1385,18 @@ function EpisodePlayer({
       // Quitter en pause est le cas le plus fréquent : on enregistre la
       // position exacte ici, sans attendre le cycle des 15 s.
       if (carryPosition.current === null && Number.isFinite(video.currentTime) && video.currentTime >= 5) {
-        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
     // Dernière chance : page fermée, onglet changé, application quittée.
     const onHistoryNavigation = () => {
       if (Number.isFinite(video.currentTime) && video.currentTime >= 5) {
-        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
     const onHide = () => {
       if (document.visibilityState === "hidden" && Number.isFinite(video.currentTime) && video.currentTime >= 5) {
-        savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
     const onWaiting = () => { setFinishing(video.readyState >= 1); setBuffering(true); };
@@ -1382,7 +1414,7 @@ function EpisodePlayer({
     };
     const onEnded = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) {
-        savePosition(animeId, video.duration, video.duration, seasonSlug, episodeNumber, playedLanguage);
+        saveWatchPosition(animeId, video.duration, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
       // Fin de l'épisode : le bouton « Épisode suivant » reste à l'écran, et la
       // bascule automatique n'a lieu que si elle est activée.
@@ -1446,7 +1478,7 @@ function EpisodePlayer({
       video.removeEventListener("volumechange", onVolume);
       video.removeEventListener("ended", onEnded);
     };
-  }, [animeId, resumeAt, savePosition, nextHref, withLanguage, markers, refreshMarkersRef, seasonSlug, episodeNumber, playedLanguage, openLocalEpisode, router, party.room]);
+  }, [animeId, resumeAt, saveWatchPosition, nextHref, withLanguage, markers, refreshMarkersRef, seasonSlug, episodeNumber, playedLanguage, openLocalEpisode, router, party.room]);
 
   /* ------------------------- intro et fin d'épisode ------------------------ */
   /**
@@ -1459,6 +1491,7 @@ function EpisodePlayer({
   const markerKey = `av.markers.${animeId}.${seasonSlug}.${episodeNumber}`;
   useEffect(() => {
     introOutroRef.current = false;
+    autoIntroSkippedRef.current = false;
     try {
       const raw = window.localStorage.getItem(markerKey);
       if (!raw) {
@@ -1950,7 +1983,7 @@ function EpisodePlayer({
       // Le moteur HLS et le tampon restent en mémoire, à la seconde exacte.
       mediaLanguageRef.current = next.language;
       if (hls.audioTrack !== track) hls.audioTrack = track;
-      if (video.currentTime >= 5) savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
+      if (video.currentTime >= 5) saveWatchPosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       setIndex(target);
       return;
     }
@@ -1959,7 +1992,7 @@ function EpisodePlayer({
     resumePlaying.current = pendingPlayState ?? (video && video.readyState >= 1 ? !video.paused : resumePlaying.current ?? playing);
     if (carryPosition.current !== null) {
       setCurrentTime(carryPosition.current);
-      if (carryPosition.current >= 5) savePosition(animeId, carryPosition.current, liveDuration.current, seasonSlug, episodeNumber, playedLanguage);
+      if (carryPosition.current >= 5) saveWatchPosition(animeId, carryPosition.current, liveDuration.current, seasonSlug, episodeNumber, playedLanguage);
     }
     if (sameMedia) setMediaReload(value => value + 1);
     setIndex(target);
@@ -2113,7 +2146,7 @@ function EpisodePlayer({
       {!partyFollowing && introVisible && introRange && shortcutsVisible && (
         <button
           type="button"
-          onClick={() => seekTo(introRange.end + 0.5)}
+          onClick={() => { autoIntroSkippedRef.current = true; seekTo(introRange.end + 0.5); }}
           className="player-episode-action absolute bottom-[112px] left-4 z-30 sm:bottom-[108px] sm:left-6"
         >
           <span>Passer l’introduction</span>
@@ -2415,6 +2448,7 @@ function EpisodePlayer({
                   toggles={[
                     { key: "autoplay", label: "Démarrer la vidéo à l’ouverture", value: autoplayOn },
                     { key: "autonext", label: "Passer à l’épisode suivant", value: autoNextOn },
+                    { key: "skipintro", label: "Passer le générique", value: autoSkipIntroOn },
                     { key: "muted", label: "Démarrer sans son", value: startMutedOn },
                   ]}
                   hasToggles={Boolean(user)}
@@ -2432,6 +2466,9 @@ function EpisodePlayer({
                     } else if (key === "autonext") {
                       setAutoNextOn((value) => !value);
                       void persistPreference({ playerAutoNext: !autoNextOn });
+                    } else if (key === "skipintro") {
+                      setAutoSkipIntroOn((value) => !value);
+                      void persistPreference({ playerAutoSkipIntro: !autoSkipIntroOn });
                     } else {
                       setStartMutedOn((value) => !value);
                       void persistPreference({ playerStartMuted: !startMutedOn });

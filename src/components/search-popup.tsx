@@ -23,6 +23,7 @@ type Hit = {
   genres: string[];
   synopsis: string;
   episodes?: number | null;
+  hd?: boolean;
 };
 
 type Filter = "tout" | "film" | "serie" | "anime";
@@ -501,6 +502,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
                             {...hit}
                             poster={thumbnail(hit.poster, 342)}
                             started={Boolean(progress[hit.id])}
+                            hd={Boolean(hit.hd)}
                           />
                         </button>
                       </li>

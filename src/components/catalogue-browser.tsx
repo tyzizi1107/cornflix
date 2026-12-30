@@ -29,7 +29,7 @@ const SORTS = [
 
 export type CatalogueBrowserItem = Pick<
   AnimeSummary,
-  "id" | "titre" | "autresNoms" | "type" | "affiche" | "genres" | "date" | "score" | "sourceUpdatedAt" | "animeSource"
+  "id" | "titre" | "autresNoms" | "type" | "affiche" | "genres" | "date" | "score" | "sourceUpdatedAt" | "animeSource" | "hd"
 >;
 
 export type CatalogueBrowserFilters = {
@@ -362,6 +362,7 @@ export function CatalogueBrowser({
                   score={item.score}
                   started={Boolean(progress[item.id])}
                   fresh={yearOf(item) >= currentYear - 1}
+                  hd={Boolean(item.hd)}
                 />
               </Link>
             </li>

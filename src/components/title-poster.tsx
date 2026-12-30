@@ -12,9 +12,10 @@ type Props = {
   started?: boolean;
   fresh?: boolean;
   priority?: boolean;
+  hd?: boolean;
 };
 
-export function TitlePoster({ title, poster, fallbackPoster, type, year, score, started, fresh, priority }: Props) {
+export function TitlePoster({ title, poster, fallbackPoster, type, year, score, started, fresh, priority, hd = false }: Props) {
   const src =
     poster?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/original\//, "https://image.tmdb.org/t/p/w500/") ?? null;
   return (
@@ -28,9 +29,15 @@ export function TitlePoster({ title, poster, fallbackPoster, type, year, score, 
           sizes="(max-width: 640px) 46vw, (max-width: 900px) 30vw, (max-width: 1280px) 22vw, 240px"
           className="motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-105"
         />
+        <div className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-300 group-hover:bg-black/25" aria-hidden="true" />
         {(started || fresh) && (
           <span className={`absolute left-2 top-2 rounded-lg px-2 py-1 text-[11px] font-semibold ${started ? "bg-white text-brand shadow-sm" : "cf-tag text-white"}`}>
             {started ? "Reprendre" : "Nouveauté"}
+          </span>
+        )}
+        {hd && (
+          <span className="absolute right-2 top-2 rounded-md bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand shadow-sm">
+            HD
           </span>
         )}
       </div>

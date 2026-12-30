@@ -1,6 +1,7 @@
 import type { Document } from "mongodb";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 import { catalogueVisibilityClauses, loadCatalogueExclusions } from "./catalogue-db";
+import { hdIds } from "./availability";
 
 export const CATALOGUE_PAGE_SIZE = 54;
 export type CatalogueKindFilter = "tout" | "film" | "serie" | "anime";
@@ -27,6 +28,7 @@ export type CatalogueQueryItem = {
   score: number;
   sourceUpdatedAt: number | null;
   animeSource: boolean;
+  hd?: boolean;
 };
 
 export type CatalogueQueryResult = {
@@ -317,6 +319,8 @@ export async function queryCatalogueBrowser(params: CatalogueQueryParams): Promi
     sourceUpdatedAt: null,
     animeSource: false,
   }));
+  const hd = await hdIds(items.map((item) => item.id));
+  for (const item of items) item.hd = hd.has(item.id);
 
   const maxScore = Number(data.maxScore?.[0]?.max ?? 0);
   const ratingOptions = ["5", "6", "7", "8", "9"].filter((value) => maxScore >= Number(value));

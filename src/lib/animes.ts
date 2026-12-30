@@ -9,7 +9,7 @@ import type {
   SeasonIndex,
 } from "./anime-types";
 import { classifyMediaType, hasAnimationGenre, isFilm } from "./anime-types";
-import { hiddenIds } from "./availability";
+import { hdIds, hiddenIds } from "./availability";
 import type { AdminOverride, CatalogueDocument } from "./catalogue-db";
 import { applyFicheOverride, catalogueCollection, getCatalogueDocument, loadCatalogueExclusions, markCatalogueRemoved, summaryFromDocument, withCatalogueVisibility } from "./catalogue-db";
 import {
@@ -293,8 +293,11 @@ export async function searchCatalog(params: {
  */
 export async function filterAvailable(items: AnimeSummary[]): Promise<AnimeSummary[]> {
   if (items.length === 0) return items;
-  const hidden = await hiddenIds(items.map((item) => item.id));
-  return hidden.size === 0 ? items : items.filter((item) => !hidden.has(item.id));
+  const ids = items.map((item) => item.id);
+  const [hidden, hd] = await Promise.all([hiddenIds(ids), hdIds(ids)]);
+  return items
+    .filter((item) => !hidden.has(item.id))
+    .map((item) => ({ ...item, hd: hd.has(item.id) }));
 }
 
 
@@ -304,6 +307,7 @@ export async function filterAvailable(items: AnimeSummary[]): Promise<AnimeSumma
 
 type TmdbDetail = {
   id?: number;
+  status?: string;
   name?: string;
   title?: string;
   original_name?: string;
@@ -996,7 +1000,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // Champs de la fiche nécessaires au lecteur : on évite de rapatrier le
   // document complet (saisons et gros overrides d'épisodes font plus d'1 Mo,
   // soit plusieurs secondes de latence sur une fiche longue comme One Piece).
-  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1, franimeTmdbMetadataVersion: 1 } as const;
+  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1, status: 1, franimeTmdbMetadataVersion: 1 } as const;
   const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId), ficheProjection).catch(() => null))
     ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, ficheProjection).catch(() => null));
   // La fiche n'est pas toujours rangée sous `<type>-<tmdbId>` : l'import Miaw
@@ -1026,6 +1030,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
     : tmdbSummary, override);
   // Identifiant public : toujours `<type>-<tmdbId>` (catalogue TMDB direct).
   summary.id = catalogId(parsed.mediaType, parsed.tmdbId);
+  summary.status = text(fiche?.status) || text(detail.status) || null;
   const alternatives = (detail.alternative_titles?.titles ?? [])
     .map((entry) => text(entry.title))
     .filter((title) => title && normalize(title) !== normalize(summary.titre));
@@ -1118,7 +1123,7 @@ async function detailFromLocalDocument(
   const source = document;
   const seasons = applySeasonOverrides(seasonsFromDocument(source), document.adminOverride ?? null);
   if (seasons.length === 0 && !options.allowEmptySeasons) return null;
-  const summary = { ...summaryFromDocument(document), id: document.id };
+  const summary = { ...summaryFromDocument(document), id: document.id, status: document.status ?? null };
   return {
     ...summary,
     seasons,
@@ -1437,13 +1442,17 @@ async function applyBrowserOverrides(data: BrowserData): Promise<BrowserData> {
 
 async function filterBrowserData(data: BrowserData): Promise<BrowserData> {
   if (data.items.length === 0) return data;
-  const [hidden, exclusions] = await Promise.all([
-    hiddenIds(data.items.map((item) => item.id)),
+  const ids = data.items.map((item) => item.id);
+  const [hidden, exclusions, hd] = await Promise.all([
+    hiddenIds(ids),
     loadCatalogueExclusions(),
+    hdIds(ids),
   ]);
   const removed = new Set(exclusions.ids);
-  if (hidden.size === 0 && removed.size === 0) return data;
-  const items = data.items.filter((item) => !hidden.has(item.id) && !removed.has(item.id));
+  const items = data.items
+    .filter((item) => !hidden.has(item.id) && !removed.has(item.id))
+    .map((item) => ({ ...item, hd: hd.has(item.id) }));
+  if (hidden.size === 0 && removed.size === 0) return { ...data, items };
   const counts = new Map<string, number>();
   for (const item of items) {
     for (const genre of item.genres) counts.set(genre, (counts.get(genre) ?? 0) + 1);

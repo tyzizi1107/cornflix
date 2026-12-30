@@ -25,6 +25,8 @@ type AvailabilityEntry = {
   /** Nombre de flux trouvés (0 pour `empty`). */
   count: number;
   providers?: string[];
+  /** Vrai si au moins un flux résolu propose 720p ou mieux. */
+  hd?: boolean;
 };
 
 const STORE_KEY = "av_stream_availability";
@@ -163,6 +165,7 @@ export async function setAvailability(
   status: AvailabilityStatus,
   count = 0,
   providers?: string[],
+  hd?: boolean,
 ): Promise<void> {
   await loadFromDisk();
   if (store.size >= MAX_ENTRIES) {
@@ -170,8 +173,32 @@ export async function setAvailability(
     const sorted = [...store.entries()].sort((a, b) => a[1].at - b[1].at);
     for (const [oldKey] of sorted.slice(0, Math.ceil(MAX_ENTRIES / 10))) store.delete(oldKey);
   }
-  store.set(key, { status, at: Date.now(), count, ...(providers && providers.length > 0 ? { providers } : {}) });
+  const existing = store.get(key);
+  const nextHd = status === "available" ? Boolean(hd) || Boolean(existing?.status === "available" && existing.hd) : false;
+  store.set(key, {
+    status, at: Date.now(), count,
+    ...(providers && providers.length > 0 ? { providers } : {}),
+    ...(status === "available" ? { hd: nextHd } : {}),
+  });
   scheduleDiskWrite();
+}
+
+/** Identifiants dont les flux résolus contiennent réellement une qualité HD (720p+). */
+export async function hdIds(ids: string[]): Promise<Set<string>> {
+  await loadFromDisk();
+  const hd = new Set<string>();
+  if (ids.length === 0) return hd;
+  const aliases = ids.some((id) => /^\d{1,9}$/.test(id)) ? await numeroAliasMap() : null;
+  for (const id of ids) {
+    const keys = [id];
+    const alias = aliases?.get(id);
+    if (alias && alias !== id) keys.push(alias);
+    if (keys.some((key) => {
+      const entry = availabilityEntrySync(key);
+      return entry?.status === "available" && entry.hd === true;
+    })) hd.add(id);
+  }
+  return hd;
 }
 
 /** Fiches connues comme vérifiées sans flux — jamais proposées au catalogue. */

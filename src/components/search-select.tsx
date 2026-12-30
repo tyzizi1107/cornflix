@@ -91,16 +91,20 @@ export function SearchSelect({ label, icon, value, options, onChange }: Props) {
           }
         }}
         className={cn(
-          "flex h-12 w-full items-center gap-2 rounded-xl border px-3 text-left text-[13px] font-semibold transition hover:border-brand/60 focus-visible:outline-brand sm:gap-3",
-          open || selected ? "border-brand/70 bg-brand/10 text-ink" : "border-line bg-panel text-ink",
+          "group flex h-12 w-full items-center gap-2 rounded-xl border px-3 text-left text-[13px] font-semibold transition focus-visible:outline-brand sm:gap-3",
+          open || selected ? "border-brand bg-brand text-white" : "border-line bg-panel text-ink hover:border-brand",
         )}
       >
-        <span className="hidden shrink-0 text-brand-2 sm:block">{icon}</span>
+        <span className={cn("hidden shrink-0 sm:block", open || selected ? "text-white group-hover:text-brand" : "text-brand-2")}>{icon}</span>
         <span className="min-w-0 flex-1 truncate">
           {!value ? <><span className="sm:hidden">{label}</span><span className="hidden sm:inline">{options[selected].label}</span></> : options[selected].label}
         </span>
         <ChevronDownIcon
-          className={cn("size-4 shrink-0 text-muted transition-transform", open && "rotate-180 text-brand-2")}
+          className={cn(
+            "size-4 shrink-0 transition-transform",
+            open || selected ? "text-white group-hover:text-brand" : "text-muted group-hover:text-ink group-focus-visible:text-ink",
+            open && "rotate-180",
+          )}
         />
       </button>
       <div

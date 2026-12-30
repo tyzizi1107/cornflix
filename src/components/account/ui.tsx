@@ -5,12 +5,14 @@ import { cn } from "@/lib/utils";
 export function Panel({
   children,
   className,
+  id,
 }: {
   children: React.ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
-    <section className={cn("min-w-0 rounded-3xl border border-line bg-panel/60 p-4 sm:p-6 lg:p-7", className)}>
+    <section id={id} className={cn("min-w-0 rounded-3xl border border-line bg-panel/60 p-4 sm:p-6 lg:p-7", className)}>
       {children}
     </section>
   );

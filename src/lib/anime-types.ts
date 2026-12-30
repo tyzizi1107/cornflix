@@ -71,6 +71,10 @@ export type AnimeSummary = {
   animeSource?: boolean;
   /** Langues réellement proposées (VF, VOSTFR) : filtre du catalogue. */
   languages?: string[];
+  /** Vrai si les flux résolus contiennent une qualité HD (720p+). */
+  hd?: boolean;
+  /** Statut de production TMDB (« Returning Series », « Ended »…). */
+  status?: string | null;
 };
 
 export type AnimeDetail = AnimeSummary & {
@@ -128,6 +132,19 @@ export function lecteurLabel(lecteur: string): string {
 
 export function isAnimeLanguage(value: unknown): value is AnimeLanguage {
   return value === "vostfr" || value === "vf";
+}
+
+/** Statut de production lisible (série en cours, terminée, annulée…). */
+export function productionStatus(status: string | null | undefined): { label: string; ongoing: boolean } | null {
+  const raw = String(status ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  if (/returning|continuing|ongoing|en cours/.test(raw)) return { label: "En cours", ongoing: true };
+  if (/in production|en production/.test(raw)) return { label: "En production", ongoing: true };
+  if (/planned|upcoming|en projet/.test(raw)) return { label: "En projet", ongoing: true };
+  if (/ended|termin[eé]e?|complete/.test(raw)) return { label: "Terminée", ongoing: false };
+  if (/canceled|cancelled|annul[eé]e?/.test(raw)) return { label: "Annulée", ongoing: false };
+  if (/pilot/.test(raw)) return { label: "Pilote", ongoing: false };
+  return null;
 }
 
 export function typeLabel(type: string): string {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { catalogueBrowserData } from "@/lib/animes";
 import { classifyMediaType, isFilm } from "@/lib/anime-types";
 import { titleMatcher } from "@/lib/title-search";
+import { hdIds } from "@/lib/availability";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,6 +16,7 @@ export type SearchHit = {
   score: number | null;
   genres: string[];
   synopsis: string;
+  hd: boolean;
 };
 
 // Partage aussi le premier chargement si plusieurs frappes arrivent à froid.
@@ -59,7 +61,9 @@ export async function GET(request: Request) {
     if (sort === "note") return rating || b.rank - a.rank;
     return b.rank - a.rank || rating || recent;
   });
-  const hits: SearchHit[] = results.slice(0, limit).map(({ item, type }) => ({
+  const page = results.slice(0, limit);
+  const hd = await hdIds(page.map(({ item }) => item.id));
+  const hits: SearchHit[] = page.map(({ item, type }) => ({
     id: item.id,
     title: item.titre,
     poster: item.affiche,
@@ -68,6 +72,7 @@ export async function GET(request: Request) {
     score: item.score || null,
     year: Number(item.date?.slice(0, 4)) || null,
     synopsis: item.synopsis,
+    hd: hd.has(item.id),
   }));
   return NextResponse.json({
     query,

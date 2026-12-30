@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type SVGProps, type RefObject } from "react";
 import { PlayerGlass } from "./player-glass";
 import { PartyProgramme, ProgrammeQueueCard } from "./party-programme";
+import { WatchPartyJoin } from "./watch-party-join";
 import { PARTY_CAPACITY } from "@/lib/watch-party";
 import type { useWatchParty } from "./use-watch-party";
 
@@ -314,6 +315,10 @@ export function WatchPartyPanel({ party, invited, signedIn, nextHref, videoRef, 
               ) : (
                 <Link href="/connexion?next=/watch-party" className={`${primaryButton} w-full`}>Se connecter pour créer</Link>
               )}
+              <div className="my-4 flex items-center gap-3 text-[10px] font-medium uppercase tracking-wide text-white/35">
+                <span className="h-px flex-1 bg-white/10" />ou<span className="h-px flex-1 bg-white/10" />
+              </div>
+              <WatchPartyJoin variant="panel" />
             </div>
           )}
           </div>

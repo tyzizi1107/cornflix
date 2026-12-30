@@ -59,8 +59,14 @@ export function AnimeCard({
           className="transition-transform duration-700 ease-out group-hover/card:scale-[1.06]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+        <div className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-300 group-hover/card:bg-black/25" aria-hidden="true" />
 
         <div className="absolute right-2.5 top-2.5 flex flex-col items-end gap-1">
+          {anime.hd && (
+            <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand shadow-sm">
+              HD
+            </span>
+          )}
           {isNew && !entry && (
             <span className="rounded-[3px] border border-white/15 cf-tag px-3 py-1 text-[9px] font-semibold uppercase text-white">
               Nouveauté

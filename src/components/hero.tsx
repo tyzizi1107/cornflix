@@ -69,6 +69,7 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
         isMovie={isFilm(anime.type)}
         seasons={seasons ?? []}
         score={anime.score}
+        status={anime.status ?? null}
       />
       {items.length > 1 && (
         <div className="relative mx-auto flex max-w-[1480px] items-center justify-center gap-3 px-4 sm:px-6 lg:px-10">

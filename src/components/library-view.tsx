@@ -124,7 +124,7 @@ export function LibraryView() {
               <article key={item.id} className="relative min-w-0">
                 <Link href={detailHref(item.id, item.type)} prefetch={false} className="group block">
                   <PendingPage href={detailHref(item.id, item.type)} />
-                <TitlePoster title={item.titre} poster={item.affiche} type={item.type} year={Number(item.date?.slice(0,4)) || null} score={item.score} started={!!progress[item.id]} />
+                <TitlePoster title={item.titre} poster={item.affiche} type={item.type} year={Number(item.date?.slice(0,4)) || null} score={item.score} started={!!progress[item.id]} hd={Boolean(item.hd)} />
                 </Link>
                 <button aria-label={"Retirer " + item.titre + " de ma liste"} title="Retirer de ma liste"
                   onClick={() => { toggle(item.id); setRemoved(item); }}

@@ -94,6 +94,7 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
         isMovie={isMovie}
         seasons={anime.index}
         score={anime.score}
+        status={anime.status ?? null}
       />
 
       <Suspense fallback={null}>

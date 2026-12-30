@@ -12,11 +12,12 @@ import { HeroBackdrop } from "@/components/hero-backdrop";
 import { FigInfoIcon, FigPlayIcon } from "@/components/figma-icons";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLibrary } from "@/lib/library";
-import { watchHref, type SeasonIndex } from "@/lib/anime-types";
+import { productionStatus, watchHref, type SeasonIndex } from "@/lib/anime-types";
 import { EpisodeCarousel } from "@/components/episode-carousel";
 import { WatchlistButton } from "@/components/watchlist-button";
 import { cn, movieDuration } from "@/lib/utils";
 import { StarRating } from "@/components/star-rating";
+import { ChevronRightIcon } from "@/components/icons";
 
 type Props = {
   animeId: string;
@@ -34,6 +35,7 @@ type Props = {
   isMovie: boolean;
   seasons: SeasonIndex[];
   score: number;
+  status?: string | null;
   featuredHref?: string;
 };
 
@@ -52,6 +54,7 @@ export function AnimeDetailHero({
   isMovie,
   seasons,
   score,
+  status,
   featuredHref,
 }: Props) {
   const { progress, positions } = useLibrary();
@@ -69,6 +72,7 @@ export function AnimeDetailHero({
     ? resumeTarget(positions[episodeKey(animeId, entry.season, entry.episode)])
     : 0;
   const count = seasons.reduce((sum, item) => sum + item.episodes.length, 0);
+  const production = !isMovie ? productionStatus(status) : null;
   useEffect(() => {
     // Le hero d’accueil défile tout seul : aucune compilation de lecteur
     // tant que le visiteur n’a pas choisi un programme.
@@ -136,9 +140,19 @@ export function AnimeDetailHero({
                 featuredHref && "h-12 content-start sm:h-5",
               )}
             >
-              {score > 0 && <StarRating score={score} />}
               {year && <span>{year}</span>}
               <span>{typeLabel}</span>
+              {production && (
+                <span className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold",
+                  production.ongoing
+                    ? "border-emerald-400/25 bg-emerald-400/10 text-emerald-200"
+                    : "border-white/15 bg-white/10 text-white/75",
+                )}>
+                  <span className={cn("size-1.5 rounded-full", production.ongoing ? "bg-emerald-400" : "bg-white/50")} />
+                  {production.label}
+                </span>
+              )}
               {runtime ? <span>{movieDuration(runtime)}</span> : null}
               {!isMovie && count > 0 && (
                 <span>
@@ -156,8 +170,8 @@ export function AnimeDetailHero({
               {synopsis || "Synopsis indisponible pour le moment."}
             </p>
             {featuredHref ? (
-              <Link href={featuredHref} className="mt-1 inline-block text-sm font-semibold hover:underline">
-                Voir la fiche →
+              <Link href={featuredHref} className="mt-1 inline-flex items-center gap-1 text-sm font-semibold hover:underline">
+                Voir la fiche<ChevronRightIcon className="size-4" />
               </Link>
             ) : (
               synopsis &&
@@ -190,6 +204,9 @@ export function AnimeDetailHero({
             </div>
           </div>
           <div className={cn("flex shrink-0 flex-col items-center gap-3", featuredHref && "w-full lg:w-[330px]")}>
+            {score > 0 && (
+              <StarRating score={score} size="text-2xl sm:text-3xl" className="drop-shadow-[0_2px_10px_rgba(225,29,46,.45)]" />
+            )}
             <div className="flex flex-wrap items-center gap-2">
               {target ? (
                 <Link

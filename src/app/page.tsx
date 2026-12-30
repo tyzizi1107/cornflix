@@ -345,6 +345,7 @@ const heroItem = unstable_cache(
             logo: detail.logo || anime.logo,
             score: detail.score || anime.score,
             date: detail.date || anime.date,
+            status: detail.status ?? anime.status ?? null,
             genres: detail.genres.length ? detail.genres : anime.genres,
             languages: detail.languages,
             synopsis: detail.synopsis || anime.synopsis,

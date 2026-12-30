@@ -6,6 +6,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { DEFAULT_PREFERENCES, PLAYER_AUDIO_BOOST_LEVELS, type HomeSectionId, type HomeSectionPreference, type Preferences } from "@/lib/preferences";
 import { HOME_SECTION_OPTIONS, type HomeSectionOption } from "@/lib/home-sections";
 import { SearchSelect } from "@/components/search-select";
+import { ChevronDownIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { useAnnouncements } from "@/components/announcements/announcements-provider";
 export function PreferencesPanel({ options }: { options?: HomeSectionOption[] }) {
@@ -136,34 +137,8 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
 
   return (
     <form onSubmit={save} className="space-y-4">
-      <div className="grid min-w-0 items-start gap-5">
-        <div className="grid min-w-0 gap-5">
-          <Panel>
-          <PanelHeader title="Langue et épisodes" description="Choisissez la version à lancer en priorité." />
-          <div className="mt-5 space-y-4">
-            <div>
-              <p className="mb-2 text-sm font-semibold">Version préférée</p>
-              <SearchSelect label="Version préférée" icon={null} value={preferences.preferredLanguage}
-                onChange={value => update("preferredLanguage", value as Preferences["preferredLanguage"])}
-                options={[{ value: "auto", label: "Automatique · VOSTFR puis VF" }, { value: "vostfr", label: "VOSTFR" }, { value: "vf", label: "VF" }]} />
-            </div>
-          </div>
-          <div className="mt-4 border-t border-line pt-1">
-            <Toggle
-              checked={preferences.showEpisodeDetails}
-              onChange={(value) => update("showEpisodeDetails", value)}
-              label="Détails des épisodes"
-              description="Afficher les titres, dates et durées à la place des informations par défaut dans les listes d’épisodes."
-            />
-            <Toggle
-              checked={preferences.hideEpisodeImages}
-              onChange={(value) => update("hideEpisodeImages", value)}
-              label="Flouter les images des épisodes"
-              description="Flouter les images d’épisodes pour éviter les spoilers visuels."
-            />
-          </div>
-        </Panel>
-          <Panel>
+      <div className="grid min-w-0 gap-5">
+        <Panel id="pref-confort" className="scroll-mt-24">
           <PanelHeader title="Confort d’affichage" description="Réglez le thème, la taille du texte et les animations." />
           <div className="mt-4 grid grid-cols-2 gap-2">
             {([
@@ -217,17 +192,52 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
             />
           </div>
         </Panel>
-        </div>
-        <div className="grid min-w-0 gap-5">
-          <Panel>
-          <PanelHeader title="Lecteur" description="Réglez la lecture automatique et les commandes." />
+        <Panel id="pref-notifications" className="scroll-mt-24">
+          <PanelHeader title="Notifications" description="Choisissez les actualités à recevoir sur CornFlix." />
+          <div className="mt-1 divide-y divide-line">
+            <Toggle checked={preferences.notifications.announcements} onChange={(value) => updateNotification("announcements", value)} label="Annonces du site" description="Nouveautés, maintenances et informations importantes." />
+            <Toggle checked={preferences.notifications.newEpisodes} onChange={(value) => updateNotification("newEpisodes", value)} label="Nouveaux épisodes" description="Les sorties des séries et animes de votre liste." />
+            <Toggle checked={preferences.notifications.newsletter} onChange={(value) => updateNotification("newsletter", value)} label="Sélection mensuelle" description="Afficher chaque mois les nouveautés anime à découvrir sur le site." />
+          </div>
+          <button type="button" onClick={testNotifications} className="mt-4 w-full rounded-xl border border-brand/35 bg-brand/10 px-4 py-3 text-left text-sm font-bold text-ink transition hover:border-brand-2/50 hover:bg-brand/20">
+            Tester les notifications sur ce site
+            <span className="mt-1 block text-xs font-normal text-muted">Affiche trois aperçus temporaires. Aucun message n’est envoyé et rien n’est publié.</span>
+          </button>
+        </Panel>
+        <Panel id="pref-langue" className="scroll-mt-24">
+          <PanelHeader title="Langue et épisodes" description="Choisissez la langue à lancer en priorité." />
+          <div className="mt-5 space-y-4">
+            <div>
+              <p className="mb-2 text-sm font-semibold">Langue par défaut</p>
+              <SearchSelect label="Langue par défaut" icon={null} value={preferences.preferredLanguage}
+                onChange={value => update("preferredLanguage", value as Preferences["preferredLanguage"])}
+                options={[{ value: "auto", label: "Automatique · VOSTFR puis VF" }, { value: "vostfr", label: "VOSTFR" }, { value: "vf", label: "VF" }]} />
+            </div>
+          </div>
+          <div className="mt-4 border-t border-line pt-1">
+            <Toggle
+              checked={preferences.showEpisodeDetails}
+              onChange={(value) => update("showEpisodeDetails", value)}
+              label="Détails des épisodes"
+              description="Afficher les titres, dates et durées à la place des informations par défaut dans les listes d’épisodes."
+            />
+            <Toggle
+              checked={preferences.hideEpisodeImages}
+              onChange={(value) => update("hideEpisodeImages", value)}
+              label="Flouter les images des épisodes"
+              description="Flouter les images d’épisodes pour éviter les spoilers visuels."
+            />
+          </div>
+        </Panel>
+        <Panel id="pref-lecteur" className="scroll-mt-24">
+          <PanelHeader title="Lecteur vidéo CornFlix" description="Réglez la lecture automatique et les commandes." />
           <div className="mt-1 divide-y divide-line">
             <Toggle checked={preferences.playerAutoplay} onChange={(value) => update("playerAutoplay", value)} label="Démarrer la vidéo à l’ouverture" description="La lecture se lance dès que le lecteur est prêt, sans clic sur ▶. Réglable aussi dans le menu du lecteur." />
             <Toggle checked={preferences.playerResume} onChange={(value) => update("playerResume", value)} label="Reprendre où j’en étais" description="Reprendre la lecture à la dernière position enregistrée." />
             <Toggle checked={preferences.playerAutoNext} onChange={(value) => update("playerAutoNext", value)} label="Passer à l’épisode suivant" description="À la fin de l’épisode, lancer le suivant tout seul. Réglable aussi dans le menu du lecteur." />
             <Toggle checked={preferences.playerStartMuted} onChange={(value) => update("playerStartMuted", value)} label="Démarrer sans son" description="Le son revient d’un clic sur l’icône, ou par la jauge de volume." />
             <Toggle checked={preferences.playerAutoHide} onChange={(value) => update("playerAutoHide", value)} label="Masquer les commandes" description="Les commandes disparaissent pendant la lecture." />
-            <Toggle checked={preferences.playerAutoSkipIntro} onChange={(value) => update("playerAutoSkipIntro", value)} label="Passer le générique" description="Sauter les 90 premières secondes quand c’est possible." />
+            <Toggle checked={preferences.playerAutoSkipIntro} onChange={(value) => update("playerAutoSkipIntro", value)} label="Passer le générique" description="Sauter automatiquement le générique d’ouverture quand sa position est connue." />
           </div>
           <div className="mt-4">
             <p className="mb-2 text-sm font-bold text-ink">Vitesse de lecture</p>
@@ -283,19 +293,107 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
             </div>
           </div>
         </Panel>
-          <Panel>
-          <PanelHeader title="Notifications" description="Choisissez les actualités à recevoir sur CornFlix." />
-          <div className="mt-1 divide-y divide-line">
-            <Toggle checked={preferences.notifications.announcements} onChange={(value) => updateNotification("announcements", value)} label="Annonces du site" description="Nouveautés, maintenances et informations importantes." />
-            <Toggle checked={preferences.notifications.newEpisodes} onChange={(value) => updateNotification("newEpisodes", value)} label="Nouveaux épisodes" description="Les sorties des séries et animes de votre liste." />
-            <Toggle checked={preferences.notifications.newsletter} onChange={(value) => updateNotification("newsletter", value)} label="Sélection mensuelle" description="Afficher chaque mois les nouveautés anime à découvrir sur le site." />
-          </div>
-          <button type="button" onClick={testNotifications} className="mt-4 w-full rounded-xl border border-brand/35 bg-brand/10 px-4 py-3 text-left text-sm font-bold text-ink transition hover:border-brand-2/50 hover:bg-brand/20">
-            Tester les notifications sur ce site
-            <span className="mt-1 block text-xs font-normal text-muted">Affiche trois aperçus temporaires. Aucun message n’est envoyé et rien n’est publié.</span>
-          </button>
-        </Panel>
-          <Panel>
+        <Panel id="pref-accueil" className="scroll-mt-24">
+        <PanelHeader title="Personnaliser l’accueil" description="Choisissez toutes les rubriques visibles et déplacez-les par glisser-déposer ou avec les flèches." />
+        <div className="mt-4 overflow-hidden rounded-2xl border border-line bg-bg-soft">
+          {orderedSections.map((section, index) => {
+            const option = section.option;
+            const isDragging = dragging === section.id;
+            const isTarget = dragOver === section.id && !isDragging;
+            const moveButton = "grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line text-muted transition hover:border-brand hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-25";
+            return (
+              <div
+                key={section.id}
+                data-section-card
+                onDragOver={(event) => {
+                  if (!dragging || dragging === section.id) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  if (dragOver !== section.id) setDragOver(section.id);
+                }}
+                onDragLeave={(event) => {
+                  if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                  if (dragOver === section.id) setDragOver(null);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const source = dragging ?? (event.dataTransfer.getData("text/plain") as HomeSectionId);
+                  if (source) dropSection(source, section.id);
+                  setDragging(null);
+                  setDragOver(null);
+                }}
+                className={cn(
+                  "flex min-w-0 items-center gap-2 px-3 py-3 transition sm:gap-4 sm:px-4",
+                  index > 0 && "border-t border-line",
+                  isDragging ? "opacity-40" : "hover:bg-panel-2/40",
+                  !section.enabled && "opacity-60",
+                  isTarget && "bg-brand/10 ring-2 ring-inset ring-brand/60",
+                )}
+              >
+                <span
+                  draggable
+                  title="Glisser pour déplacer"
+                  aria-hidden="true"
+                  onDragStart={(event) => {
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", section.id);
+                    const card = event.currentTarget.closest<HTMLElement>("[data-section-card]");
+                    if (card) event.dataTransfer.setDragImage(card, 24, 24);
+                    setDragging(section.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragging(null);
+                    setDragOver(null);
+                  }}
+                  className="grid h-9 w-6 shrink-0 cursor-grab touch-none place-items-center rounded-lg text-muted transition hover:bg-panel-2 hover:text-ink active:cursor-grabbing"
+                >
+                  <svg className="size-4" viewBox="0 0 16 16" fill="currentColor">
+                    <circle cx="5" cy="3.5" r="1.3" />
+                    <circle cx="11" cy="3.5" r="1.3" />
+                    <circle cx="5" cy="8" r="1.3" />
+                    <circle cx="11" cy="8" r="1.3" />
+                    <circle cx="5" cy="12.5" r="1.3" />
+                    <circle cx="11" cy="12.5" r="1.3" />
+                  </svg>
+                </span>
+                <span className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-full text-xs font-bold", section.enabled ? "bg-brand text-white" : "bg-panel-2 text-muted")}>
+                  {index + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <p className="truncate text-sm font-semibold text-ink">{option.label}</p>
+                    {!section.enabled && (
+                      <span className="rounded-full border border-line px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                        Masqué
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 hidden text-xs leading-relaxed text-muted sm:block">{option.description}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+                  <button type="button" onClick={() => moveSection(section.id, -1)} disabled={index === 0} aria-label={`Monter ${option.label}`} title="Monter" className={moveButton}>
+                    <ChevronDownIcon className="h-4 w-4 rotate-180" />
+                  </button>
+                  <button type="button" onClick={() => moveSection(section.id, 1)} disabled={index === orderedSections.length - 1} aria-label={`Descendre ${option.label}`} title="Descendre" className={moveButton}>
+                    <ChevronDownIcon className="h-4 w-4" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={section.enabled}
+                  aria-label={`${section.enabled ? "Masquer" : "Afficher"} ${option.label}`}
+                  onClick={() => updateSection(section.id, !section.enabled)}
+                  className={cn("relative ml-1 h-6 w-11 shrink-0 rounded-full border transition sm:ml-2", section.enabled ? "border-transparent bg-[var(--color-brand)]" : "border-line bg-panel-2")}
+                >
+                  <span className={cn("absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow transition-all", section.enabled ? "left-[22px]" : "left-0.5")} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </Panel>
+        <Panel id="pref-catalogue" className="scroll-mt-24">
         <PanelHeader title="Catalogue et calendrier" description="Choisissez le tri et la vue par défaut." />
         <div className="mt-4 grid gap-5 sm:grid-cols-2">
           <div>
@@ -342,92 +440,7 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
           </div>
         </div>
       </Panel>
-        </div>
       </div>
-      <Panel>
-        <PanelHeader title="Personnaliser l’accueil" description="Choisissez toutes les rubriques visibles et déplacez-les par glisser-déposer ou avec les flèches." />
-        <div className="mt-4 grid gap-2 xl:grid-cols-2">
-          {orderedSections.map((section, index) => {
-            const option = section.option;
-            const isDragging = dragging === section.id;
-            const isTarget = dragOver === section.id && !isDragging;
-            return (
-              <div
-                key={section.id}
-                data-section-card
-                onDragOver={(event) => {
-                  if (!dragging || dragging === section.id) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  if (dragOver !== section.id) setDragOver(section.id);
-                }}
-                onDragLeave={(event) => {
-                  if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-                  if (dragOver === section.id) setDragOver(null);
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  const source = dragging ?? (event.dataTransfer.getData("text/plain") as HomeSectionId);
-                  if (source) dropSection(source, section.id);
-                  setDragging(null);
-                  setDragOver(null);
-                }}
-                className={cn(
-                  "flex min-w-0 items-center gap-2 rounded-2xl border p-3 transition",
-                  isDragging
-                    ? "border-brand/60 bg-bg-soft opacity-45"
-                    : section.enabled
-                      ? "border-line bg-bg-soft"
-                      : "border-line/60 bg-bg-soft opacity-65",
-                  isTarget && "border-brand ring-2 ring-brand/45",
-                )}
-              >
-                <span
-                  draggable
-                  title="Glisser pour déplacer"
-                  aria-hidden="true"
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", section.id);
-                    const card = event.currentTarget.closest<HTMLElement>("[data-section-card]");
-                    if (card) event.dataTransfer.setDragImage(card, 24, 24);
-                    setDragging(section.id);
-                  }}
-                  onDragEnd={() => {
-                    setDragging(null);
-                    setDragOver(null);
-                  }}
-                  className="grid h-8 w-6 shrink-0 cursor-grab place-items-center rounded-lg text-muted transition hover:bg-panel-2 hover:text-ink active:cursor-grabbing"
-                >
-                  <svg className="size-4" viewBox="0 0 16 16" fill="currentColor">
-                    <circle cx="5" cy="3.5" r="1.3" />
-                    <circle cx="11" cy="3.5" r="1.3" />
-                    <circle cx="5" cy="8" r="1.3" />
-                    <circle cx="11" cy="8" r="1.3" />
-                    <circle cx="5" cy="12.5" r="1.3" />
-                    <circle cx="11" cy="12.5" r="1.3" />
-                  </svg>
-                </span>
-                <span className="grid h-7 w-7 shrink-0 place-items-center max-sm:hidden rounded-lg bg-brand text-xs font-bold text-white">{index + 1}</span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-ink">{option.label}</p>
-                  <p className="mt-0.5 hidden text-xs text-muted sm:block">{option.description}</p>
-                </div>
-                <button type="button" onClick={() => moveSection(section.id, -1)} disabled={index === 0} aria-label={`Monter ${option.label}`} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line text-muted transition hover:bg-white hover:text-brand disabled:opacity-25">↑</button>
-                <button type="button" onClick={() => moveSection(section.id, 1)} disabled={index === orderedSections.length - 1} aria-label={`Descendre ${option.label}`} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line text-muted transition hover:bg-white hover:text-brand disabled:opacity-25">↓</button>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={section.enabled}
-                  aria-label={`${section.enabled ? "Masquer" : "Afficher"} ${option.label}`}
-                  onClick={() => updateSection(section.id, !section.enabled)}
-                  className={cn("relative h-6 w-11 shrink-0 rounded-full border transition", section.enabled ? "border-transparent bg-[var(--color-brand)]" : "border-line bg-panel-2")}
-                ><span className={cn("absolute top-0.5 h-[18px] w-[18px] rounded-full bg-white shadow transition-all", section.enabled ? "left-[22px]" : "left-0.5")} /></button>
-              </div>
-            );
-          })}
-        </div>
-      </Panel>
       {(dirty || status) && (
         <div className="sticky bottom-3 z-20 flex flex-wrap items-center justify-end gap-3 rounded-2xl border border-line bg-panel p-3 shadow-lg">
           {status && <div className="min-w-0 flex-1 basis-48"><Alert status={status} /></div>}

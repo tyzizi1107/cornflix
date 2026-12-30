@@ -928,6 +928,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   clearTimeout(deadline);
   clearTimeout(previewTimer);
   const streams = collect();
+  const hd = streams.some(stream => bestQualityPixels(stream) >= 720);
   if (process.env.PROVIDER_DEBUG === "1") {
     const candidates = results.filter(pair => pair.stream.language === "vf");
     const confirmed = candidates.filter(({ stream, resolved }) => audioIndex(
@@ -947,8 +948,8 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || cacheableEmpty)) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
-      setAvailability(cacheKey, status, streams.length),
-      setAvailability(id, status, streams.length),
+      setAvailability(cacheKey, status, streams.length, undefined, hd),
+      setAvailability(id, status, streams.length, undefined, hd),
     ]);
   }
 
