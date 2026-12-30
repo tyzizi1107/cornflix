@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile, access } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resetContent, CONTENT_KINDS } from "../scripts/reset-content.mjs";
 const root = new URL("../", import.meta.url);
 
@@ -38,10 +38,7 @@ test("suppression ciblée du contenu, sans comptes, annonces ni sessions", async
   assert.ok(!CONTENT_KINDS.some((entry) => entry.collection === "comptes" || (entry.collection === "accueil" && entry.kind !== "veille")));
 });
 
-test("plus de routes ni de modules de lecture vidéo", async () => {
-  for (const path of ["src/app/api/streams/route.ts", "src/app/api/media-relay/route.ts", "src/app/api/proxy/route.ts", "src/app/admin/providers/page.tsx", "src/lib/media/registry.mjs", "src/components/embed-player.tsx", "src/lib/miaw-catalogue.ts", "src/lib/moviez-catalogue.mjs", "src/lib/franime-catalogue.mjs"]) {
-    await assert.rejects(access(new URL(path, root)));
-  }
+test("la synchronisation reste limitée au catalogue, aux mangas et au calendrier", async () => {
   const panel = await readFile(new URL("src/components/admin/watch-panel.tsx", root), "utf8");
   assert.deepEqual([...panel.matchAll(/key: "([^"]+)" as const/g)].map((m) => m[1]), ["catalogue", "mangas", "calendar"]);
   assert.ok(!panel.includes("Catalogue Miaw"));

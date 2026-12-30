@@ -36,7 +36,7 @@ test('la reprise manga privilégie la première page et utilise uniquement une v
   const route = code('src/app/api/mangas/progress-details/route.ts');
   assert.match(route, /resolveMangaCover\(entry/);
   assert.match(route, /affiche: mangaTmdbPoster\(info, entry\?\.affiche\)/);
-  assert.match(code('src/components/mangas/manga-continue-reading.tsx'), /cover=first-v4/);
+  assert.match(code('src/components/mangas/manga-continue-reading.tsx'), /cover=first-v5/);
   assert.match(code('src/lib/resume-metadata-cache.ts'), /area === "video" \? "" : "-v4"/);
   assert.match(code('src/components/mangas/manga-browser.tsx'), /fallbackPoster=\{fallbackPoster\}/);
   assert.match(code('src/app/mangas/[slug]/page.tsx'), /fallbackSrc=\{fallbackPoster\}/);
