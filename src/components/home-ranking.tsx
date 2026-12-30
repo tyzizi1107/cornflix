@@ -6,6 +6,7 @@ import { useState } from "react";
 import { detailHref, typeLabel, type AnimeSummary } from "@/lib/anime-types";
 import { PosterImage } from "./poster-image";
 import { ScrollRow } from "./scroll-row";
+import { StarRating } from "./star-rating";
 
 export function HomeRanking({
   groups,
@@ -55,7 +56,7 @@ export function HomeRanking({
             </div>
             <span className="home-rank-title">{anime.titre}</span>
             <span className="home-rank-meta">
-              {typeLabel(anime.type)} {anime.date?.slice(0, 4)} · ★ {anime.score.toFixed(1)}
+              {typeLabel(anime.type)} {anime.date?.slice(0, 4)}{anime.score > 0 && <> · <StarRating score={anime.score} size="text-[10px]" className="align-middle" /></>}
             </span>
           </Link>
         ))}

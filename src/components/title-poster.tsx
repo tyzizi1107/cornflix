@@ -1,5 +1,6 @@
 import { PosterImage } from "@/components/poster-image";
 import { typeLabel } from "@/lib/anime-types";
+import { StarRating } from "@/components/star-rating";
 
 type Props = {
   title: string;
@@ -41,11 +42,7 @@ export function TitlePoster({ title, poster, fallbackPoster, type, year, score, 
           {typeLabel(type)}
           {year ? ` · ${year}` : ""}
         </span>
-        {score > 0 && (
-          <span className="shrink-0 font-semibold tabular-nums">
-            <span className="text-amber-400">★</span> {score.toFixed(1)}
-          </span>
-        )}
+        {score !== null && score > 0 && <StarRating score={score} size="text-[11px]" className="shrink-0" />}
       </div>
     </>
   );

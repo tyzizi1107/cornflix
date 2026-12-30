@@ -16,6 +16,7 @@ import { watchHref, type SeasonIndex } from "@/lib/anime-types";
 import { EpisodeCarousel } from "@/components/episode-carousel";
 import { WatchlistButton } from "@/components/watchlist-button";
 import { cn, movieDuration } from "@/lib/utils";
+import { StarRating } from "@/components/star-rating";
 
 type Props = {
   animeId: string;
@@ -135,14 +136,10 @@ export function AnimeDetailHero({
                 featuredHref && "h-12 content-start sm:h-5",
               )}
             >
-              {score > 0 && (
-                <span className="text-amber-300" title="Note TMDB">
-                  ★ {score.toFixed(1)}
-                </span>
-              )}
-              {year && <span>{featuredHref ? year : `Année de sortie : ${year}`}</span>}
+              {score > 0 && <StarRating score={score} />}
+              {year && <span>{year}</span>}
               <span>{typeLabel}</span>
-              {runtime ? <span>Durée : {movieDuration(runtime)}</span> : null}
+              {runtime ? <span>{movieDuration(runtime)}</span> : null}
               {!isMovie && count > 0 && (
                 <span>
                   {seasons.length} saison{seasons.length > 1 && "s"} · {count} ép.

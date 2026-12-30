@@ -8,6 +8,7 @@ import { mangaVariantDisplayLabel } from "@/lib/mangas-types";
 import { PosterImage } from "@/components/poster-image";
 import { HeroBackdrop } from "@/components/hero-backdrop";
 import { ArrowLeftIcon, AlertTriangleIcon } from "@/components/icons";
+import { StarRating } from "@/components/star-rating";
 import { getMangaEntry, resolveMangaDisplayInfo, resolveMangaSelection } from "@/lib/mangas";
 import { detailHref } from "@/lib/anime-types";
 import { mangaCoverDisplayUrl, mangaFirstChapterImage, mangaTmdbPoster } from "@/lib/manga-pages";
@@ -86,7 +87,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
             <div className="min-w-0 max-w-3xl">
               <h1 className="font-display text-4xl font-bold tracking-tight sm:text-5xl lg:text-6xl">{titre}</h1>
               <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm font-semibold text-white/80">
-                {info && info.score > 0 && <span className="text-amber-300">★ {info.score.toFixed(1)}</span>}
+                {info && info.score > 0 && <StarRating score={info.score} />}
                 {info?.year && <span>{info.year}</span>}
                 <span>Manga</span>
                 {chapters.length > 0 && <span>{chapters.length} chapitre{chapters.length > 1 ? "s" : ""}</span>}
