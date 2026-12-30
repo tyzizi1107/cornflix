@@ -7,7 +7,7 @@ import { FigPlayIcon } from "@/components/figma-icons";
 import { SearchSelect } from "@/components/search-select";
 import { PosterImage } from "@/components/poster-image";
 import { useMangaProgress } from "@/lib/manga-library";
-import { mangaPageSourceUrl } from "@/lib/manga-pages";
+import { mangaPageProxyUrl } from "@/lib/manga-pages";
 
 type Props = {
   slug: string;
@@ -67,7 +67,7 @@ export function MangaChapters({ slug, variant, lang, chapters, counts, oeuvre, c
                   className={`group block overflow-hidden rounded-xl border transition hover:border-brand/70 hover:bg-brand/10 focus-visible:outline-2 focus-visible:outline-brand ${active ? "border-brand/70 bg-brand/10" : "border-line bg-panel"}`}>
                   <div className="relative aspect-[2/3] overflow-hidden bg-bg-soft">
                     <PosterImage
-                      src={counts[chapter] > 0 ? mangaPageSourceUrl(oeuvre, chapterPaths?.[chapter] ?? chapter, 1) : null}
+                      src={counts[chapter] > 0 ? mangaPageProxyUrl(oeuvre, chapterPaths?.[chapter] ?? chapter, 1, 320) : null}
                       alt={`Première page du chapitre ${chapter}`}
                       fit="contain"
                       className="transition duration-300 group-hover:scale-[1.025]"

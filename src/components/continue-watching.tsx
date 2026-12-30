@@ -1,19 +1,19 @@
 "use client";
 
 import { remainingTime } from "@/lib/utils";
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
+import { useEffect, useMemo, useState } from "react";
 import { episodeKey as savedEpisodeKey, resumeTarget } from "@/lib/resume";
 import { ResumeCard } from "@/components/resume-card";
 import { SectionRow } from "@/components/section-row";
 import { useAuth } from "@/components/auth/auth-provider";
-import { isFilm, watchHref, type AnimeSummary } from "@/lib/anime-types";
+import { isAnimeType, isFilm, watchHref, type AnimeSummary } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
 import { EpisodePlaceholders } from "./page-placeholders";
-import { getClientCached, peekClientCache } from "@/lib/client-cache";
+import { getClientCached } from "@/lib/client-cache";
+import { readResumeMetadata, writeResumeMetadata } from "@/lib/resume-metadata-cache";
+import { resumeFilmBackdrop } from "@/lib/resume-visuals.mjs";
 
-type EpisodeDisplay = { seasonName: string; title: string | null; still: string | null };
+type EpisodeDisplay = { seasonName: string; title: string | null; still: string | null; watchEpisode?: number; absoluteEpisode?: number | null; absoluteCollision?: boolean };
 
 export function ContinueWatching({
   limit = 8,
@@ -23,7 +23,6 @@ export function ContinueWatching({
   title?: string;
 }) {
   const { progress, positions, clear } = useLibrary();
-  const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
   const showEpisodeDetails = user?.preferences.showEpisodeDetails ?? true;
@@ -36,77 +35,70 @@ export function ContinueWatching({
       .slice(0, limit)
     : [];
   const idsKey = entries.map(([id]) => id).join(",");
-  const episodesKey = entries.map(([id, entry]) => `${id}:${entry.season}:${entry.episode}`).join(",");
+  const episodesKey = entries.map(([id, entry]) => `${id}:${entry.season}:${entry.episode}:${entry.watchEpisode ?? ""}`).join(",");
 
-  const cacheKey = `continue:${user?.id ?? "guest"}:${episodesKey}`;
-  const cached = peekClientCache<{ animes: Record<string, AnimeSummary> | null; details: Record<string, EpisodeDisplay> | null }>(cacheKey);
-  const [resolved, setResolved] = useState("");
-  const [animes, setAnimes] = useState<Record<string, AnimeSummary>>(cached?.animes ?? {});
-  const [episodeDetails, setEpisodeDetails] = useState<Record<string, EpisodeDisplay>>(cached?.details ?? {});
-
+  const account = user?.id ?? "";
+  const cachedAnimes = useMemo(() => readResumeMetadata<AnimeSummary>(account, "video"), [account]);
+  const cachedDetails = useMemo(() => readResumeMetadata<EpisodeDisplay>(account, "episode"), [account]);
+  const [summaries, setSummaries] = useState<{ account: string; key: string; items: Record<string, AnimeSummary> }>({ account: "", key: "", items: {} });
+  const [details, setDetails] = useState<{ account: string; items: Record<string, EpisodeDisplay> }>({ account: "", items: {} });
+  const animes = summaries.account === account ? summaries.items : cachedAnimes;
+  const episodeDetails = details.account === account ? details.items : cachedDetails;
   const episodeKey = (id: string, season: string, episode: number) => `${id}:${season}:${episode}`;
+  const resolved = summaries.account === account && summaries.key === idsKey;
+
+  // Les fiches s'affichent dès la réponse du catalogue local, sans attendre
+  // les métadonnées TMDB de tous les épisodes.
+  useEffect(() => {
+    if (!account || !idsKey) return;
+    let active = true;
+    void getClientCached(`resume-video:${account}:${idsKey}`, 60_000, async () => {
+      const response = await fetch(`/api/animes?ids=${encodeURIComponent(idsKey)}`);
+      if (!response.ok) throw new Error("Catalogue indisponible");
+      const data = await response.json() as { items?: AnimeSummary[] };
+      return Object.fromEntries((data.items ?? []).map(item => [item.id, item]));
+    }).then(items => {
+      if (!active) return;
+      setSummaries({ account, key: idsKey, items });
+      writeResumeMetadata(account, "video", items);
+    }).catch(() => {
+      if (active) setSummaries(previous => ({ account, key: idsKey, items: previous.account === account ? previous.items : cachedAnimes }));
+    });
+    return () => { active = false; };
+  }, [account, idsKey, cachedAnimes]);
 
   useEffect(() => {
-    if (!idsKey) return;
+    if (!account || !episodesKey) return;
     let active = true;
-
-    const load = async () => getClientCached(cacheKey, 60_000, async () => {
-      const [animeResponse, detailsResponse] = await Promise.all([
-        fetch(`/api/animes?ids=${encodeURIComponent(idsKey)}`),
-        fetch("/api/animes/progress-details", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: entries.map(([id, entry]) => ({ id, season: entry.season, episode: entry.episode })) }),
-        }),
-      ]);
-      const [animeData, detailsData] = await Promise.all([
-        animeResponse.ok ? animeResponse.json() as Promise<{ items?: AnimeSummary[] }> : null,
-        detailsResponse.ok ? detailsResponse.json() as Promise<{ items?: Array<{ id: string; season: string; episode: number; seasonName: string; title: string | null; still: string | null }> }> : null,
-      ]);
-      return {
-        animes: animeData?.items ? Object.fromEntries(animeData.items.map((item) => [item.id, item])) : null,
-        details: detailsData?.items ? Object.fromEntries(detailsData.items.map((item) => [
-          episodeKey(item.id, item.season, item.episode),
-          { seasonName: item.seasonName, title: item.title, still: item.still },
-        ])) : null,
-      };
-    });
-
-    void load()
-      .then(({ animes: loadedAnimes, details }) => {
-        if (!active) return;
-        if (loadedAnimes) setAnimes(loadedAnimes);
-        if (details) setEpisodeDetails(details);
-      })
-      .catch(() => undefined)
-      .finally(() => { if (active) setResolved(episodesKey); });
-
-    return () => {
-      active = false;
-    };
-  }, [idsKey, episodesKey, user?.id]);
+    void getClientCached(`resume-episode-v4:${account}:${episodesKey}`, 60_000, async () => {
+      const response = await fetch("/api/animes/progress-details", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: entries.map(([id, entry]) => ({ id, season: entry.season, episode: entry.episode, watchEpisode: entry.watchEpisode })) }),
+      });
+      if (!response.ok) throw new Error("Métadonnées indisponibles");
+      const data = await response.json() as { items?: Array<{ id: string; season: string; episode: number } & EpisodeDisplay> };
+      return Object.fromEntries((data.items ?? []).map(item => [episodeKey(item.id, item.season, item.episode), { seasonName: item.seasonName, title: item.title, still: item.still, watchEpisode: item.watchEpisode, absoluteEpisode: item.absoluteEpisode, absoluteCollision: item.absoluteCollision }]));
+    }).then(items => {
+      if (!active) return;
+      // Ne pas remplacer un aperçu déjà vérifié par un résultat incomplet
+      // lors d'une indisponibilité temporaire de TMDB.
+      const merged = { ...cachedDetails };
+      for (const [key, detail] of Object.entries(items)) {
+        const previous = merged[key];
+        merged[key] = { ...detail, title: detail.title || previous?.title || null, still: detail.still || previous?.still || null };
+      }
+      setDetails({ account, items: merged });
+      writeResumeMetadata(account, "episode", merged);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [account, episodesKey, cachedDetails]);
 
   const visible = entries.flatMap(([id, entry]) => {
     const anime = animes[id];
     return anime ? [{ anime, entry }] : [];
   });
 
-  // Préparer le programme le plus récemment regardé dès que le compte
-  // fournit sa progression, même si les affiches de la section chargent encore.
-  const first = entries[0];
-  const firstHref = first ? watchHref(first[0], first[1].season, first[1].episode, undefined, animes[first[0]]?.type) : null;
-  const firstPosition = first && user?.preferences.playerResume
-    ? resumeTarget(positions[savedEpisodeKey(first[0], first[1].season, first[1].episode)])
-    : 0;
-  useEffect(() => {
-    if (!firstHref) return;
-    const timer = window.setTimeout(() => {
-      router.prefetch(firstHref, { kind: PrefetchKind.FULL });
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [firstHref, firstPosition, router]);
-
-  if (!visible.length && idsKey && resolved !== episodesKey) return <EpisodePlaceholders title={title} count={entries.length}/>;
+  if (!visible.length && idsKey && !resolved) return <EpisodePlaceholders title={title} count={entries.length}/>;
   if (visible.length === 0) return null;
 
   return (
@@ -118,7 +110,18 @@ export function ContinueWatching({
       {visible.map(({ anime, entry }) => {
         const detail = episodeDetails[episodeKey(anime.id, entry.season, entry.episode)];
         const remaining = remainingTime(entry);
-        const href = watchHref(anime.id, entry.season, entry.episode, undefined, anime.type);
+        const watchEpisode = entry.watchEpisode ?? detail?.watchEpisode;
+        const animeNumbering = isAnimeType(anime.type);
+        // Les animés sont repris via leur numéro ABSOLU, les séries via leur
+        // numéro de saison. Le lecteur accepte les deux formats.
+        const absoluteEpisode = entry.watchEpisode ? entry.episode : detail?.absoluteEpisode;
+        const episodeNumber = (animeNumbering ? absoluteEpisode : watchEpisode) ?? entry.episode;
+        // Quand un numéro absolu coïncide avec un autre numéro relatif, ou que
+        // les métadonnées manquent encore, préciser l'intention de reprise.
+        const resolveResume = animeNumbering
+          ? !absoluteEpisode || (detail?.absoluteEpisode !== absoluteEpisode && watchEpisode !== absoluteEpisode) || detail?.absoluteCollision
+          : !watchEpisode && !isFilm(anime.type);
+        const href = watchHref(anime.id, entry.season, episodeNumber, undefined, anime.type) + (resolveResume ? "?from=resume" : "");
         const position = user?.preferences.playerResume
           ? resumeTarget(positions[savedEpisodeKey(anime.id, entry.season, entry.episode)])
           : 0;
@@ -129,15 +132,16 @@ export function ContinueWatching({
           : null;
         const subtitle = isFilm(anime.type)
           ? `Film${entry.duration ? ` · ${Math.floor(entry.duration / 3600) ? `${Math.floor(entry.duration / 3600)} h ` : ""}${String(Math.floor((entry.duration % 3600) / 60)).padStart(2, "0")} min` : ""}`
-          : `${seasonName.replace(/^Saison\s*/i, "S")} : E${entry.episode}${showEpisodeDetails && detail?.title ? ` · ${detail.title}` : ""}`;
+          : `${seasonName.replace(/^Saison\s*/i, "S")} : E${episodeNumber}${showEpisodeDetails && detail?.title ? ` · ${detail.title}` : ""}`;
         return (
           <ResumeCard
             key={anime.id}
             href={href}
+            prefetchHref={watchEpisode ? watchHref(anime.id, entry.season, watchEpisode, undefined, anime.type) : undefined}
             title={anime.titre}
             subtitle={subtitle}
-            image={detail?.still || (isFilm(anime.type) ? anime.banniere || anime.affiche : null)}
-            episode={isFilm(anime.type) ? undefined : entry.episode}
+            image={detail?.still || (isFilm(anime.type) ? resumeFilmBackdrop(anime.banniere, anime.affiche) : null)}
+            episode={isFilm(anime.type) ? undefined : episodeNumber}
             blurImage={hideEpisodeImages && !!detail?.still}
             watchPosition={position}
             overlayText={remaining ? `Il reste ${remaining}` : undefined}

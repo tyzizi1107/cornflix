@@ -7,6 +7,7 @@ import { SectionRow } from "./section-row";
 import type { LiveAddition } from "@/lib/live-additions";
 
 const INTERVAL = 60_000;
+const REFRESH_TIMEOUT = 8_000;
 
 export function LiveRecentAdditions({ title, initial }: { title: string; initial: LiveAddition[] }) {
   const [items, setItems] = useState(initial);
@@ -18,14 +19,19 @@ export function LiveRecentAdditions({ title, initial }: { title: string; initial
       if (closed || document.hidden || active) return;
       if (timer) clearTimeout(timer);
       active = new AbortController();
+      const controller = active;
+      // Un import encore en cours ne doit pas laisser la requête bloquée.
+      const cutoff = setTimeout(() => controller.abort(), REFRESH_TIMEOUT);
       try {
-        const res = await fetch("/api/accueil/ajouts-recents", { cache: "no-store", signal: active.signal });
+        const res = await fetch("/api/accueil/ajouts-recents", { cache: "no-store", signal: controller.signal });
         if (res.ok) {
           const data = await res.json() as { items?: LiveAddition[]; checkedAt?: Record<string, number> };
-          if (!closed && Array.isArray(data.items) && (data.items.length || Object.keys(data.checkedAt ?? {}).length)) setItems(data.items);
+          // Un résultat vide (source indisponible) ne doit pas effacer le rail affiché.
+          if (!closed && Array.isArray(data.items) && data.items.length) setItems(data.items);
         }
       } catch { /* Garder le dernier rail connu. */ }
       finally {
+        clearTimeout(cutoff);
         active = undefined;
         last = Date.now();
         if (!closed) timer = setTimeout(refresh, INTERVAL);

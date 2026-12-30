@@ -86,9 +86,15 @@ export async function getSessionToken(): Promise<string | null> {
 }
 
 export async function getSessionUser(): Promise<SafeUser | null> {
+  const user = await getSessionUserDocument();
+  return user ? toSafeUser(user) : null;
+}
+
+/** Le compte complet est déjà lu lors de la validation de la session. */
+export async function getSessionUserDocument(): Promise<WithId<UserDoc> | null> {
   const token = await getSessionToken();
   if (!token) return null;
-  const user = await getUserFromToken(token);
+  const user = await getUserDocumentFromToken(token);
   if (!user) return null;
   const ip = getClientIpFromHeaders(await headers());
   if (await isIpBlocked(ip)) return null;
@@ -96,6 +102,11 @@ export async function getSessionUser(): Promise<SafeUser | null> {
 }
 
 export async function getUserFromToken(token: string): Promise<SafeUser | null> {
+  const user = await getUserDocumentFromToken(token);
+  return user ? toSafeUser(user) : null;
+}
+
+async function getUserDocumentFromToken(token: string): Promise<WithId<UserDoc> | null> {
   const db = await getDb();
   const tokenHash = hashToken(token);
   const now = new Date();
@@ -117,7 +128,7 @@ export async function getUserFromToken(token: string): Promise<SafeUser | null> 
       .catch(() => undefined);
   }
 
-  return toSafeUser(user);
+  return user;
 }
 
 export async function deleteSessionByToken(token: string): Promise<void> {

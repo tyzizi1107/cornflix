@@ -1,5 +1,6 @@
 import { mangaFirstChapterImage } from "./manga-pages";
-import type { MangaScanMeta } from "./mangas-types";
+import { resolveMangaSelection } from "./mangas";
+import type { MangaEntry, MangaScanMeta } from "./mangas-types";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 
 export type StoredMangaCover = {
@@ -49,4 +50,16 @@ export async function loadMangaCovers(slugs?: string[], includeVersions = false)
     // Sans cache local, les affiches habituelles restent utilisées.
   }
   return covers;
+}
+
+/** Complète une couverture inconnue sans bloquer l'intégralité du catalogue. */
+export async function resolveMangaCover(entry: MangaEntry, variant?: string, lang?: string): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    const result = await Promise.race([
+      resolveMangaSelection(entry, { variant, lang }).catch(() => null),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 3000); }),
+    ]);
+    return mangaFirstChapterImage(result?.meta);
+  } finally { clearTimeout(timer); }
 }

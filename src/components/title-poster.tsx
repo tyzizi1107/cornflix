@@ -4,6 +4,7 @@ import { typeLabel } from "@/lib/anime-types";
 type Props = {
   title: string;
   poster: string | null;
+  fallbackPoster?: string | null;
   type: string;
   year: number | null;
   score: number | null;
@@ -12,7 +13,7 @@ type Props = {
   priority?: boolean;
 };
 
-export function TitlePoster({ title, poster, type, year, score, started, fresh, priority }: Props) {
+export function TitlePoster({ title, poster, fallbackPoster, type, year, score, started, fresh, priority }: Props) {
   const src =
     poster?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/original\//, "https://image.tmdb.org/t/p/w500/") ?? null;
   return (
@@ -20,6 +21,7 @@ export function TitlePoster({ title, poster, type, year, score, started, fresh, 
       <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel transition group-hover:border-brand/70 sm:rounded-2xl">
         <PosterImage
           src={src}
+          fallbackSrc={fallbackPoster}
           alt={title}
           priority={priority}
           sizes="(max-width: 640px) 46vw, (max-width: 900px) 30vw, (max-width: 1280px) 22vw, 240px"

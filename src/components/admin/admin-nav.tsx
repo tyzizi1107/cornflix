@@ -9,6 +9,7 @@ import {
   GridIcon,
   HomeIcon,
   MegaphoneIcon,
+  MonitorIcon,
   ShieldIcon,
   SparklesIcon,
   UserIcon,
@@ -29,6 +30,7 @@ const GROUPS: Array<{ title: string; links: NavLink[] }> = [
     links: [
       { href: "/administration", label: "Vue d’ensemble", hint: "Tableau de bord", icon: GridIcon, exact: true },
       { href: "/administration/veille", label: "Synchronisation", hint: "Catalogue, mangas & calendrier", icon: ClockIcon },
+      { href: "/administration/audience", label: "Audience", hint: "Pages consultées", icon: MonitorIcon },
     ],
   },
   {
@@ -37,6 +39,7 @@ const GROUPS: Array<{ title: string; links: NavLink[] }> = [
       { href: "/administration/accueil", label: "Accueil", hint: "Bannière et rubriques", icon: HomeIcon },
       { href: "/administration/catalogue", label: "Catalogue", hint: "Fiches et corrections", icon: SparklesIcon },
       { href: "/administration/annonces", label: "Annonces", hint: "Messages aux membres", icon: MegaphoneIcon },
+      { href: "/administration/dmca", label: "Signalements DMCA", hint: "Demandes relatives aux contenus", icon: ShieldIcon },
     ],
   },
   {

@@ -7,6 +7,8 @@ const displayed = new Set<string>();
 
 type Props = {
   src: string | null;
+  fallbackSrc?: string | null;
+  landscape?: boolean;
   alt: string;
   className?: string;
   fallbackClassName?: string;
@@ -22,7 +24,7 @@ export function PosterImage(props: Props) {
   return <Thumbnail key={props.src} {...props} />;
 }
 
-function Thumbnail({ src, alt, className, fallbackClassName, episode, fit = "cover", priority = false, sizes }: Props) {
+function Thumbnail({ src, fallbackSrc, landscape, alt, className, fallbackClassName, episode, fit = "cover", priority = false, sizes }: Props) {
   // Le serveur et le premier rendu client doivent toujours produire "pending".
   // Le cache navigateur ne peut être consulté qu'une fois l'image montée.
   const [state, setState] = useState<"pending" | "ready" | "cached" | "failed">("pending");
@@ -45,11 +47,15 @@ function Thumbnail({ src, alt, className, fallbackClassName, episode, fit = "cov
     }
   }, [src, ready]);
   if (!src || state === "failed") {
+    if (fallbackSrc && fallbackSrc !== src) {
+      return <Thumbnail key={fallbackSrc} src={fallbackSrc} landscape={landscape} alt={alt} className={className} fallbackClassName={fallbackClassName} episode={episode} fit={fit} priority={priority} sizes={sizes} />;
+    }
+    const preview = landscape || episode != null;
     return (
       <span className={cn("relative block size-full bg-black", fallbackClassName)}>
         <img
-          src={episode == null ? "/images/affiche-indisponible.png" : "/images/apercu-indisponible.png"}
-          alt={episode == null ? "Affiche non disponible" : "Aperçu de l’épisode non disponible"}
+          src={preview ? "/images/apercu-indisponible.png" : "/images/affiche-indisponible.png"}
+          alt={preview ? "Aperçu non disponible" : "Affiche non disponible"}
           loading={priority ? "eager" : "lazy"}
           decoding="async"
           className="size-full object-contain"

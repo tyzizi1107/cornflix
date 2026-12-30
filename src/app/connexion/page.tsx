@@ -5,7 +5,7 @@ import { LoginForm } from "@/components/auth/login-form";
 import { getSessionUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
-  title: "CornFlix",
+  title: "Connexion · CornFlix",
   description: "Connectez-vous à votre compte CornFlix.",
 };
 

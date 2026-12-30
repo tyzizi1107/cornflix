@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import { utilisateurDepuisApi } from "@/lib/api-localization";
+import { validateEmail } from "@/lib/validation";
 import { cn } from "@/lib/utils";
 
 type FieldErrors = Record<string, string>;
@@ -24,6 +25,16 @@ export function LoginForm({ nextPath, initialEmail = "" }: { nextPath: string; i
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const localErrors: FieldErrors = {};
+    const trimmedEmail = email.trim().toLowerCase();
+    const emailError = validateEmail(trimmedEmail);
+    if (emailError) localErrors.email = emailError;
+    if (!password) localErrors.password = "Indiquez votre mot de passe.";
+    if (Object.keys(localErrors).length > 0) {
+      setErrors(localErrors);
+      setMessage(null);
+      return;
+    }
     setBusy(true);
     setErrors({});
     setMessage(null);

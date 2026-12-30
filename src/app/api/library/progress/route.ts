@@ -16,6 +16,7 @@ type ProgressEntry = {
   season: string;
   seasonName?: string;
   episode: number;
+  watchEpisode?: number;
   language: "vostfr" | "vf";
   updatedAt: number;
   position?: number;
@@ -44,7 +45,7 @@ function seconds(value: unknown): number | undefined {
 function parseEntry(value: unknown): ProgressEntry | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  const entry = { season: raw.saison ?? raw.season, seasonName: raw.nomSaison ?? raw.seasonName, episode: raw.numeroEpisode ?? raw.episode, language: raw.langue ?? raw.language, updatedAt: raw.misAJourLe ?? raw.updatedAt } as Partial<ProgressEntry>;
+  const entry = { season: raw.saison ?? raw.season, seasonName: raw.nomSaison ?? raw.seasonName, episode: raw.numeroEpisode ?? raw.episode, watchEpisode: raw.numeroEpisodeLecture ?? raw.watchEpisode, language: raw.langue ?? raw.language, updatedAt: raw.misAJourLe ?? raw.updatedAt } as Partial<ProgressEntry>;
   if (
     typeof entry.season !== "string" || entry.season.length === 0 || entry.season.length > 120 ||
     !Number.isSafeInteger(entry.episode) || (entry.episode ?? 0) < 1 ||
@@ -56,6 +57,7 @@ function parseEntry(value: unknown): ProgressEntry | null {
     season: entry.season,
     seasonName: typeof entry.seasonName === "string" ? entry.seasonName.slice(0, 200) : undefined,
     episode: entry.episode!,
+    watchEpisode: Number.isSafeInteger(entry.watchEpisode) && entry.watchEpisode! > 0 ? entry.watchEpisode : undefined,
     language: entry.language,
     updatedAt: entry.updatedAt!,
   };

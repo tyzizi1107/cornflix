@@ -23,6 +23,7 @@ import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-typ
 import { bestQualityPixels, orderStreams } from "@/lib/providers/stream-order";
 import { warmWatch } from "@/lib/warm-watch";
 import { episodeKey, resumeTarget } from "@/lib/resume";
+import { resumeCatalogueEpisodeNumber } from "@/lib/resume-visuals.mjs";
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
 import { PlayerSettings } from "@/components/player-settings";
@@ -221,6 +222,13 @@ function EpisodePlayer({
 }: Props & { openLocalEpisode: (href: string) => boolean }) {
   const router = useRouter();
   const { saveEpisode, savePosition, progress, positions } = useLibrary();
+  const lastProgress = progress[animeId];
+  // Une ancienne progression peut porter le rang relatif (1) pour une
+  // saison dont la fiche commence à 77. Conserver sa position si la liste
+  // réelle des épisodes confirme qu'il s'agit bien du même épisode.
+  const legacyEpisode = lastProgress?.season === seasonSlug && lastProgress.episode !== episodeNumber &&
+    (lastProgress.watchEpisode ?? resumeCatalogueEpisodeNumber(episodes.map(item => ({ number: item.number, absoluteNumber: item.absolute ?? undefined })), lastProgress.episode)) === seasonEpisodeNumber
+    ? lastProgress.episode : undefined;
 
   /* ------------------------------ sources ------------------------------ */
   const [streams, setStreams] = useState<StreamItem[]>([]);
@@ -422,8 +430,8 @@ function EpisodePlayer({
   useEffect(() => {
     if (!source) return;
     const played = playedForSave.current === "vf" ? "vf" : playedForSave.current === "vostfr" ? "vostfr" : language;
-    saveEpisode(animeId, seasonSlug, seasonName, episodeNumber, played);
-  }, [animeId, seasonSlug, seasonName, episodeNumber, language, saveEpisode, source]);
+    saveEpisode(animeId, seasonSlug, seasonName, episodeNumber, played, seasonEpisodeNumber, legacyEpisode);
+  }, [animeId, seasonSlug, seasonName, episodeNumber, seasonEpisodeNumber, legacyEpisode, language, saveEpisode, source]);
 
   // La langue affichée suit le flux réellement en lecture, et l'URL suit la
   // langue jouée : recharger ou partager le lien doit ouvrir le même flux.
@@ -742,9 +750,9 @@ function EpisodePlayer({
     // Position lue dans la table PAR ÉPISODE : la fiche garde une seule
     // progression, que `saveEpisode` réécrit à chaque changement de langue ou
     // de source — d'où la reprise qui repartait de zéro.
-    const known = positions[episodeKey(animeId, seasonSlug, episodeNumber)];
+    const known = positions[episodeKey(animeId, seasonSlug, episodeNumber)] ?? (legacyEpisode !== undefined ? positions[episodeKey(animeId, seasonSlug, legacyEpisode)] : undefined);
     return resumeTarget(known, known?.duration);
-  }, [positions, animeId, seasonSlug, episodeNumber, user, initialPartyId]);
+  }, [positions, animeId, seasonSlug, episodeNumber, legacyEpisode, user, initialPartyId]);
 
   // `source.url` est désormais l'URL du proxy : l'extension du CDN a disparu,
   // c'est le `type` annoncé par la source qui tranche.

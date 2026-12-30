@@ -1,5 +1,11 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { BrandLogo } from "@/components/brand-logo";
+
+export const metadata: Metadata = {
+  title: "Page introuvable · CornFlix",
+  robots: { index: false, follow: true },
+};
 
 export default function NotFound() {
   return (
@@ -9,18 +15,18 @@ export default function NotFound() {
         Erreur 404
       </p>
       <h1 className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">
-        Cet page n'existe pas
+        Cette page n’existe pas
       </h1>
       <p className="mt-3 text-sm leading-relaxed text-muted">
-        La page que vous cherchez a peut-être changé. Retournez a l'accueil pour
-        retrouver votre anime.
+        La page que vous cherchez a peut-être changé ou n’est plus disponible. Retournez à
+        l’accueil pour retrouver vos films, séries, animes et mangas.
       </p>
       <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
         <Link
           href="/"
           className="inline-flex h-11 items-center rounded-full bg-brand px-6 text-sm font-bold text-white transition hover:brightness-105"
         >
-          Retour à l'accueil
+          Retour à l’accueil
         </Link>
         <Link
           href="/catalogue"

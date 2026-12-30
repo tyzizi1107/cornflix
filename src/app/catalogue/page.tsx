@@ -8,7 +8,7 @@ import {
 } from "@/lib/catalogue-query";
 
 export const metadata: Metadata = {
-  title: "CornFlix",
+  title: "Catalogue de films, séries et animes · CornFlix",
   description: "Parcourez les films et séries disponibles sur CornFlix : recherche, genres, tri et pagination.",
 };
 

@@ -2,6 +2,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import { progressionDepuisApi, progressionVersApi } from "./api-localization";
+import { mergeResumeProgress } from "./resume-progress-merge.mjs";
 import { episodeCompleted, episodeKey, type EpisodePosition } from "./resume";
 
 export type ProgressEntry = {
@@ -9,6 +10,8 @@ export type ProgressEntry = {
   season: string;
   seasonName?: string;
   episode: number;
+  /** Numéro exact attendu dans l'URL de lecture (peut différer de l'absolu). */
+  watchEpisode?: number;
   language: "vostfr" | "vf";
   updatedAt: number;
   /** Position de lecture en secondes (reprise « à la minute près »). */
@@ -97,6 +100,7 @@ function pushProgress(animeId: string, entry: ProgressEntry) {
 
 /** Un seul démarrage de sync par portée, même sans montage React préalable. */
 const syncedScopes = new Set<string>();
+export type ProgressBootstrap = { progression?: unknown; progressionSupprimeeLe?: unknown };
 
 function syncForScope(scope: string): void {
   if (scope === ANON_SCOPE || syncedScopes.has(scope)) return;
@@ -111,6 +115,7 @@ async function syncProgressFromCloud(scope: string = lastScope) {
   cloudSyncInFlight = true;
   try {
     const response = await fetch("/api/bibliotheque/progress", { cache: "no-store" });
+    if (scope !== lastScope) return;
     if (response.status === 401) {
       cloudSyncEnabled = false;
       return;
@@ -118,42 +123,37 @@ async function syncProgressFromCloud(scope: string = lastScope) {
     if (!response.ok) return;
     // La réponse arrive peut-être après une déconnexion ou un changement de compte.
     if (scope !== lastScope || scope === ANON_SCOPE) return;
-    cloudSyncEnabled = true;
-    const data = await response.json() as { progression?: unknown; progressionSupprimeeLe?: unknown };
-    const remote = sanitize({ progress: progressionDepuisApi(data.progression) }).progress;
-    const clearedAt = data.progressionSupprimeeLe && typeof data.progressionSupprimeeLe === "object"
-      ? Object.fromEntries(Object.entries(data.progressionSupprimeeLe).filter((entry): entry is [string, number] => typeof entry[1] === "number"))
-      : {};
-    const local = current();
-    const merged = { ...remote };
-
-    for (const [animeId, entry] of Object.entries(local.progress)) {
-      if ((clearedAt[animeId] ?? 0) >= entry.updatedAt) {
-        delete merged[animeId];
-        continue;
-      }
-      const remoteEntry = remote[animeId];
-      if (!remoteEntry || entry.updatedAt > remoteEntry.updatedAt) {
-        merged[animeId] = entry;
-        pushProgress(animeId, entry);
-      }
-    }
-
-    if (JSON.stringify(merged) !== JSON.stringify(local.progress)) {
-      cache = { ...local, progress: merged };
-      snapshot = JSON.stringify(cache);
-      try {
-        window.localStorage.setItem(scopedKey(scope), snapshot);
-      } catch {
-        /* L'état synchronisé reste disponible en mémoire. */
-      }
-      emit();
-    }
+    const data = await response.json() as ProgressBootstrap;
+    if (scope === lastScope) mergeCloudProgress(scope, data);
   } catch {
     /* La progression locale reste disponible hors ligne. */
   } finally {
     cloudSyncInFlight = false;
   }
+}
+
+/** Fusionne l'état fourni par la session sans déclencher un nouvel appel. */
+function mergeCloudProgress(scope: string, data: ProgressBootstrap) {
+  if (scope !== lastScope || scope === ANON_SCOPE) return;
+  cloudSyncEnabled = true;
+    const remote = sanitize({ progress: progressionDepuisApi(data.progression) }).progress;
+    const clearedAt = data.progressionSupprimeeLe && typeof data.progressionSupprimeeLe === "object"
+      ? Object.fromEntries(Object.entries(data.progressionSupprimeeLe).filter((entry): entry is [string, number] => typeof entry[1] === "number"))
+      : {};
+    const local = current();
+    const { merged, pending } = mergeResumeProgress(local.progress, remote, clearedAt);
+    for (const [id, entry] of pending) pushProgress(id, entry);
+    const positions = { ...local.positions };
+    for (const [id, entry] of Object.entries(merged)) {
+      if (typeof entry.position !== "number" || entry.position <= 0) continue;
+      const key = episodeKey(id, entry.season, entry.episode);
+      if (!positions[key] || entry.updatedAt > positions[key].updatedAt) {
+        positions[key] = { position: entry.position, duration: entry.duration, language: entry.language, updatedAt: entry.updatedAt, completed: episodeCompleted(positions[key]) || episodeCompleted(entry) };
+      }
+    }
+    if (JSON.stringify(merged) !== JSON.stringify(local.progress) || JSON.stringify(positions) !== JSON.stringify(local.positions)) {
+      commit({ ...local, progress: merged, positions });
+    }
 }
 
 function sanitize(raw: unknown): Library {
@@ -175,6 +175,7 @@ function sanitize(raw: unknown): Library {
         season: item.season,
         seasonName: typeof item.seasonName === "string" ? item.seasonName : undefined,
         episode: item.episode,
+        watchEpisode: Number.isSafeInteger(item.watchEpisode) && item.watchEpisode > 0 ? item.watchEpisode : undefined,
         language: item.language === "vf" ? "vf" : "vostfr",
         updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
         position: typeof item.position === "number" && item.position >= 0 ? item.position : undefined,
@@ -265,7 +266,6 @@ export function subscribe(listener: () => void): () => void {
       const detail = (event as CustomEvent<{ userId?: string | null }>).detail;
       cloudSyncEnabled = Boolean(detail?.userId);
       if (cloudSyncEnabled) {
-        syncedScopes.delete(lastScope);
         syncForScope(lastScope);
         return;
       }
@@ -296,15 +296,23 @@ export function subscribe(listener: () => void): () => void {
 }
 
 /** Bascule le store local sur un compte (ou sur le visiteur anonyme si null). */
-export function setLibraryScope(userId: string | null): void {
+export function setLibraryScope(userId: string | null, bootstrap?: ProgressBootstrap): void {
   const scope = userId ?? ANON_SCOPE;
-  if (scope === lastScope) return;
-  lastScope = scope;
-  cache = readStorage(scope);
-  snapshot = JSON.stringify(cache);
-  cloudSyncEnabled = false;
-  emit();
-  syncForScope(scope);
+  if (scope !== lastScope) {
+    pendingPushes.clear();
+    if (pushTimer !== null) { window.clearTimeout(pushTimer); pushTimer = null; }
+    lastScope = scope;
+    cache = readStorage(scope);
+    snapshot = JSON.stringify(cache);
+    cloudSyncEnabled = false;
+    syncedScopes.delete(scope);
+    emit();
+  }
+  if (scope === ANON_SCOPE) return;
+  if (bootstrap) {
+    syncedScopes.add(scope);
+    mergeCloudProgress(scope, bootstrap);
+  } else syncForScope(scope);
 }
 
 export function getSnapshot(): string {
@@ -338,6 +346,8 @@ export function saveEpisode(
   seasonName: string,
   episode: number,
   language: "vostfr" | "vf" = "vostfr",
+  watchEpisode: number = episode,
+  legacyEpisode?: number,
 ): void {
   const library = current();
   const previous = library.progress[animeId];
@@ -345,6 +355,7 @@ export function saveEpisode(
     previous &&
     previous.season === season &&
     previous.episode === episode &&
+    previous.watchEpisode === watchEpisode &&
     previous.language === language &&
     Date.now() - previous.updatedAt < 60_000
   ) {
@@ -355,11 +366,16 @@ export function saveEpisode(
   // changement de langue ou de source, et recréait une entrée sans position —
   // c'était la cause du « ça revient au début ». Elle vit désormais à part
   // (`positions`), clé par épisode.
+  const key = episodeKey(animeId, season, episode);
+  const oldPosition = previous?.season === season && previous.episode === legacyEpisode && legacyEpisode !== undefined
+    ? library.positions[episodeKey(animeId, season, legacyEpisode)] : undefined;
+  const known = library.positions[key] ?? oldPosition;
   commit({
     ...library,
+    positions: oldPosition && !library.positions[key] ? { ...library.positions, [key]: oldPosition } : library.positions,
     progress: {
       ...library.progress,
-      [animeId]: { season, seasonName, episode, language, updatedAt: Date.now() },
+      [animeId]: { season, seasonName, episode, watchEpisode, language, updatedAt: Date.now(), position: known?.position, duration: known?.duration },
     },
   });
   pushProgress(animeId, current().progress[animeId]!);

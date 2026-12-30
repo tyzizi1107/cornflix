@@ -7,7 +7,7 @@ import { NotificationsPopup } from "@/components/announcements/notifications-pop
 
 /** La cloche ouvre le centre des notifications en fenêtre, sans changer de page. */
 export function AnnouncementBell() {
-  const { notices } = useAnnouncements();
+  const { notices, refreshAdminNotices } = useAnnouncements();
   const [open, setOpen] = useState(false);
   const count = notices.length;
 
@@ -15,7 +15,7 @@ export function AnnouncementBell() {
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => { setOpen(true); void refreshAdminNotices(); }}
         aria-label={count > 0 ? `${count} notification${count > 1 ? "s" : ""}` : "Notifications"}
         aria-haspopup="dialog"
         title="Notifications"

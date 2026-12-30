@@ -11,6 +11,7 @@ export async function POST(request: Request) {
   const id = body.id;
   if (typeof id !== "string" || !id.trim() || id.length > 300)
     return jsonError(400, "Notification invalide.");
+  if (id.startsWith("admin-dmca-") && user.role !== "admin") return jsonError(403, "Accès réservé à l’administration.");
   const receipts = scopedCollection<{ _id: string; seenAt: Date }>(await getDb(), COLLECTIONS.comptes, KINDS.noticeReceipt);
   try {
     await receipts.insertOne({ _id: user.id + ":" + id, seenAt: new Date() });

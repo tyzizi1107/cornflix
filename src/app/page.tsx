@@ -3,7 +3,7 @@ import { HeroPlaceholder, MangaPlaceholders } from "@/components/page-placeholde
 import { Suspense } from "react";
 import { HomeRanking } from "@/components/home-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
-import { homePins } from "@/lib/catalogue-plan";
+import { homePins, catalogueNewReleases } from "@/lib/catalogue-plan";
 import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
@@ -11,7 +11,9 @@ import { ContinueWatching } from "@/components/continue-watching";
 import { MangaContinueReading } from "@/components/mangas/manga-continue-reading";
 import { MangaRecommendations } from "@/components/mangas/manga-recommendations";
 import { LiveRecentAdditions } from "@/components/live-recent-additions";
-import { getLiveRecentAdditions } from "@/lib/live-additions";
+import { getLiveRecentAdditions, type LiveAddition } from "@/lib/live-additions";
+import { mixVisibleAdditions } from "@/lib/live-additions-parser.mjs";
+import { getRecentMangaAdditions } from "@/lib/manga-recommendations";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
@@ -258,11 +260,32 @@ function Shelves({ layout, pending, fallback }: {
   );
 }
 
+const RECENT_ADDITIONS_TIMEOUT_MS = 4_000;
+
+/** Derniers ajouts déjà connus du catalogue, utilisés si les sources en direct
+ * ou TMDB dépassent le délai maximal. */
+async function catalogueRecentAdditions(): Promise<LiveAddition[]> {
+  const [videos, mangas] = await Promise.all([
+    catalogueNewReleases(12).catch(() => []),
+    getRecentMangaAdditions(12).catch(() => []),
+  ]);
+  const entries = [
+    ...videos.map(item => ({ source: `video:${item.type}`, detectedAt: item.sourceUpdatedAt ?? 0, entry: { kind: "video", item } as LiveAddition })),
+    ...mangas.map(item => ({ source: "manga", detectedAt: item.activityAt ?? 0, entry: { kind: "manga", item } as LiveAddition })),
+  ];
+  return mixVisibleAdditions(entries).map(entry => entry.entry);
+}
+
 /** Mélange les derniers ajouts vidéo (films, séries, animes) et mangas.
- * La rubrique n'est rendue qu'une fois les sources Miaw et Anime-Sama lues et
- * leurs nouvelles fiches enregistrées dans le catalogue. */
+ * La rubrique attend les sources en direct au plus quelques secondes, puis se
+ * replie sur les derniers ajouts du catalogue déjà enregistrés. */
 async function RecentAdditions({ title }: { title: string }) {
-  const { items } = await getLiveRecentAdditions().catch(() => ({ items: [] }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const live = await Promise.race([
+    getLiveRecentAdditions().then(result => result.items).catch(() => null),
+    new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), RECENT_ADDITIONS_TIMEOUT_MS); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  const items = live?.length ? live : await catalogueRecentAdditions();
   return <LiveRecentAdditions title={title} initial={items} />;
 }
 

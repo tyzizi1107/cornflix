@@ -23,7 +23,7 @@ import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 import { fetchText } from "./http";
 import { selectMangaVariant, isColorMangaVariant, isMonochromeMangaVariant, type MangaLanguage, type MangaEntry, type MangaInfo, type MangaScanMeta, type MangaVariant, type MangaWatchResult, type MangaSweepState } from "./mangas-types";
 import { newlyDetectedChapters, mergeMangaCatalogue, mangaWatchBatch, mangaWatchTargets, collectMangaSitemaps, mangaCataloguePageCount, createMangaSweep, advanceMangaSweep, parseMangaChapterCounts, parseMangaChapterNumber } from "./manga-source-data";
-import { MANGA_SCAN_ORIGIN } from "./manga-pages";
+import { MANGA_SCAN_ORIGIN, mangaTmdbPoster } from "./manga-pages";
 export { selectMangaVariant } from "./mangas-types";
 import { imageUrl, localeParams, tmdbCached, type MediaType } from "./tmdb";
 import { TMDB_OVERVIEW_FALLBACK, tmdbOverview } from "./tmdb-overview";
@@ -702,7 +702,7 @@ async function resolveTmdbInfo(titles: string[]): Promise<MangaInfo | null> {
   const genres = details.genres.length ? details.genres : [];
   if (!genres.some((genre) => /animation/i.test(genre))) return null;
   const dbRecord = await findCatalogueRecordByTmdb(match.tmdbId, match.mediaType);
-  if (dbRecord) return infoFromCatalogueRecord(dbRecord);
+  const catalogue = dbRecord ? infoFromCatalogueRecord(dbRecord) : null;
   const overview = await tmdbOverview(match.mediaType, match.tmdbId).catch(() => null);
   const year = /^(\d{4})/.exec(details.date ?? "")?.[1];
   return {
@@ -717,8 +717,8 @@ async function resolveTmdbInfo(titles: string[]): Promise<MangaInfo | null> {
       : overview && overview.score > 0 ? overview.score : null,
     tmdbId: match.tmdbId,
     mediaType: match.mediaType,
-    catalogueId: null,
-    catalogueType: null,
+    catalogueId: catalogue?.catalogueId ?? null,
+    catalogueType: catalogue?.catalogueType ?? null,
     source: "tmdb",
   };
 }
@@ -743,17 +743,15 @@ export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta |
   const inflight = mangaInfoInflight.get(slug);
   if (inflight) return inflight;
   const promise = (async (): Promise<MangaInfo> => {
-    // Les fiches déjà synchronisées dans la liste (`entry.info`) ou dans la
-    // collection `mangas` sont servies sans interroger le catalogue.
-    if (entry.info) {
-      const info = entry.info.source === "anime-sama" && meta
-        ? infoFromAnimeSama(entry, meta)
-        : entry.info;
-      mangaInfoCache.set(slug, { at: Date.now(), value: info });
-      return info;
+    // Les fiches déjà enrichies (catalogue ou TMDB) sont servies sans nouvelle
+    // recherche. Un repli Anime-Sama seul est réessayé pour obtenir TMDB.
+    if (entry.info && entry.info.source !== "anime-sama") {
+      mangaInfoCache.set(slug, { at: Date.now(), value: entry.info });
+      return entry.info;
     }
     const stored = await readStoredMangaInfo(slug);
-    if (stored && Date.now() - stored.at < MANGA_INFO_STORE_TTL) {
+    const storedMaxAge = stored?.value.source === "anime-sama" ? 24 * 60 * 60 * 1000 : MANGA_INFO_STORE_TTL;
+    if (stored && Date.now() - stored.at < storedMaxAge) {
       const info = stored.value.source === "anime-sama" && meta
         ? infoFromAnimeSama(entry, meta)
         : stored.value;
@@ -789,14 +787,37 @@ export async function resolveMangaInfo(entry: MangaEntry, meta?: MangaScanMeta |
   return promise;
 }
 
+/** Complète les anciennes fiches catalogue qui ne contiennent pas encore les vrais visuels TMDB. */
+async function enrichKnownMangaInfo(entry: MangaEntry, info: MangaInfo): Promise<MangaInfo> {
+  if (!info.tmdbId || !info.mediaType || (mangaTmdbPoster(info) && info.synopsis && info.genres?.length && info.year && info.score)) return info;
+  const overview = await tmdbOverview(info.mediaType, info.tmdbId).catch(() => null);
+  if (!overview) return info;
+  const details = !info.year || !info.titre ? await fetchTmdbDetails(info.mediaType, info.tmdbId).catch(() => null) : null;
+  const year = /^([0-9]{4})/.exec(details?.date ?? "")?.[1];
+  const enriched: MangaInfo = {
+    ...info,
+    titre: info.titre || details?.title || null,
+    affiche: overview.affiche || mangaTmdbPoster(info),
+    banniere: overview.banniere || info.banniere,
+    synopsis: usableSynopsis(overview.synopsis) || info.synopsis,
+    genres: overview.genres.length ? overview.genres : info.genres,
+    year: info.year || (year ? Number(year) : null),
+    score: overview.score || info.score,
+  };
+  mangaInfoCache.set(entry.slug, { at: Date.now(), value: enriched });
+  applyInfoToCachedEntry(entry.slug, enriched);
+  await persistMangaInfo(entry.slug, enriched);
+  return enriched;
+}
+
 /** Le rapprochement TMDB continue en arrière-plan si la fiche est encore à enrichir. */
 export async function resolveMangaDisplayInfo(entry: MangaEntry, meta?: MangaScanMeta | null): Promise<MangaInfo> {
   const fallback = entry.info ?? infoFromAnimeSama(entry, meta);
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<MangaInfo>((resolve) => {
-    timer = setTimeout(() => resolve(fallback), 1800);
+    timer = setTimeout(() => resolve(fallback), 3000);
   });
-  return Promise.race([resolveMangaInfo(entry, meta).catch(() => fallback), deadline]).finally(() => clearTimeout(timer));
+  return Promise.race([resolveMangaInfo(entry, meta).then(info => enrichKnownMangaInfo(entry, info)).catch(() => fallback), deadline]).finally(() => clearTimeout(timer));
 }
 
 async function buildMangas() {

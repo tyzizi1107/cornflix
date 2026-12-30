@@ -1,5 +1,7 @@
 "use client";
 
+import { MetadataCredit } from "@/components/legal/metadata-credit";
+
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { PRIVACY_SECTIONS, TERMS_SECTIONS } from "@/lib/legal";
 
@@ -132,6 +134,7 @@ export function LegalDialog() {
               </section>
             ))}
           </div>
+          {currentDocument === "terms" && <MetadataCredit />}
         </div>
       </section>
     </div>

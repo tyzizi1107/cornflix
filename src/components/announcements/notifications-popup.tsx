@@ -66,7 +66,7 @@ export function NotificationsPopup({ open, onClose }: { open: boolean; onClose: 
           </button>
         </header>
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          <NotificationsPanelContent />
+          <NotificationsPanelContent onNavigate={onClose} />
         </div>
       </section>
     </div>,

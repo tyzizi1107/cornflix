@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { SafeUser } from "@/lib/db-types";
 import { utilisateurDepuisApi } from "@/lib/api-localization";
-import { setLibraryScope } from "@/lib/library";
+import { setLibraryScope, type ProgressBootstrap } from "@/lib/library";
 import { setMangaLibraryScope } from "@/lib/manga-library";
 
 type AuthState = {
@@ -27,12 +27,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SafeUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const applyUser = useCallback((next: SafeUser | null) => {
+  const applyUser = useCallback((next: SafeUser | null, bootstrap?: { video?: ProgressBootstrap; manga?: ProgressBootstrap } | null) => {
     setUser(next);
     // Chaque compte a sa propre bibliothèque locale : on bascule avant de
     // déclencher la synchronisation, sinon les reprises se mélangent.
-    setLibraryScope(next?.id ?? null);
-    setMangaLibraryScope(next?.id ?? null);
+    setLibraryScope(next?.id ?? null, bootstrap?.video);
+    setMangaLibraryScope(next?.id ?? null, bootstrap?.manga);
     window.dispatchEvent(new CustomEvent("animevision:auth-changed", { detail: { userId: next?.id ?? null } }));
     const root = document.documentElement;
     root.dataset.theme = next?.preferences.appearance === "light" ? "light" : "dark";
@@ -49,9 +49,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         applyUser(null);
         return null;
       }
-      const data = (await response.json()) as { utilisateur?: unknown };
+      const data = (await response.json()) as { utilisateur?: unknown; bibliotheque?: { video?: ProgressBootstrap; manga?: ProgressBootstrap } | null };
       const user = utilisateurDepuisApi(data.utilisateur);
-      applyUser(user);
+      applyUser(user, data.bibliotheque);
       return user;
     } catch {
       applyUser(null);

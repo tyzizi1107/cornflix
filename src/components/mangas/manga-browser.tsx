@@ -8,9 +8,12 @@ import { TitlePoster } from "@/components/title-poster";
 import { SearchSelect } from "@/components/search-select";
 import { useMangaProgress } from "@/lib/manga-library";
 import { normalizeTitle } from "@/lib/title-search";
-import type { MangaEntry } from "@/lib/mangas-types";
+import { mangaCoverDisplayUrl, mangaTmdbPoster } from "@/lib/manga-pages";
+import { getClientCached } from "@/lib/client-cache";
+import type { MangaEntry, MangaInfo } from "@/lib/mangas-types";
 
 const PAGE_SIZE = 36;
+type Artwork = { slug: string; titre: string; firstChapterImage: string | null; affiche: string | null; info?: MangaInfo | null };
 
 type Sort = "recent" | "az" | "za";
 const SORTS = [
@@ -37,6 +40,7 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
   const { progress } = useMangaProgress();
   const recentThreshold = Date.now() - 7 * 24 * 3600_000;
   const [visible, setVisible] = useState(PAGE_SIZE);
+  const [artwork, setArtwork] = useState<Record<string, Artwork>>({});
 
   const indexed = useMemo(
     () =>
@@ -94,6 +98,25 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
     }
     if (url.href !== location.href) window.history.replaceState(null, "", url);
   }, [query, lang, sort]);
+
+  const visibleKey = filtered.slice(0, visible).map(entry => entry.slug).join(",");
+  useEffect(() => {
+    let active = true;
+    const slugs = visibleKey.split(",").filter(Boolean);
+    // Priorité aux premiers titres visibles, pas aux milliers de fiches du catalogue.
+    void (async () => {
+      for (let i = 0; active && i < slugs.length; i += 8) {
+        const key = slugs.slice(i, i + 8).join(",");
+        const result = await getClientCached(`manga-artwork-v5:${key}`, 60_000, async () => {
+          const response = await fetch(`/api/mangas/progress-details?slugs=${encodeURIComponent(key)}&cover=first-v5`);
+          if (!response.ok) throw new Error("Couvertures indisponibles");
+          return await response.json() as { items: Artwork[] };
+        }).catch(() => null);
+        if (active && result) setArtwork(previous => ({ ...previous, ...Object.fromEntries(result.items.map(item => [item.slug, item])) }));
+      }
+    })();
+    return () => { active = false; };
+  }, [visibleKey]);
 
   const hasFilters = Boolean(query.trim() || lang || sort !== "recent");
   const reset = () => {
@@ -202,17 +225,22 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
             <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
               {filtered.slice(0, visible).map((entry, index) => {
                 const langs = entryLanguages(entry);
+                const art = artwork[entry.slug];
+                const info = art?.info ?? entry.info;
+                const fallbackPoster = art?.affiche ?? mangaTmdbPoster(info, entry.affiche);
+                const titre = art?.titre || entry.titre;
                 const format = entry.variants.some((variant) => /webtoon/i.test(variant.label)) ? "Webtoon" : "Manga";
                 return (
                   <li key={entry.slug} className="min-w-0">
-                    <Link href={`/mangas/${entry.slug}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`} prefetch={false} className="group block" aria-label={entry.titre}>
+                    <Link href={`/mangas/${entry.slug}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`} prefetch={false} className="group block" aria-label={titre}>
                       <TitlePoster
                         priority={index < 6}
-                        title={entry.titre}
-                        poster={covers[entry.slug] ?? entry.affiche}
+                        title={titre}
+                        poster={art?.firstChapterImage ?? mangaCoverDisplayUrl(covers[entry.slug]) ?? fallbackPoster}
+                        fallbackPoster={fallbackPoster}
                         type={[format, ...langs.slice(0, 2)].join(" · ")}
-                        year={entry.info?.year ?? null}
-                        score={entry.info?.score ?? null}
+                        year={info?.year ?? null}
+                        score={info?.score ?? null}
                         started={Boolean(progress[entry.slug])}
                         fresh={Boolean(entry.addedAt && entry.addedAt >= recentThreshold)}
                       />

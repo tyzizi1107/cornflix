@@ -28,9 +28,12 @@ export function RoutePreloader() {
   userKeyRef.current = userKey;
   useEffect(() => { rememberPage(location.pathname + location.search); }, [pathname, search]);
 
-  function warm(href: string) {
+  function warm(href: string, explicitWatchIntent = false) {
     if (document.hidden || href === currentRef.current) return;
     const watch = /^\/(watch|regarder)\//.test(href);
+    // Le carrousel et les cartes peuvent passer sous un pointeur immobile.
+    // Ne pas résoudre les flux ni compiler le lecteur au simple survol.
+    if (watch && !explicitWatchIntent) return;
     if (watch) warmWatch(href, { prepareVideo: true });
     if (recentlyVisited(href)) return;
     const key = userKeyRef.current + ":" + href;
@@ -72,7 +75,7 @@ export function RoutePreloader() {
       if (event.type === "pointerover") {
         if ((event as PointerEvent).pointerType === "touch") return;
         hover = window.setTimeout(() => warmRef.current(href), 130);
-      } else warmRef.current(href);
+      } else warmRef.current(href, event.type === "pointerdown");
     }
     document.addEventListener("pointerover", intent);
     document.addEventListener("pointerout", cancelHover);

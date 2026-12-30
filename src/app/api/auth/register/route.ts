@@ -19,7 +19,7 @@ import {
 
 const TERMS_VERSION = "2026-10-28";
 
-type Payload = { name?: unknown; email?: unknown; password?: unknown; acceptTerms?: unknown };
+type Payload = { name?: unknown; email?: unknown; password?: unknown; acceptTerms?: unknown; website?: unknown };
 
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) return jsonError(403, "Origine non autorisée.");
@@ -33,6 +33,10 @@ export async function POST(request: Request) {
 
   const body = await readJson<Payload>(request);
   if (!body) return jsonError(400, "Requête invalide.");
+  // Piège anti-spam : un champ invisible rempli par un robot est refusé.
+  if (typeof body.website === "string" && body.website.trim().length > 0) {
+    return jsonError(400, "Requête invalide.");
+  }
 
   const name = normalizeName(body.name);
   const email = normalizeEmail(body.email);

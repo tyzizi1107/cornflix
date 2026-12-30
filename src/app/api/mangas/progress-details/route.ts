@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 
 import { isMangaSlug, MANGA_LANG_PATTERN, MANGA_VARIANT_PATTERN } from "@/lib/manga-progress";
-import { parseMangaChapterCounts, parseMangaChapterNumber } from "@/lib/manga-source-data";
-import { mangaPageSourceUrl } from "@/lib/manga-pages";
-import type { MangaInfo, MangaScanMeta } from "@/lib/mangas-types";
+import { parseMangaChapterNumber } from "@/lib/manga-source-data";
+import { loadMangaCovers, resolveMangaCover } from "@/lib/manga-covers";
+import { listMangas, resolveMangaDisplayInfo } from "@/lib/mangas";
+import { mangaCoverDisplayUrl, mangaTmdbPoster } from "@/lib/manga-pages";
+import type { MangaInfo } from "@/lib/mangas-types";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +15,6 @@ type StoredManga = {
   info?: MangaInfo | null;
 };
 
-type StoredScan = { _id: string; meta?: MangaScanMeta };
 
 function parseChapterKey(value: string) {
   const [slug, variant, lang, rawChapter, ...extra] = value.split("/");
@@ -42,39 +43,47 @@ export async function GET(request: Request) {
 
   try {
     const db = await getDb();
-    const docs = await scopedCollection<StoredManga>(db, COLLECTIONS.mangas, KINDS.manga)
-      .find({ _id: { $in: slugs } }, { projection: { info: 1 } })
-      .toArray();
-    const bySlug = new Map(docs.map((doc) => [doc._id, doc.info]));
-    const scans = chapters.length ? await scopedCollection<StoredScan>(db, COLLECTIONS.mangas, KINDS.mangaScan)
-      .find({ _id: { $in: [...new Set(chapters.map((entry) => entry.scanKey))] } }, { projection: { "meta.oeuvre": 1, "meta.counts": 1, "meta.chapterPaths": 1 } })
-      .toArray() : [];
-    const byScan = new Map(scans.map((doc) => [doc._id, doc.meta]));
+    const [docs, covers] = await Promise.all([
+      scopedCollection<StoredManga>(db, COLLECTIONS.mangas, KINDS.manga)
+        .find({ _id: { $in: slugs } }, { projection: { info: 1 } }).toArray(),
+      loadMangaCovers(slugs, true),
+    ]);
+    const bySlug = new Map(docs.map(doc => [doc._id, doc.info]));
     const byChapterSlug = new Map(chapters.map((entry) => [entry.slug, entry]));
-    const items = slugs.map((slug) => {
-      const info = bySlug.get(slug);
-      const selected = byChapterSlug.get(slug);
-      const meta = selected ? byScan.get(selected.scanKey) : undefined;
-      let chapterImage: string | null = null;
-      if (selected && meta?.oeuvre?.trim()) {
-        const parsed = parseMangaChapterCounts(meta.counts);
-        if (parsed.counts[selected.chapter]) {
-          const storedPath = meta.chapterPaths?.[selected.chapter];
-          const chapterPath = parseMangaChapterNumber(storedPath) === selected.chapter
-            ? storedPath : parsed.chapterPaths[selected.chapter] ?? selected.chapter;
-          chapterImage = mangaPageSourceUrl(meta.oeuvre, chapterPath, 1);
+    const entries = await listMangas().catch(() => []);
+    const byEntry = new Map(entries.map(entry => [entry.slug, entry] as const));
+    const items: Array<Record<string, unknown>> = [];
+    // Les lots restent bornés : aucune récupération massive de scans au rendu.
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(4, slugs.length) }, async () => {
+      while (cursor < slugs.length) {
+        const slug = slugs[cursor++];
+        const entry = byEntry.get(slug);
+        const selected = byChapterSlug.get(slug);
+        let info = bySlug.get(slug) ?? entry?.info ?? null;
+        let firstChapterImage = (selected && covers[selected.scanKey]) || covers[slug] || null;
+        if (entry) {
+          const knownEntry = info ? { ...entry, info } : entry;
+          const [cover, metadata] = await Promise.all([
+            firstChapterImage ? Promise.resolve(firstChapterImage) : resolveMangaCover(entry, selected?.scanKey.split("/")[1], selected?.scanKey.split("/")[2]),
+            info && mangaTmdbPoster(info) && info.synopsis && info.genres?.length && info.year && info.score
+              ? Promise.resolve(info) : resolveMangaDisplayInfo(knownEntry).catch(() => info),
+          ]);
+          firstChapterImage = cover;
+          info = metadata;
         }
+        const cover = mangaCoverDisplayUrl(firstChapterImage);
+        items.push({
+          slug,
+          titre: info?.titre?.trim() || entry?.titre || fallbackTitle(slug),
+          chapterKey: selected?.chapterKey ?? null,
+          chapterImage: cover,
+          firstChapterImage: cover,
+          affiche: mangaTmdbPoster(info, entry?.affiche),
+          info,
+        });
       }
-      return {
-        slug,
-        titre: info?.titre?.trim() || fallbackTitle(slug),
-        chapterKey: selected?.chapterKey ?? null,
-        chapterImage,
-        affiche: info?.affiche
-          || `https://cdn.jsdelivr.net/gh/Anime-Sama/IMG@img/contenu/thumb/${slug}.webp`,
-        banniere: info?.banniere ?? null,
-      };
-    });
+    }));
     return NextResponse.json({ items }, {
       headers: { "Cache-Control": "public, max-age=300, s-maxage=300, stale-while-revalidate=600" },
     });

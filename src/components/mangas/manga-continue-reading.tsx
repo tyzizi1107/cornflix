@@ -1,15 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth/auth-provider";
 import { ResumeCard } from "@/components/resume-card";
 import { SectionRow } from "@/components/section-row";
-import { getClientCached, peekClientCache } from "@/lib/client-cache";
+import { getClientCached } from "@/lib/client-cache";
 import { useMangaProgress } from "@/lib/manga-library";
-import { MangaPlaceholders } from "../page-placeholders";
+import { readResumeMetadata, writeResumeMetadata } from "@/lib/resume-metadata-cache";
 
-type MangaDisplay = { titre: string; chapterImage: string | null; chapterKey: string | null };
+type MangaDisplay = { titre: string; firstChapterImage: string | null; affiche?: string | null };
 
 function variantLabel(value: string): string {
   if (value === "scan") return "Scan";
@@ -35,56 +35,33 @@ export function MangaContinueReading({
     : [];
   const chaptersKey = entries.map(([slug, entry]) => `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}`).join(",");
 
-  const cacheKey = `continue-manga-chapter:${user?.id ?? "guest"}:${chaptersKey}`;
-  const cached = peekClientCache<{ mangas: Record<string, MangaDisplay> | null }>(cacheKey);
-  const [resolved, setResolved] = useState("");
-  const [mangas, setMangas] = useState<Record<string, MangaDisplay>>(cached?.mangas ?? {});
+  const account = user?.id ?? "";
+  const cached = useMemo(() => readResumeMetadata<MangaDisplay>(account, "manga"), [account]);
+  const [display, setDisplay] = useState<{ account: string; items: Record<string, MangaDisplay> }>({ account: "", items: {} });
+  const mangas = display.account === account ? display.items : cached;
 
   useEffect(() => {
-    if (!chaptersKey) return;
+    if (!account || !chaptersKey) return;
     let active = true;
+    void getClientCached(`continue-manga-cover-v5:${account}:${chaptersKey}`, 60_000, async () => {
+      const response = await fetch(`/api/mangas/progress-details?chapters=${encodeURIComponent(chaptersKey)}&cover=first-v5`);
+      if (!response.ok) throw new Error("Métadonnées indisponibles");
+      const data = await response.json() as { items?: Array<{ slug: string } & MangaDisplay> };
+      return Object.fromEntries((data.items ?? []).map(item => [item.slug, { titre: item.titre, firstChapterImage: item.firstChapterImage, affiche: item.affiche }]));
+    }).then(items => {
+      if (!active) return;
+      setDisplay({ account, items });
+      writeResumeMetadata(account, "manga", items);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [account, chaptersKey]);
 
-    const load = () => getClientCached(cacheKey, 60_000, async () => {
-      const response = await fetch(
-        `/api/mangas/progress-details?chapters=${encodeURIComponent(chaptersKey)}`,
-        { cache: "no-store" },
-      );
-      const data = response.ok
-        ? await response.json() as { items?: Array<{ slug: string } & MangaDisplay> }
-        : null;
-      return {
-        mangas: data?.items
-          ? Object.fromEntries(data.items.map((item) => [
-              item.slug,
-              { titre: item.titre, chapterImage: item.chapterImage, chapterKey: item.chapterKey },
-            ]))
-          : null,
-      };
-    });
-
-    void load()
-      .then(({ mangas: loaded }) => {
-        if (!active) return;
-        if (loaded) setMangas(loaded);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (active) setResolved(chaptersKey);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [chaptersKey, cacheKey, user?.id]);
-
-  const visible = entries.flatMap(([slug, entry]) => {
-    const manga = mangas[slug];
-    return manga ? [{ slug, entry, manga }] : [];
-  });
-
-  if (!visible.length && entries.length && resolved !== chaptersKey) {
-    return <MangaPlaceholders title={title} count={entries.length} />;
-  }
+  // La progression contient déjà le chapitre et la page : elle suffit pour
+  // afficher immédiatement une carte cliquable. Les visuels suivent ensuite.
+  const visible = entries.map(([slug, entry]) => ({ slug, entry, manga: mangas[slug] ?? {
+    titre: slug.replace(/[-_]+/g, " ").replace(/\b\w/g, letter => letter.toUpperCase()),
+    firstChapterImage: null, affiche: null,
+  } }));
   if (!visible.length) return null;
 
   return (
@@ -110,7 +87,8 @@ export function MangaContinueReading({
             href={href}
             title={manga.titre}
             subtitle={`Chapitre ${entry.chapter} · ${variantLabel(entry.variant)} · ${entry.lang.toUpperCase()}`}
-            image={manga.chapterKey === `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}` ? manga.chapterImage : null}
+            image={manga.firstChapterImage || manga.affiche || null}
+            fallbackImage={manga.affiche ?? null}
             portrait
             overlayText={pageText}
             progress={progressPercent}

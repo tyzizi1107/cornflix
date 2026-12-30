@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
+import { MetadataCredit } from "@/components/legal/metadata-credit";
 import { TERMS_SECTIONS } from "@/lib/legal";
 
 export const metadata: Metadata = {
-  title: "CornFlix",
+  title: "Conditions d’utilisation · CornFlix",
   description: "Conditions d’utilisation du site CornFlix.",
 };
 
@@ -24,6 +25,7 @@ export default function TermsPage() {
           </section>
         ))}
       </div>
+      <MetadataCredit />
     </article>
   );
 }

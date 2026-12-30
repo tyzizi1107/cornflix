@@ -47,6 +47,10 @@ export const PRIVACY_SECTIONS = [
     body: "Les recherches et consultations du catalogue utilisent les informations d’animes fournies par le service CornFlix, notamment des données TMDB. L’ouverture d’un lecteur ou d’un lien externe peut transmettre des informations directement au service tiers concerné, selon ses propres règles de confidentialité.",
   },
   {
+    title: "Mesure d’audience",
+    body: "CornFlix compte les pages consultées de façon anonyme pour connaître la fréquentation du site. Ce comptage n’utilise aucun cookie, ne crée pas de profil et n’enregistre pas votre adresse IP avec la page visitée. Les navigateurs qui envoient le signal « Do Not Track » ne sont pas comptés.",
+  },
+  {
     title: "Vos demandes",
     body: "Vous pouvez demander l’accès, la rectification ou la suppression des informations associées à votre compte auprès de l’éditeur d’CornFlix. Les coordonnées de l’éditeur doivent être indiquées dans les mentions légales du site. La suppression du compte entraîne la suppression des données de compte, sous réserve des obligations légales applicables.",
   },

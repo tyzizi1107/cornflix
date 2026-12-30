@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import sharp from "sharp";
 
 import { BASE_HEADERS } from "@/lib/http";
 import { mangaPageSourceUrl } from "@/lib/manga-pages";
@@ -87,11 +88,30 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Image indisponible." }, { status: status >= 400 && status < 500 ? status : 502 });
   }
 
-  return new NextResponse(payload.body, {
+  // Largeur facultative pour les affiches et vignettes (le lecteur garde l'image d'origine).
+  const rawWidth = params.get("w");
+  const width = rawWidth && /^\d{1,4}$/.test(rawWidth) ? Math.min(1_200, Math.max(100, Number(rawWidth))) : null;
+  let body: ArrayBuffer = payload.body;
+  let contentType = payload.contentType;
+  if (width) {
+    try {
+      const resized = await sharp(Buffer.from(payload.body))
+        .rotate()
+        .resize({ width, withoutEnlargement: true })
+        .webp({ quality: 72 })
+        .toBuffer();
+      body = resized.buffer.slice(resized.byteOffset, resized.byteOffset + resized.byteLength) as ArrayBuffer;
+      contentType = "image/webp";
+    } catch {
+      // En cas d'échec de réduction, l'image d'origine est envoyée.
+    }
+  }
+
+  return new NextResponse(body, {
     status: 200,
     headers: {
-      "Content-Type": payload.contentType,
-      "Content-Length": String(payload.body.byteLength),
+      "Content-Type": contentType,
+      "Content-Length": String(body.byteLength),
       "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800, immutable",
     },
   });

@@ -76,3 +76,12 @@ test("une image nouvelle, différée ou en erreur garde le comportement attendu"
   image.props.onError();
   assert.equal(render().type, "span");
 });
+
+test('une première page de scan indisponible retombe sur son affiche', () => {
+  const props = { src: 'https://example.com/first-page.jpg', fallbackSrc: 'https://example.com/cover.jpg', alt: 'Manga' };
+  const render = mountHarness(props);
+  render().props.onError();
+  const fallback = render();
+  assert.equal(fallback.props.src, props.fallbackSrc);
+  assert.equal(fallback.props.fallbackSrc, undefined);
+});

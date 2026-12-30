@@ -2,7 +2,7 @@ import { recentMangaEntries } from "./manga-source-data";
 import { loadMangaCovers } from "./manga-covers";
 import { seededShuffle } from "./added-time";
 import { listMangas, getMangaScanMeta } from "./mangas";
-import { mangaFirstChapterImage } from "./manga-pages";
+import { mangaFirstChapterImage, mangaTmdbPoster } from "./manga-pages";
 import { selectMangaVariant, type MangaEntry, type MangaInfo } from "./mangas-types";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 import { normalizeTitle } from "./title-search";
@@ -11,6 +11,7 @@ export type MangaRecommendation = {
   slug: string;
   titre: string;
   affiche: string | null;
+  fallbackAffiche?: string | null;
   type: string;
   year: number | null;
   score: number | null;
@@ -161,7 +162,8 @@ export async function getMangaRecommendations(limit = 12): Promise<MangaRecommen
     picked.push({
       slug,
       titre: candidate.title,
-      affiche: info?.affiche || candidate.entry.affiche || null,
+      affiche: mangaTmdbPoster(info, candidate.entry.affiche),
+      fallbackAffiche: mangaTmdbPoster(info, candidate.entry.affiche),
       type: displayType(candidate.entry),
       year: info?.year ?? null,
       score: candidate.rating > 0 ? candidate.rating : null,
@@ -203,7 +205,8 @@ export async function getRecentMangaAdditions(limit = 12): Promise<MangaRecommen
     return {
       slug: entry.slug,
       titre: candidate.title,
-      affiche: covers[entry.slug] ?? candidate.info?.affiche ?? entry.affiche ?? null,
+      affiche: covers[entry.slug] ?? mangaTmdbPoster(candidate.info, entry.affiche),
+      fallbackAffiche: mangaTmdbPoster(candidate.info, entry.affiche),
       type: displayType(entry),
       year: candidate.info?.year ?? null,
       score: candidate.rating || null,

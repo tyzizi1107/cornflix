@@ -8,7 +8,7 @@ import { getActiveAnnouncements } from "@/lib/announcements";
 import { cn, formatDate } from "@/lib/utils";
 
 export const metadata: Metadata = {
-  title: "CornFlix",
+  title: "Annonces · CornFlix",
   description: "Toutes les annonces et informations importantes d'CornFlix.",
 };
 

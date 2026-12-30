@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { LegalLink } from "@/components/legal/legal-dialog";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Field, inputClass } from "@/components/auth/login-form";
 import { useAuth } from "@/components/auth/auth-provider";
 import { CheckIcon, EyeIcon, EyeOffIcon } from "@/components/icons";
@@ -23,6 +23,7 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
   const [confirm, setConfirm] = useState("");
   const [accepted, setAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const website = useRef<HTMLInputElement>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +50,7 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
       const response = await fetch("/api/authentification/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password, acceptTerms: accepted }),
+        body: JSON.stringify({ name, email, password, acceptTerms: accepted, website: website.current?.value ?? "" }),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         error?: string;
@@ -76,6 +77,9 @@ export function RegisterForm({ nextPath }: { nextPath: string }) {
 
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
+      <div className="absolute -left-[9999px] h-px w-px overflow-hidden" aria-hidden="true">
+        <label>Site web<input ref={website} type="text" tabIndex={-1} autoComplete="off" /></label>
+      </div>
       {message && (
         <div
           role="alert"

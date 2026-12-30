@@ -17,3 +17,5 @@ coverage/
 /cornflix old/
 
 .next-benchmark/
+
+.next-resume-test/

@@ -34,9 +34,10 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-benchmark/types/**/*.ts",
+    ".next-resume-test/types/**/*.ts",
     ".next/types/**/*.ts",
-    "next-env.d.ts",
-    ".next-benchmark/types/**/*.ts"
+    "next-env.d.ts"
   ],
   "exclude": [
     "node_modules",

@@ -5,7 +5,7 @@ import { siteCatalogueEntries, type CatalogueEntry } from "./catalogue-plan";
 import { imageUrl, tmdbTry } from "./tmdb";
 import { logSyncTitles, syncEvent, syncStep } from "./sync-progress";
 import { fetchText } from "./http";
-import { MANGA_SCAN_ORIGIN, mangaFirstChapterImage } from "./manga-pages";
+import { MANGA_SCAN_ORIGIN, mangaCoverDisplayUrl, mangaFirstChapterImage } from "./manga-pages";
 import { loadMangaCovers } from "./manga-covers";
 import { getMangaScanMeta } from "./mangas";
 import { parseAnimeSamaPlanning, type PlanningCalendarItem } from "./manga-calendar-source";
@@ -231,7 +231,7 @@ async function applyCalendarMangaCovers(days: CalendarDay[], resolveMissing = fa
     if (!entry.mangaSlug) return entry;
     // Ne jamais réutiliser une affiche publicitaire ou TMDB pour un chapitre.
     const previousCover = entry.affiche?.startsWith(`${MANGA_SCAN_ORIGIN}/s2/scans/`) ? entry.affiche : null;
-    return { ...entry, affiche: coverFor(entry) ?? previousCover, time: null, startMinutes: Number.MAX_SAFE_INTEGER };
+    return { ...entry, affiche: mangaCoverDisplayUrl(coverFor(entry) ?? previousCover), time: null, startMinutes: Number.MAX_SAFE_INTEGER };
   };
   return days.map(day => ({ ...day, vo: day.vo.map(decorate), vf: day.vf.map(decorate) }));
 }

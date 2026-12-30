@@ -1,0 +1,120 @@
+.footer {
+  border-top: 1px solid var(--color-line);
+  background: var(--color-bg-soft);
+  color: var(--color-ink);
+}
+
+.container {
+  max-width: 1480px;
+  margin-inline: auto;
+  padding: 48px 40px 24px;
+}
+
+.main {
+  display: grid;
+  grid-template-columns: minmax(255px, 320px) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(32px, 5vw, 80px);
+}
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  border-radius: 4px;
+}
+
+:global(html[data-theme="light"]) .logo {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #171415;
+}
+
+.description {
+  margin-top: 16px;
+  max-width: 265px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.navigation {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 28px;
+  padding-top: 6px;
+}
+
+.column { min-width: 0; }
+
+.column h2 {
+  margin-bottom: 15px;
+  color: var(--color-brand-2);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.column ul {
+  display: grid;
+  gap: 11px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link {
+  display: inline-block;
+  max-width: 100%;
+  background: none;
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  text-decoration: none;
+  transition: color 160ms ease;
+}
+
+.link:hover, .credit:hover {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-top: 38px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-line);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.credit { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
+@media (max-width: 1150px) {
+  .main { grid-template-columns: minmax(235px, 290px) minmax(0, 1fr); gap: 36px; }
+  .navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 32px; }
+}
+
+@media (max-width: 720px) {
+  .container { padding: 32px 22px 24px; }
+  .main { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .description { max-width: 100%; }
+  .navigation { padding-top: 0; gap: 28px 22px; }
+  .bottom { margin-top: 30px; align-items: start; flex-direction: column; }
+}
+
+@media (max-width: 480px) {
+  .link { padding-block: 2px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link { transition: none; }
+}

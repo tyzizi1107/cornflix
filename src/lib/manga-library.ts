@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
+import type { ProgressBootstrap } from "./library";
+import { mergeResumeProgress } from "./resume-progress-merge.mjs";
 import {
   mangaProgressDepuisApi,
   mangaProgressVersApi,
@@ -138,17 +140,25 @@ async function syncFromCloud(scope: string = lastScope) {
   cloudSyncInFlight = true;
   try {
     const response = await fetch("/api/bibliotheque/mangas", { cache: "no-store" });
+    if (scope !== lastScope) return;
     if (response.status === 401) {
       cloudSyncEnabled = false;
       return;
     }
     if (!response.ok) return;
     if (scope !== lastScope || scope === ANON_SCOPE) return;
-    cloudSyncEnabled = true;
-    const data = await response.json() as {
-      progression?: unknown;
-      progressionSupprimeeLe?: unknown;
-    };
+    const data = await response.json() as ProgressBootstrap;
+    if (scope === lastScope) mergeCloudProgress(scope, data);
+  } catch {
+    /* La progression locale reste disponible hors ligne. */
+  } finally {
+    cloudSyncInFlight = false;
+  }
+}
+
+function mergeCloudProgress(scope: string, data: ProgressBootstrap) {
+  if (scope !== lastScope || scope === ANON_SCOPE) return;
+  cloudSyncEnabled = true;
     const remote = mangaProgressDepuisApi(data.progression);
     const clearedAt = data.progressionSupprimeeLe && typeof data.progressionSupprimeeLe === "object"
       ? Object.fromEntries(
@@ -158,28 +168,9 @@ async function syncFromCloud(scope: string = lastScope) {
         )
       : {};
     const local = current();
-    const merged: Record<string, MangaProgressEntry> = { ...remote };
-
-    for (const [slug, entry] of Object.entries(local.progress)) {
-      if ((clearedAt[slug] ?? 0) >= entry.updatedAt) {
-        delete merged[slug];
-        continue;
-      }
-      const remoteEntry = remote[slug];
-      if (!remoteEntry || entry.updatedAt > remoteEntry.updatedAt) {
-        merged[slug] = entry;
-        pushMangaProgress(entry);
-      }
-    }
-
-    if (JSON.stringify(merged) !== JSON.stringify(local.progress)) {
-      commit({ progress: merged });
-    }
-  } catch {
-    /* La progression locale reste disponible hors ligne. */
-  } finally {
-    cloudSyncInFlight = false;
-  }
+    const { merged, pending } = mergeResumeProgress(local.progress, remote, clearedAt);
+    for (const [, entry] of pending) pushMangaProgress(entry);
+    if (JSON.stringify(merged) !== JSON.stringify(local.progress)) commit({ progress: merged });
 }
 
 export function subscribe(listener: () => void): () => void {
@@ -206,20 +197,23 @@ export function subscribe(listener: () => void): () => void {
 }
 
 /** Bascule le store manga sur un compte (ou sur le visiteur anonyme si null). */
-export function setMangaLibraryScope(userId: string | null): void {
+export function setMangaLibraryScope(userId: string | null, bootstrap?: ProgressBootstrap): void {
   const scope = userId ?? ANON_SCOPE;
-  if (scope === lastScope) return;
-  for (const timer of pushTimers.values()) window.clearTimeout(timer);
-  pushTimers.clear();
-  lastScope = scope;
-  cache = readStorage(scope);
-  snapshot = JSON.stringify(cache);
-  cloudSyncEnabled = false;
-  emit();
-  if (scope !== ANON_SCOPE) {
+  if (scope !== lastScope) {
+    for (const timer of pushTimers.values()) window.clearTimeout(timer);
+    pushTimers.clear();
+    lastScope = scope;
+    cache = readStorage(scope);
+    snapshot = JSON.stringify(cache);
+    cloudSyncEnabled = false;
     syncedScopes.delete(scope);
-    syncForScope(scope);
+    emit();
   }
+  if (scope === ANON_SCOPE) return;
+  if (bootstrap) {
+    syncedScopes.add(scope);
+    mergeCloudProgress(scope, bootstrap);
+  } else syncForScope(scope);
 }
 
 export function getSnapshot(): string {

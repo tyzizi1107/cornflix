@@ -19,6 +19,7 @@ export type UserDoc = {
     season: string;
     seasonName?: string;
     episode: number;
+    watchEpisode?: number;
     language: "vostfr" | "vf";
     updatedAt: number;
     /** Position de lecture (secondes). */

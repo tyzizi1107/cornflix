@@ -66,7 +66,9 @@ export function AnimeDetailHero({
     : 0;
   const count = seasons.reduce((sum, item) => sum + item.episodes.length, 0);
   useEffect(() => {
-    if (!target || loading) return;
+    // Le hero d’accueil défile tout seul : aucune compilation de lecteur
+    // tant que le visiteur n’a pas choisi un programme.
+    if (!target || loading || featuredHref) return;
     const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (network?.saveData || network?.effectiveType?.includes("2g")) return;
     const timer = window.setTimeout(() => {
@@ -74,7 +76,7 @@ export function AnimeDetailHero({
       router.prefetch(target, { kind: PrefetchKind.FULL });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [target, loading, router]);
+  }, [target, loading, router, featuredHref]);
 
   const heading = logo ? (
     <img
@@ -191,6 +193,7 @@ export function AnimeDetailHero({
               {target ? (
                 <Link
                   href={target}
+                  prefetch={featuredHref ? false : undefined}
                   data-watch-position={position}
                   onClick={() => {
                     performance.mark("cornflix:watch-click");

@@ -1136,18 +1136,18 @@ export async function getSummariesByIds(ids: string[]): Promise<AnimeSummary[]> 
   const unique = [...new Set(ids.map(id => id.trim()).filter(Boolean))];
   if (!unique.length) return [];
   const local = new Map<string, AnimeSummary>();
-  try {
+  {
     const collection = await catalogueCollection();
     const docs = await collection.find(
       withCatalogueVisibility({ id: { $in: unique } }, await loadCatalogueExclusions()),
-      { projection: { seasons: 0, miawSeasons: 0, cast: 0 } },
+      { projection: { seasons: 0, miawSeasons: 0, franimeSeasons: 0, cast: 0, "adminOverride.episodes": 0 } },
     ).toArray();
     for (const doc of docs) {
       if (doc.title) {
         local.set(doc.id, { ...summaryFromDocument(doc), id: doc.id });
       }
     }
-  } catch { /* TMDB reste disponible en secours */ }
+  }
   const summaries = unique.map(id => local.get(id) ?? null);
   const present = summaries.filter((item): item is AnimeSummary => item !== null);
   return filterAvailable(present);

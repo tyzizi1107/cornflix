@@ -7,6 +7,7 @@ import type { RecentEpisode } from "@/lib/animes";
 import type { AnimeSummary } from "@/lib/anime-types";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLibrary } from "@/lib/library";
+import { useAdminNotices } from "./use-admin-notices";
 
 const DISMISSED_KEY = "animevision.dismissed-announcements";
 
@@ -18,12 +19,13 @@ type AnnouncementsState = {
   dismissed: string[];
   dismiss: (id: string) => void;
   refresh: () => Promise<void>;
+  refreshAdminNotices: () => Promise<void>;
   testNotifications: () => void;
 };
 
 export type SiteNotice = {
   id: string;
-  kind: "announcement" | "episode" | "monthly" | "test";
+  kind: "announcement" | "episode" | "monthly" | "test" | "adminDmca";
   title: string;
   body: string;
   href?: string;
@@ -97,6 +99,7 @@ function readDismissed(key: string): string[] {
 
 export function AnnouncementsProvider({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const { notices: adminNotices, refresh: refreshAdminNotices } = useAdminNotices(!loading && user?.role === "admin" ? user.id : null);
   const key = DISMISSED_KEY + "." + (user?.id ?? "guest");
   const [loadedKey, setLoadedKey] = useState("");
   const generation = useRef(0);
@@ -200,7 +203,10 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   }, []);
 
   const notices = useMemo<SiteNotice[]>(() => {
-    const result: SiteNotice[] = [];
+    // Alertes administratives prioritaires et indépendantes des préférences
+    // d’annonces publiques. Le compte courant doit toujours être admin.
+    const result: SiteNotice[] = user?.role === "admin" && !loading && loadedKey === key
+      ? adminNotices.filter(notice => !dismissed.includes(notice.id)) : [];
     if (!user || user.preferences.notifications.announcements) {
       result.push(...announcements
         .filter((item) => item.active && !dismissed.includes(item.id))
@@ -245,11 +251,11 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
       });
     }
     return result;
-  }, [announcements, dismissed, episodes, recentAnime, user, watchlist]);
+  }, [adminNotices, announcements, dismissed, episodes, recentAnime, user, watchlist, loading, loadedKey, key]);
 
   const value = useMemo<AnnouncementsState>(
-    () => ({ announcements, notices, testNotice, ready: ready && !loading && loadedKey === key, dismissed, dismiss, refresh, testNotifications }),
-    [key, loadedKey, loading, announcements, notices, testNotice, ready, dismissed, dismiss, refresh, testNotifications],
+    () => ({ announcements, notices, testNotice, ready: ready && !loading && loadedKey === key, dismissed, dismiss, refresh, refreshAdminNotices, testNotifications }),
+    [key, loadedKey, loading, announcements, notices, testNotice, ready, dismissed, dismiss, refresh, refreshAdminNotices, testNotifications],
   );
 
   return (

@@ -7,29 +7,44 @@ import { AuthProvider } from "@/components/auth/auth-provider";
 import { RoutePreloader } from "@/components/route-preloader";
 import { LegalDialog } from "@/components/legal/legal-dialog";
 import { SiteChrome } from "@/components/site-chrome";
+import { InitialLoadingScreen } from "@/components/initial-loading-screen";
+import { SPLASH_BOOT_SCRIPT } from "@/components/splash-boot";
+import { DevToolsWarning } from "@/components/devtools-warning";
+import { CookieConsent } from "@/components/cookie-consent";
+import { SiteAnalytics } from "@/components/site-analytics";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL, SOCIAL_IMAGE } from "@/lib/site";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("http://localhost:3000"),
-  title: {
-    default: "CornFlix",
-    template: "%s",
-  },
-  description:
-    "Catalogue d'animes, lecteur HD, reprise de lecture et liste personnelle. Projet de démonstration CornFlix.",
-  applicationName: "CornFlix",
+  metadataBase: new URL(SITE_URL),
+  title: "CornFlix — Films, séries, animes et mangas à regarder en streaming",
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
   manifest: "/manifest.json",
-  keywords: ["anime", "streaming", "animes", "catalogue", "lecteur vidéo"],
+  keywords: ["anime", "streaming", "animes", "films", "séries", "mangas", "catalogue", "lecteur vidéo"],
+  alternates: { canonical: "/" },
+  robots: { index: true, follow: true },
   icons: {
-    icon: [{ url: "/images/cornflix-logo.png", type: "image/png" }],
-    apple: [{ url: "/images/cornflix-logo.png", type: "image/png" }],
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/images/icon-192.png", type: "image/png", sizes: "192x192" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" }],
   },
   openGraph: {
     type: "website",
     locale: "fr_FR",
-    siteName: "CornFlix",
-    title: "CornFlix — Animes en streaming",
-    description: "Catalogue d'animes, lecteur HD et reprise de lecture.",
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    title: "CornFlix — Films, séries, animes et mangas",
+    description: SITE_DESCRIPTION,
+    images: [SOCIAL_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "CornFlix — Films, séries, animes et mangas",
+    description: SITE_DESCRIPTION,
+    images: [SOCIAL_IMAGE],
   },
 };
 
@@ -43,8 +58,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fr" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} /></head>
       <body suppressHydrationWarning className="min-h-dvh bg-bg text-ink antialiased">
         <AuthProvider>
+          <InitialLoadingScreen />
           <Suspense fallback={null}><RoutePreloader /></Suspense>
           <AnnouncementsProvider>
             {/* En-tête, pied de page et navigation : masqués sur la page de
@@ -53,8 +70,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <AnnouncementToast />
             <AnnouncementImageViewer />
             <LegalDialog />
+            <CookieConsent />
+            <SiteAnalytics />
           </AnnouncementsProvider>
         </AuthProvider>
+        <DevToolsWarning />
       </body>
     </html>
   );

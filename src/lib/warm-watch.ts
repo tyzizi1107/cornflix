@@ -42,7 +42,9 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (network?.saveData || network?.effectiveType?.includes("2g") || options.shouldContinue?.() === false) return;
   const url = new URL(href, window.location.origin);
-  if (url.origin !== window.location.origin || document.hidden) return;
+  // La reprise non résolue peut utiliser un numéro absolu : ne pas préparer
+  // un autre épisode avant que le lecteur ne l'ait converti.
+  if (url.origin !== window.location.origin || document.hidden || url.searchParams.get("from") === "resume") return;
   let id = "";
   let slug = "";
   let episode = "";

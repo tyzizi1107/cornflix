@@ -7,6 +7,7 @@ import { seasonNumberFromSlug } from "@/lib/animes";
 import { hiddenIds } from "@/lib/availability";
 import { watchSourceDetail } from "@/lib/watch-data";
 import { seasonNumberOfSlug, watchKind, watchNumber, watchUrl, type WatchKind } from "@/lib/watch-url";
+import { resumeCatalogueEpisodeNumber } from "@/lib/resume-visuals.mjs";
 
 type PageProps = {
   params: Promise<{ segments: string[] }>;
@@ -94,7 +95,22 @@ export default async function WatchPage({ params, searchParams }: PageProps) {
     const season = seasonByNumber(anime, seasonNumber);
     if (!season && query.from === "recent") redirect(detailHref(anime.id, anime.type));
     if (!season) notFound();
-    const episode = season.episodes.find((item) => item.number === episodeNumber);
+    const direct = season.episodes.find(item => item.number === episodeNumber);
+    const absolute = season.episodes.find(item => item.absoluteNumber === episodeNumber);
+    // Les liens de catalogue existants restent relatifs. Si seul un numéro
+    // absolu correspond, il ouvre le même épisode (ex. S2 / 77).
+    let episode = direct ?? (actualKind === "anime" ? absolute : undefined);
+    if (query.from === "resume") {
+      const relative = resumeCatalogueEpisodeNumber(season.episodes, episodeNumber);
+      episode = (actualKind === "anime" ? absolute : undefined) ?? season.episodes.find(item => item.number === relative);
+      if (episode) {
+        const target = actualKind === "anime" ? episode.absoluteNumber ?? episode.number : episode.number;
+        const collision = actualKind === "anime" && season.episodes.some(item => item.number === target && item.number !== episode.number);
+        // Conserver le marqueur seulement si deux épisodes auraient le même
+        // numéro dans l'adresse : sinon l'URL absolue suffit à elle seule.
+        if (!collision || target !== episodeNumber) redirect(watchUrl(anime, season.slug, seasonNumber, target, id) + querySuffix({ ...query, from: collision ? "resume" : undefined }));
+      }
+    }
     if (!episode && query.from === "recent") redirect(detailHref(anime.id, anime.type));
     if (!episode) notFound();
 

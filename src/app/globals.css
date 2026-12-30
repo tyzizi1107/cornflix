@@ -939,3 +939,21 @@ body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display
 .player-settings-glass[data-glass-ready="true"] .player-settings-glass-tint {
   opacity: 1;
 }
+
+
+/* Évite d'afficher l'ancien écran pendant la navigation de blocage. */
+html.cornflix-devtools-leaving { background: #100e0f !important; }
+html.cornflix-devtools-leaving body { visibility: hidden !important; }
+
+
+/* L'écran d'arrivée est présent dès le premier HTML, sans bloquer la page
+   en cas d'échec d'hydratation (le script de démarrage a un délai maximal). */
+.av-splash { display: none; }
+html[data-splash] .av-splash {
+  position: fixed; inset: 0; z-index: 9999; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 20px; background: #080607;
+  color: #fffafa;
+}
+html[data-splash] { overflow: hidden; }
+.av-splash-spinner { width: 30px; height: 30px; border: 2px solid #ffffff24; border-top-color: #ec5260; border-radius: 50%; animation: av-spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .av-splash-spinner { animation: none; } }

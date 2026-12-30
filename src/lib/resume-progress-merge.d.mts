@@ -1,0 +1,1 @@
+export function mergeResumeProgress<T extends { updatedAt: number }>(local: Record<string, T>, remote: Record<string, T>, clearedAt?: Record<string, number>): { merged: Record<string, T>; pending: [string, T][] };

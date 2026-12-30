@@ -10,7 +10,7 @@ import { HeroBackdrop } from "@/components/hero-backdrop";
 import { ArrowLeftIcon, AlertTriangleIcon } from "@/components/icons";
 import { getMangaEntry, resolveMangaDisplayInfo, resolveMangaSelection } from "@/lib/mangas";
 import { detailHref } from "@/lib/anime-types";
-import { mangaFirstChapterImage } from "@/lib/manga-pages";
+import { mangaCoverDisplayUrl, mangaFirstChapterImage, mangaTmdbPoster } from "@/lib/manga-pages";
 
 export const dynamic = "force-dynamic";
 
@@ -58,7 +58,8 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
   const queryString = new URLSearchParams({ variant: selection.variant.key, lang: selection.lang.code });
   const retryQuery = new URLSearchParams({ retry: "1", ...(query.variant ? { variant: query.variant } : {}), ...(query.lang ? { lang: query.lang } : {}) });
   const titre = info?.titre ?? entry.titre;
-  const poster = mangaFirstChapterImage(meta) ?? info?.affiche ?? entry.affiche ?? meta?.affiche ?? null;
+  const fallbackPoster = mangaTmdbPoster(info, entry.affiche);
+  const poster = mangaCoverDisplayUrl(mangaFirstChapterImage(meta)) ?? fallbackPoster;
   const synopsis = info?.synopsis ?? meta?.synopsis ?? null;
   const chapters = meta?.chapters ?? [];
   const firstChapter = chapters[0];
@@ -79,7 +80,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
           </Link>
           <div className="mt-8 grid items-end gap-7 md:grid-cols-[200px_minmax(0,1fr)] lg:grid-cols-[245px_minmax(0,1fr)] lg:gap-10">
             <div className="aspect-[2/3] w-40 overflow-hidden rounded-2xl border border-white/15 bg-panel shadow-2xl md:w-full">
-              <PosterImage src={poster} alt={titre} />
+              <PosterImage src={poster} fallbackSrc={fallbackPoster} alt={titre} />
             </div>
             <div className="min-w-0 max-w-3xl">
               <h1 className="font-display text-4xl font-bold tracking-tight sm:text-5xl lg:text-6xl">{titre}</h1>
