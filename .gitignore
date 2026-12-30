@@ -9,6 +9,10 @@ coverage/
 *.tsbuildinfo
 .cache/catalogue-entries.json
 .cache/catalogue-browser.json
+.cache/catalogue-import.pid
+.cache/catalogue-import-*.log
+.cache/catalogue-import-current.logpath
+/data/account-avatars/
 /data/media/
 /cornflix old/
 
