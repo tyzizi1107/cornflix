@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { SearchSelect } from "@/components/search-select";
+import { useAuth } from "@/components/auth/auth-provider";
+import { distinctDiscovery } from "@/lib/search-recommendations";
 import { ChevronRightIcon, CalendarIcon, GridIcon, CloseIcon, SearchIcon } from "@/components/icons";
 import { TitlePoster } from "@/components/title-poster";
 import { PosterImage } from "@/components/poster-image";
@@ -64,6 +66,7 @@ function writeRecent(list: string[]) {
 }
 
 type Results = { hits: Hit[]; total: number; genres: string[]; years: string[] };
+type Recommendations = { because: { title: string; hits: Hit[] } | null; random: Hit[] };
 const cache = new Map<string, { at: number; data: Results }>();
 const TRENDS_TTL = 5 * 60_000;
 let trendsCache: { at: number; hits: Hit[]; tracked: boolean } | null = null;
@@ -80,15 +83,17 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const { progress } = useLibrary();
+  const { user, loading: authLoading } = useAuth();
   const [query, setQuery] = useState(initialQuery);
   const [kind, setKind] = useState<Filter>("tout");
   const [genre, setGenre] = useState("");
   const [year, setYear] = useState("");
   const [sort, setSort] = useState("populaire");
   const [expanded, setExpanded] = useState(false);
-  const [recent, setRecent] = useState(readRecent);
+  const [recent, setRecent] = useState<string[]>([]);
   const [trends, setTrends] = useState<Hit[] | null>(null);
   const [tracked, setTracked] = useState(false);
+  const [recommendations, setRecommendations] = useState<{ key: string; data: Recommendations } | null>(null);
   const [cursor, setCursor] = useState(-1);
   const [response, setResponse] = useState<{ key: string; data?: Results }>();
   const [retry, setRetry] = useState(0);
@@ -99,13 +104,24 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
   if (year) params.set("year", year);
   const key = searching ? params.toString() : "";
   const result = response?.key === key ? response.data : undefined;
-  const hits = searching ? (result?.hits ?? []) : (trends ?? []);
+  const watchedKey = user && !authLoading
+    ? Object.entries(progress)
+        .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+        .slice(0, 100)
+        .map(([id]) => id).join(",")
+    : "";
+  const recommendationsKey = `${user?.id ?? "guest"}:${watchedKey}`;
+  const discovery = recommendations?.key === recommendationsKey ? recommendations.data : null;
+  const sections = distinctDiscovery(trends ?? [], discovery?.because?.hits ?? [], discovery?.random ?? []);
+  const hits = searching ? (result?.hits ?? []) : [...sections.popular, ...sections.personal, ...sections.random];
+  const visibleKey = searching ? key : hits.map(hit => hit.id).join(",");
   const filtered = Boolean(genre || year || kind !== "tout" || sort !== "populaire");
 
   useEffect(() => {
     const node = dialog.current!;
     const previous = document.body.style.overflow;
     node.showModal();
+    setRecent(readRecent());
     document.body.style.overflow = "hidden";
     input.current?.focus();
     return () => {
@@ -137,6 +153,31 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
     return () => abort.abort();
   }, []);
 
+  // Le catalogue n'est pas téléchargé dans le navigateur. Les deux nouvelles
+  // sections se chargent en parallèle des tendances, une fois par ouverture.
+  useEffect(() => {
+    if (authLoading) return;
+    const abort = new AbortController();
+    fetch("/api/recherche/recommandations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ watchedIds: watchedKey ? watchedKey.split(",") : [] }),
+      signal: abort.signal,
+      cache: "no-store",
+    }).then(res => res.ok ? res.json() as Promise<Recommendations> : null)
+      .then(data => {
+        if (!abort.signal.aborted) setRecommendations({
+          key: recommendationsKey, data: data ?? { because: null, random: [] },
+        });
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setRecommendations({ key: recommendationsKey, data: { because: null, random: [] } });
+      });
+    return () => abort.abort();
+  }, [authLoading, watchedKey, recommendationsKey]);
+
+  useEffect(() => { setCursor(-1); }, [visibleKey]);
+
   useEffect(() => {
     setCursor(-1);
     list.current?.scrollTo(0, 0);
@@ -167,7 +208,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
   }, [key, retry]);
 
   useEffect(() => {
-    if (cursor >= 0) list.current?.querySelectorAll("[data-result]")[cursor]?.scrollIntoView({ block: "nearest" });
+    if (cursor >= 0) list.current?.querySelectorAll("[data-result]")[cursor]?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [cursor]);
 
   function history(next: string[]) {
@@ -263,7 +304,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
                 return;
               }
               event.preventDefault();
-              const grid = list.current?.querySelector("[data-result]")?.closest("ul");
+              const grid = list.current?.querySelectorAll("[data-result]")[Math.max(0, cursor)]?.closest("ul");
               const columns = grid ? getComputedStyle(grid).gridTemplateColumns.split(" ").length : 1;
               const step = horizontal ? 1 : columns;
               const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
@@ -317,47 +358,36 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
                   </div>
                 </section>
               )}
-              <section className="pt-6" aria-label="Suggestions">
-                <h2 className="mb-4 font-display text-xl font-bold">
-                  {tracked ? "Les plus recherchés" : "À découvrir"}
-                </h2>
-                {trends && !hits.length && (
-                  <button onClick={catalogue} aria-label="Explorer le catalogue" title="Explorer le catalogue" className="grid size-10 place-items-center rounded-full bg-brand text-white">
-                    <ChevronRightIcon className="size-5" />
-                  </button>
-                )}
-                <ul className="grid grid-cols-2 gap-3 sm:grid-cols-5 sm:gap-4">
-                  {!trends &&
-                    Array.from({ length: 5 }, (_, i) => (
-                      <li key={i} className="aspect-[2/3] rounded-xl bg-black" />
-                    ))}
-                  {hits.map((hit, i) => (
-                    <li key={hit.id} className="min-w-0">
-                      <button
-                        data-result
-                        data-prefetch-href={detailHref(hit.id, hit.type)} onClick={() => open(hit)}
-                        className={cn("group w-full rounded-xl text-left", cursor === i && "ring-2 ring-brand")}
-                      >
-                        <div className="relative aspect-[2/3] overflow-hidden rounded-xl">
-                          <PosterImage
-                            src={thumbnail(hit.poster, 342)}
-                            alt={hit.title}
-                            className="transition group-hover:scale-105"
-                          />
-                          <span className="home-rank-number" aria-hidden="true">
-                            {i + 1}
-                          </span>
-                        </div>
-                        <p className="mt-2 truncate text-sm font-bold group-hover:text-brand-2">{hit.title}</p>
-                        <p className="mt-1 text-xs text-muted">
-                          {typeLabel(hit.type)}
-                          {hit.year ? " · " + hit.year : ""}
-                        </p>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+              <DiscoverySection
+                title={tracked ? "Les plus populaires" : "Les mieux notés"}
+                hits={sections.popular}
+                loading={!trends}
+                ranking
+                cursor={cursor}
+                onOpen={open}
+              />
+              {trends && !sections.popular.length && (
+                <button onClick={catalogue} aria-label="Explorer le catalogue" title="Explorer le catalogue" className="mt-4 grid size-10 place-items-center rounded-full bg-brand text-white">
+                  <ChevronRightIcon className="size-5" />
+                </button>
+              )}
+              {discovery?.because && sections.personal.length > 0 && (
+                <DiscoverySection
+                  title={`Parce que vous avez regardé « ${discovery.because.title} »`}
+                  hits={sections.personal}
+                  cursor={cursor - sections.popular.length}
+                  onOpen={open}
+                />
+              )}
+              {(!discovery || sections.random.length > 0) && (
+                <DiscoverySection
+                  title="Recommandations aléatoires"
+                  hits={sections.random}
+                  loading={!discovery}
+                  cursor={cursor - sections.popular.length - sections.personal.length}
+                  onOpen={open}
+                />
+              )}
             </>
           ) : (
             <>
@@ -510,5 +540,51 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
         </div>
       </div>
     </dialog>
+  );
+}
+
+function DiscoverySection({ title, hits, cursor, onOpen, ranking = false, loading = false }: {
+  title: string;
+  hits: Hit[];
+  cursor: number;
+  onOpen: (hit: Hit) => void;
+  ranking?: boolean;
+  loading?: boolean;
+}) {
+  return (
+    <section className="pt-6" aria-label={title}>
+      <h2 className="mb-4 break-words font-display text-xl font-bold">{title}</h2>
+      <ul className="no-scrollbar -mx-1 grid auto-cols-[44%] grid-flow-col grid-rows-1 gap-3 overflow-x-auto px-1 py-1 snap-x snap-mandatory sm:mx-0 sm:auto-cols-auto sm:grid-flow-row sm:grid-cols-5 sm:grid-rows-none sm:gap-4 sm:overflow-visible sm:px-0">
+        {loading && Array.from({ length: 5 }, (_, i) => (
+          <li key={i} aria-hidden="true" className="aspect-[2/3] rounded-xl bg-black" />
+        ))}
+        {hits.map((hit, i) => (
+          <li key={hit.id} className="min-w-0 snap-start">
+            <button
+              data-result
+              aria-label={hit.title}
+              data-prefetch-href={detailHref(hit.id, hit.type)}
+              onClick={() => onOpen(hit)}
+              title={hit.title}
+              className={cn("group w-full rounded-xl text-left focus-visible:ring-2 focus-visible:ring-brand", cursor === i && "ring-2 ring-brand")}
+            >
+              <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel group-hover:border-brand/70">
+                <PosterImage
+                  src={thumbnail(hit.poster, 342)}
+                  alt={hit.title}
+                  sizes="(max-width: 640px) 44vw, 160px"
+                  className="motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-105"
+                />
+                {ranking && <span className="home-rank-number" aria-hidden="true">{i + 1}</span>}
+              </div>
+              <p className="mt-2 truncate text-sm font-bold group-hover:text-brand-2">{hit.title}</p>
+              <p className="mt-1 truncate text-xs text-muted">
+                {typeLabel(hit.type)}{hit.year ? " · " + hit.year : ""}
+              </p>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

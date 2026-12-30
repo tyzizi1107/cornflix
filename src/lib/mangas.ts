@@ -1094,6 +1094,28 @@ async function refreshMangaCatalogue(force = false): Promise<MangaCatalogueRefre
   return listRefreshInflight;
 }
 
+/** Ajoute seulement les nouvelles fiches de la rubrique publique, sans
+ * relancer le parcours intégral des sitemaps. Même variante de secours que
+ * buildMangas(), mais uniquement avec une langue indiquée par la carte. */
+export async function registerRecentMangas(cards: Array<{slug:string; title:string; poster:string|null; langs:string[]}>): Promise<MangaEntry[]> {
+  if (listRefreshInflight) await listRefreshInflight.catch(() => undefined);
+  const stored = await readStoredList();
+  if (!stored) return listCache?.value ?? []; // Ne pas réécrire une liste dont la lecture a échoué.
+  const previous = stored.value;
+  const known = new Set(previous.map(entry => entry.slug));
+  const incoming = cards.filter(card => !known.has(card.slug) && card.langs.length)
+    .map(card => ({
+      slug: card.slug, titre: card.title, affiche: thumbUrl(card.poster ?? undefined, card.slug),
+      variants: [{ key: "scan", label: variantLabel("scan"), langs: card.langs.map(code => ({ code, label: langLabel(code) })) }],
+    }));
+  if (!incoming.length) return previous;
+  const at = Date.now();
+  const merged = mergeMangaCatalogue(previous, incoming, at);
+  listCache = { at, value: merged };
+  await writeStoredList(merged, at);
+  return merged;
+}
+
 /** Lecture publique locale uniquement : la synchronisation admin importe les mangas. */
 export async function listMangas(): Promise<MangaEntry[]> {
   const stored = await readStoredList();

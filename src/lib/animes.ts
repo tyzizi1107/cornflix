@@ -1126,6 +1126,9 @@ async function detailFromLocalDocument(
     episodeCount: seasons.reduce((sum, season) => sum + season.episodes.length, 0),
     languages: availableLanguages(seasons),
     absoluteEpisode: absoluteEpisodeResolver(seasons),
+    // Identifiant IMDb de la fiche locale : sans lui, IntroDB n'était jamais
+    // interrogé pour les fiches ajoutées à la main sans identifiant TMDB.
+    imdbId: text(document.imdbId) || null,
   };
 }
 

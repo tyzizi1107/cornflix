@@ -264,6 +264,34 @@ async function enrichEntry(db:Db,row:Inventory){
   } finally {unlock();}
 }
 
+/** Découverte ciblée des nouvelles œuvres visibles sur l'accueil. Les fiches
+ * Miaw avec ID TMDB sont créées immédiatement ; les autres passent par la
+ * correspondance exacte existante, sans relancer l'import massif. */
+export async function importRecentVideoMetadata(entries: SourceEntry[]) {
+  if (!entries.length) return;
+  const db = await getDb();
+  // inventoryUpsert applique les dates par fournisseur : ne pas mélanger les lots.
+  for (const source of [...new Set(entries.map(entry => entry.source))]) {
+    await inventoryUpsert(db, entries.filter(entry => entry.source === source));
+  }
+  const inventory = scopedCollection<Inventory>(db, COLLECTIONS.catalogue, KINDS.catalogueImport);
+  const ids = entries.map(entryKey);
+  let processed = 0;
+  // Traiter toutes les fiches du lot par paquets de 4, jusqu'à épuisement.
+  while (processed < entries.length) {
+    const rows = await inventory.find({
+      _id: { $in: ids }, status: { $in: ["pending", "unmatched"] },
+      retryAt: { $lte: new Date() },
+    }).limit(4).toArray();
+    if (!rows.length) break;
+    processed += rows.length;
+    await Promise.allSettled(rows.map(async row => {
+      try { await enrichEntry(db, row); }
+      catch { await inventory.updateOne({ _id: row._id }, { $set: { retryAt: new Date(Date.now() + 10 * 60_000) } }); }
+    }));
+  }
+}
+
 export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise<void>):Promise<CatalogueImportResult>{
   getTmdbApiKey(); // Échec explicite avant toute découverte si la clé manque.
   const db=await getDb(), states=scopedCollection<State>(db, COLLECTIONS.accueil, KINDS.veille), inventory=scopedCollection<Inventory>(db, COLLECTIONS.catalogue, KINDS.catalogueImport);

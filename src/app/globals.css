@@ -790,7 +790,9 @@ body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display
   transition: background .18s ease, transform .18s ease;
 }
 .player-glass-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, .28);
+  background: #fff;
+  color: #df1629;
+  border-color: #fff;
 }
 .player-glass-button:active:not(:disabled) {
   transform: scale(.96);
@@ -873,7 +875,7 @@ body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display
   }
 }
 
-/* Raccourcis d'épisode : capsules assorties aux commandes translucides du lecteur. */
+/* Raccourcis d'épisode : même vitrage que les panneaux du lecteur. */
 .player-episode-action {
   display: inline-flex;
   min-height: 44px;
@@ -882,27 +884,24 @@ body:has([data-pending-page]) :is(#mobile-nav-panel, .mobile-nav-veil) { display
   justify-content: center;
   gap: .65rem;
   padding: .65rem 1rem;
-  border: 1px solid rgba(255,255,255,.32);
+  border: 1px solid rgba(255,255,255,.58);
   border-radius: 9999px;
-  background: rgba(15, 13, 14, .8);
+  background: rgba(255,255,255,.16);
   color: #fff;
   font-size: .8125rem;
   font-weight: 600;
   line-height: 1.15;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  box-shadow: 0 2px 6px rgba(0,0,0,.14);
   transition: background .18s ease, color .18s ease, border-color .18s ease, transform .18s ease;
-}
-.player-episode-action-next {
-  background: var(--color-brand);
-  border-color: var(--color-brand);
 }
 .player-episode-action:hover:not(:disabled) {
   background: #fff;
-  color: var(--color-brand);
+  color: #df1629;
   border-color: #fff;
 }
-.player-episode-action:active:not(:disabled) { transform: scale(.97); }
+.player-episode-action:active:not(:disabled) { transform: scale(.96); }
 .player-episode-action:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 .player-episode-action:disabled { opacity: .5; cursor: not-allowed; }
 @media (max-width: 460px) {

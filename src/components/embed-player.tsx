@@ -18,6 +18,7 @@ import { readSharedStreams, recentStreams, rememberStreams, streamCacheKey, type
 import { preparedHlsLoader, prepareVideo } from "@/lib/prepared-video";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type Hls from "hls.js";
+import { fetchPreferredIntroSegments } from "@/lib/introdb-client.mjs";
 import { LANGUAGE_LABELS, type AnimeLanguage, detailHref } from "@/lib/anime-types";
 import { bestQualityPixels, orderStreams } from "@/lib/providers/stream-order";
 import { warmWatch } from "@/lib/warm-watch";
@@ -59,6 +60,7 @@ type Props = {
   animeId: string;
   /** Identifiant IMDb : repères d'ouverture et de générique (IntroDB). */
   imdbId?: string | null;
+  tmdbId?: number | null;
   title: string;
   seasonSlug: string;
   seasonName: string;
@@ -199,6 +201,8 @@ function EpisodePlayer({
   openParty = false,
   animeId,
   imdbId,
+  tmdbId,
+  episodeRuntimeMinutes,
   title,
   seasonSlug,
   seasonName,
@@ -757,53 +761,44 @@ function EpisodePlayer({
   const [markers, setMarkers] = useState<{ opening: number; ending: number }>({ opening: 90, ending: 90 });
 
   /**
-   * Vrais repères, demandés à IntroDB (`/api/introdb?imdb=…`) : l'ouverture
-   * (quand le générique est fini) et le générique de fin, épisode par épisode.
-   * Vérifié : One Piece S1E1 → ouverture 28,8 s → 118,8 s, générique 1382 s.
+   * Numéro d'épisode DANS la saison, base 1 : One Piece S23E1 (numéro TMDB
+   * 1156) → 1. C'est la numérotation du secours IntroDB.app.
    */
+  const fallbackEpisodeNumber = useMemo(() => {
+    const position = episodes.findIndex((item) => item.number === seasonEpisodeNumber);
+    return position >= 0 ? position + 1 : seasonEpisodeNumber;
+  }, [episodes, seasonEpisodeNumber]);
+
+  // TheIntroDB v4 en premier, IntroDB.app pour compléter les segments absents.
+  // Les coordonnées TMDB utilisent le numéro DANS la saison (pas l'absolu).
+  const runtimeSeconds = episodeRuntimeMinutes ? episodeRuntimeMinutes * 60 : null;
+  // La durée TMDB suffit généralement. Si le montage réellement lu diffère
+  // nettement, rechercher les repères de cette version plutôt que de l'autre.
+  const markerDuration = Number.isFinite(duration) && duration > 0
+    && (!runtimeSeconds || Math.abs(duration - runtimeSeconds) > 60)
+    ? Math.round(duration) : runtimeSeconds;
   useEffect(() => {
-    if (!imdbId) return;
-    let alive = true;
-    const query = new URLSearchParams({ imdb: imdbId });
-    if (!seasonSlug || seasonSlug === "film") query.set("movie", "1");
-    else {
-      query.set("season", String(seasonNumber));
-      query.set("episode", String(episodeNumber));
-    }
-    fetch(`/api/introdb?${query.toString()}`)
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data: { intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null } | null) => {
-        if (!alive) return;
-        if (!data) { setIntroRange(null); setOutroRange(null); return; }
-        const opening = Number(data.intro?.end);
-        const introStart = Number(data.intro?.start);
-        const outro = Number(data.outro?.start);
-        const outroEnd = Number(data.outro?.end);
-        // « Passer l'intro » n'a de sens qu'avec une VRAIE ouverture : sans
-        // repère IntroDB, on n'affiche rien plutôt qu'un bouton au hasard.
-        if (Number.isFinite(introStart) && Number.isFinite(opening) && opening > introStart + 5) {
-          setIntroRange({ start: introStart, end: opening });
-        } else {
-          setIntroRange(null);
-        }
-        // Repère bleu du générique de fin sur la barre de progression.
-        if (Number.isFinite(outro) && Number.isFinite(outroEnd) && outro > 0 && outroEnd > outro) {
-          setOutroRange({ start: outro, end: outroEnd });
-          introOutroRef.current = true;
-        } else {
-          setOutroRange(null);
-        }
-        setMarkers((current) => ({
-          opening: Number.isFinite(opening) && opening > 5 ? Math.round(opening) : current.opening,
-          // `ending` = la position où le générique de fin COMMENCE.
-          ending: Number.isFinite(outro) && outro > 0 ? Math.round(outro) : current.ending,
-        }));
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
+    const controller = new AbortController();
+    const apply = (data: Awaited<ReturnType<typeof fetchPreferredIntroSegments>>) => {
+      if (controller.signal.aborted) return;
+      const intro = data.intro;
+      const outro = data.outro;
+      setIntroRange(intro && intro.end > intro.start ? intro : null);
+      setOutroRange(outro);
+      introOutroRef.current = Boolean(outro);
+      noOutroRef.current = data.noOutro;
+      setMarkers({
+        opening: intro?.end ?? 90,
+        ending: outro?.start ?? 90,
+      });
     };
-  }, [imdbId, seasonNumber, episodeNumber, seasonSlug]);
+    fetchPreferredIntroSegments({
+      tmdbId, imdbId, isMovie, season: seasonNumber, episode: seasonEpisodeNumber,
+      fallbackEpisode: fallbackEpisodeNumber,
+      durationSeconds: markerDuration, signal: controller.signal, onPrimary: apply,
+    }).then(apply).catch(() => undefined);
+    return () => controller.abort();
+  }, [tmdbId, imdbId, isMovie, seasonNumber, seasonEpisodeNumber, fallbackEpisodeNumber, markerDuration]);
 
   // Les repères arrivent APRÈS la vidéo : sans ce rappel, le bouton « Épisode
   // suivant » attendait le `timeupdate` suivant, parfois la mauvaise minute.
@@ -820,13 +815,16 @@ function EpisodePlayer({
    */
   const [introRange, setIntroRange] = useState<{ start: number; end: number } | null>(null);
   /** Bornes du générique de fin (repère bleu sur la barre de progression). */
-  const [outroRange, setOutroRange] = useState<{ start: number; end: number } | null>(null);
+  const [outroRange, setOutroRange] = useState<{ start: number; end: number | null } | null>(null);
   const progressSegments = useMemo(() => {
     const list: Array<{ start: number; end: number; color: string }> = [];
     if (introRange) list.push({ ...introRange, color: "#ffffff" });
-    if (outroRange) list.push({ ...outroRange, color: "#ffffff" });
+    if (outroRange) {
+      const end = Math.min(outroRange.end ?? duration, duration || Infinity);
+      if (end > outroRange.start) list.push({ start: outroRange.start, end, color: "#ffffff" });
+    }
     return list;
-  }, [introRange, outroRange]);
+  }, [introRange, outroRange, duration]);
   /**
    * Position lue à chaque image, et état du bouton « Passer l'intro ».
    *
@@ -840,7 +838,7 @@ function EpisodePlayer({
   const introVisibleRef = useRef(false);
   const [introVisible, setIntroVisible] = useState(false);
   const introRangeLiveRef = useRef<{ start: number; end: number } | null>(null);
-  introRangeLiveRef.current = introRange;
+  introRangeLiveRef.current = introRange && (!duration || introRange.end <= duration) ? introRange : null;
   const syncIntroButton = (time: number) => {
     introLiveRef.current = time;
     const range = introRangeLiveRef.current;
@@ -856,6 +854,7 @@ function EpisodePlayer({
   const refreshMarkersRef = useRef<() => void>(() => undefined);
   /** `true` dès qu'IntroDB a donné la vraie position du générique de fin. */
   const introOutroRef = useRef(false);
+  const noOutroRef = useRef(false);
   /** Derniers repères connus, lus hors des effets. */
   const markersRef = useRef(markers);
   markersRef.current = markers;
@@ -1404,7 +1403,7 @@ function EpisodePlayer({
       // c'est le drapeau ci-dessous qui tranche.
       const endingAt = introOutroRef.current
         ? markers.ending
-        : video.duration - 90;
+        : video.duration - (noOutroRef.current ? 10 : 90);
       setShowNextEpisode(
         Boolean(nextHref) && (time >= endingAt || time >= video.duration - 10),
       );
@@ -2084,7 +2083,7 @@ function EpisodePlayer({
           onClick={() => seekTo(introRange.end + 0.5)}
           className="player-episode-action absolute bottom-[112px] left-4 z-30 sm:bottom-[108px] sm:left-6"
         >
-          <span>Passer l’intro</span>
+          <span>Passer l’introduction</span>
           <EpisodeSkipIcon className="size-5 shrink-0" />
         </button>
       )}

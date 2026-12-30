@@ -3,15 +3,15 @@ import { HeroPlaceholder, MangaPlaceholders } from "@/components/page-placeholde
 import { Suspense } from "react";
 import { HomeRanking } from "@/components/home-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
-import { homePins, catalogueNewReleases } from "@/lib/catalogue-plan";
+import { homePins } from "@/lib/catalogue-plan";
 import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
 import { ContinueWatching } from "@/components/continue-watching";
 import { MangaContinueReading } from "@/components/mangas/manga-continue-reading";
 import { MangaRecommendations } from "@/components/mangas/manga-recommendations";
-import { MangaRecommendationCard } from "@/components/mangas/manga-recommendation-card";
-import { getRecentMangaAdditions } from "@/lib/manga-recommendations";
+import { LiveRecentAdditions } from "@/components/live-recent-additions";
+import { getLiveRecentAdditions } from "@/lib/live-additions";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
@@ -44,7 +44,7 @@ export default async function HomePage() {
       <Suspense fallback={<HeroPlaceholder />}>
         <HomeHeroWithPins home={home} layout={layout} />
       </Suspense>
-      <Shelves home={home} layout={layout} pending={pending} fallback={fallback} />
+      <Shelves layout={layout} pending={pending} fallback={fallback} />
     </main>
   );
 }
@@ -208,8 +208,7 @@ async function filterHomeShelves(data: Awaited<ReturnType<typeof selectShelves>>
   };
 }
 
-function Shelves({ home, layout, pending, fallback }: {
-  home: Home;
+function Shelves({ layout, pending, fallback }: {
   layout: typeof emptyLayout;
   pending: ReturnType<typeof loadHomeShelves>;
   fallback: ReturnType<typeof selectShelves>;
@@ -234,17 +233,7 @@ function Shelves({ home, layout, pending, fallback }: {
         sections={{
           ...catalogueSections,
           recentAnime: (
-            <Suspense
-              fallback={
-                home.recent.length ? (
-                  <Shelf title={titleFor("recentAnime", "Ajouts récents")} items={home.recent} href="/catalogue?sort=recent" />
-                ) : (
-                  <SectionRow title={titleFor("recentAnime", "Ajouts récents")} href="/catalogue?sort=recent" showArrows={false}>
-                    <p className="w-full rounded-2xl border border-line bg-panel/40 p-5 text-sm text-muted">Aucun nouvel ajout daté pour le moment.</p>
-                  </SectionRow>
-                )
-              }
-            >
+            <Suspense fallback={null}>
               <RecentAdditions title={titleFor("recentAnime", "Ajouts récents")} />
             </Suspense>
           ),
@@ -269,31 +258,12 @@ function Shelves({ home, layout, pending, fallback }: {
   );
 }
 
-/** Mélange les derniers ajouts vidéo (films, séries, animes) et mangas. */
+/** Mélange les derniers ajouts vidéo (films, séries, animes) et mangas.
+ * La rubrique n'est rendue qu'une fois les sources Miaw et Anime-Sama lues et
+ * leurs nouvelles fiches enregistrées dans le catalogue. */
 async function RecentAdditions({ title }: { title: string }) {
-  const [videos, mangas] = await Promise.all([
-    catalogueNewReleases(12).catch(() => []),
-    getRecentMangaAdditions(12).catch(() => []),
-  ]);
-  const entries = [
-    ...videos.map((item) => ({
-      key: `video:${item.id}`,
-      at: item.sourceUpdatedAt ?? 0,
-      node: <AnimeCard key={`video:${item.id}`} anime={item} />,
-    })),
-    ...mangas.map((item) => ({
-      key: `manga:${item.slug}`,
-      at: item.activityAt ?? 0,
-      node: <MangaRecommendationCard key={`manga:${item.slug}`} item={item} />,
-    })),
-  ].sort((a, b) => b.at - a.at);
-  return (
-    <SectionRow title={title} href="/catalogue?sort=recent" showArrows={entries.length > 5}>
-      {entries.length ? entries.map((entry) => entry.node) : (
-        <p className="w-full rounded-2xl border border-line bg-panel/40 p-5 text-sm text-muted">Aucun nouvel ajout daté pour le moment.</p>
-      )}
-    </SectionRow>
-  );
+  const { items } = await getLiveRecentAdditions().catch(() => ({ items: [] }));
+  return <LiveRecentAdditions title={title} initial={items} />;
 }
 
 function Shelf({ title, items, href }: Row) {

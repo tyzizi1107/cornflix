@@ -1,7 +1,7 @@
 /**
- * Remplit les repères d'ouverture / générique (IntroDB) pour chaque épisode
- * du catalogue, après l'import TMDB. Relançable : un titre déjà traité porte
- * `introdbSyncedAt` dans la collection `catalogue` et n'est pas refait.
+ * Précharge le fournisseur secondaire IntroDB.app pour chaque épisode
+ * du catalogue. TheIntroDB v4 reste consulté en priorité dans le lecteur.
+ * Les titres incomplets sont retentés, les autres rafraîchis après 7 jours.
  *
  *   npm run introdb:sync
  *   npm run introdb:sync -- --limit=5
@@ -12,7 +12,9 @@ import { pathToFileURL } from "node:url";
 
 const DB_NAME = process.env.MONGODB_DB?.trim() || "animevision";
 const TMDB_KEY = process.env.TMDB_API_KEY?.trim();
-const ENDPOINTS = ["https://api.introdb.app/segments", "https://theintrodb.org/api/v1/segments"];
+const ENDPOINTS = ["https://api.introdb.app/segments"];
+const SYNC_VERSION = 2;
+const REFRESH_MS = 7 * 24 * 60 * 60_000;
 const STATE_ID = "introdb-sync";
 const EPISODE_CONCURRENCY = 3;
 const TITLE_CONCURRENCY = 4;
@@ -21,9 +23,9 @@ const EMPTY = { intro: null, outro: null, recap: null, noIntro: false, noOutro: 
 const hasSegments = (s) => Boolean(s && (s.intro || s.outro || s.recap || s.noIntro || s.noOutro));
 
 function range(segment) {
-  const start = Number(segment?.start_sec);
-  const end = Number(segment?.end_sec);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  const start = segment?.start_sec;
+  const end = segment?.end_sec;
+  if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
   return { start, end };
 }
 function normalize(raw) {
@@ -31,8 +33,8 @@ function normalize(raw) {
     intro: range(raw?.intro ?? null),
     outro: range(raw?.outro ?? null),
     recap: range(raw?.recap ?? null),
-    noIntro: Boolean(raw?.no_intro),
-    noOutro: Boolean(raw?.no_outro),
+    noIntro: raw?.no_intro === true,
+    noOutro: raw?.no_outro === true,
   };
 }
 
@@ -115,14 +117,15 @@ export async function syncIntrodb({ limitTitles = 0, onlyId = "", log = console.
         let seasons = [];
         if (!imdbId || mediaType !== "movie") {
           const detail = await tmdbGet(`/${mediaType}/${doc.tmdbId}`, { language: "fr-FR", append_to_response: "external_ids" });
-          imdbId = detail?.external_ids?.imdb_id ?? (typeof detail?.imdb_id === "string" ? detail.imdb_id : null);
+          if (!detail) throw new Error("TMDB indisponible pour cette fiche");
+          imdbId = detail?.external_ids?.imdb_id ?? (typeof detail?.imdb_id === "string" ? detail.imdb_id : imdbId);
           if (mediaType !== "movie") seasons = (Array.isArray(detail?.seasons) ? detail.seasons : [])
             .filter((season) => season && Number(season.season_number) > 0 && Number(season.episode_count) > 0)
             .map((season) => ({ number: Number(season.season_number), count: Number(season.episode_count) }));
         }
         if (!imdbId || !/^tt\d+$/.test(imdbId)) {
           stats.noImdb += 1;
-          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbStatus: "no-imdb" } });
+          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbSyncVersion: SYNC_VERSION, introdbStatus: "no-imdb" } });
         } else {
           if (mediaType === "movie") {
             stats.movies += 1;
@@ -155,7 +158,8 @@ export async function syncIntrodb({ limitTitles = 0, onlyId = "", log = console.
           await catalogue.updateOne({ _id: doc._id }, {
             $set: {
               introdbSyncedAt: new Date(),
-              introdbStatus: titleErrors > 0 ? "done-with-errors" : "done",
+              introdbSyncVersion: SYNC_VERSION,
+              introdbStatus: titleErrors > 0 ? "retry-later" : "done",
               introdbImdbId: imdbId,
               introdbEpisodes: episodesForTitle,
             },
@@ -169,7 +173,7 @@ export async function syncIntrodb({ limitTitles = 0, onlyId = "", log = console.
           // Erreur réseau passagère : le titre sera retenté au prochain passage.
           await catalogue.updateOne({ _id: doc._id }, { $set: { introdbStatus: "retry-later" } });
         } else {
-          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbStatus: "error" } });
+          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbSyncVersion: SYNC_VERSION, introdbStatus: "error" } });
         }
       }
       stats.titles += 1;
@@ -183,12 +187,13 @@ export async function syncIntrodb({ limitTitles = 0, onlyId = "", log = console.
     }
 
     // Les titres laissés en attente par une panne réseau redeviennent éligibles.
-    await catalogue.updateMany({ kind: "anime", introdbStatus: "retry-later" }, { $unset: { introdbStatus: 1 } });
+    await catalogue.updateMany({ kind: "anime", introdbStatus: { $in: ["retry-later", "done-with-errors", "error"] } }, { $unset: { introdbStatus: 1, introdbSyncedAt: 1 } });
+    const cutoff = new Date(Date.now() - REFRESH_MS);
     for (;;) {
       if (limitTitles && stats.titles >= limitTitles) break;
       const size = limitTitles ? Math.min(TITLE_BATCH, limitTitles - stats.titles) : TITLE_BATCH;
       const docs = await catalogue.find(
-        { kind: "anime", tmdbId: { $gt: 0 }, introdbSyncedAt: { $exists: false }, introdbStatus: { $ne: "retry-later" }, ...(onlyId ? { id: onlyId } : {}) },
+        { kind: "anime", adminRemoved: { $ne: true }, tmdbId: { $gt: 0 }, introdbStatus: { $ne: "retry-later" }, $or: [{ introdbSyncedAt: { $exists: false } }, { introdbSyncedAt: { $lt: cutoff } }, { introdbSyncVersion: { $ne: SYNC_VERSION } }], ...(onlyId ? { id: onlyId } : {}) },
         { sort: { _id: 1 }, limit: size },
       ).toArray();
       if (!docs.length) break;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { cn } from "@/lib/utils";
 
 const displayed = new Set<string>();
@@ -23,13 +23,27 @@ export function PosterImage(props: Props) {
 }
 
 function Thumbnail({ src, alt, className, fallbackClassName, episode, fit = "cover", priority = false, sizes }: Props) {
-  const [state, setState] = useState<"pending" | "ready" | "failed">("pending");
-  const [cached] = useState(() => !!src && displayed.has(src));
-  function ready() {
+  // Le serveur et le premier rendu client doivent toujours produire "pending".
+  // Le cache navigateur ne peut être consulté qu'une fois l'image montée.
+  const [state, setState] = useState<"pending" | "ready" | "cached" | "failed">("pending");
+
+  const ready = useCallback(() => {
     if (src) displayed.add(src);
     if (displayed.size > 1200) displayed.delete(displayed.values().next().value!);
-    setState("ready");
-  }
+    setState(current => current === "cached" ? current : "ready");
+  }, [src]);
+
+  const bindImage = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    if (src && displayed.has(src)) {
+      setState(current => current === "pending" ? "cached" : current);
+    }
+    // Une image peut avoir terminé son chargement avant l'hydratation.
+    if (image.complete) {
+      if (image.naturalWidth > 0) ready();
+      else if (image.currentSrc) setState("failed");
+    }
+  }, [src, ready]);
   if (!src || state === "failed") {
     return (
       <span className={cn("relative block size-full bg-black", fallbackClassName)}>
@@ -60,10 +74,8 @@ function Thumbnail({ src, alt, className, fallbackClassName, episode, fit = "cov
       fetchPriority={priority ? "high" : "auto"}
       decoding="async"
       referrerPolicy="no-referrer"
-      data-thumbnail={cached ? "cached" : state}
-      ref={(image) => {
-        if (image?.complete && state === "pending") image.naturalWidth ? ready() : setState("failed");
-      }}
+      data-thumbnail={state}
+      ref={bindImage}
       onLoad={ready}
       onError={() => setState("failed")}
       className={cn("h-full w-full", fit === "contain" ? "object-contain" : "object-cover", className)}

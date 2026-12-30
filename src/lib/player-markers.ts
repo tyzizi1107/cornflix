@@ -164,7 +164,8 @@ export async function writeMarkers(key: string, markers: Markers): Promise<void>
  *   GET /segments?imdb_id=tt0388629&season=1&episode=1
  *   → intro 28,8 s → 118,8 s, outro 1382 s → 1422 s
  *   films : `?imdb_id=…&is_movie=true` (ni saison ni épisode)
- * Lecture libre, sans clé. `theintrodb.org/api/v1/segments` sert la même chose.
+ * Lecture libre, sans clé. Ce module ne sert que de secours à TheIntroDB v4,
+ * interrogé directement par le lecteur (introdb-client.mjs).
  */
 export type IntroSegments = {
   intro: { start: number; end: number } | null;
@@ -186,7 +187,11 @@ type RawSegments = {
   no_outro?: boolean;
 };
 
-const INTRODB_ENDPOINTS = ["https://api.introdb.app/segments", "https://theintrodb.org/api/v1/segments"];
+const INTRODB_ENDPOINT = "https://api.introdb.app/segments";
+const SEGMENT_TTL = 7 * 24 * 60 * 60_000;
+const EMPTY_TTL = 60 * 60_000;
+const hasSegments = (s: IntroSegments | null) => Boolean(s && (s.intro || s.outro || s.recap || s.noIntro || s.noOutro));
+const segmentTtl = (s: IntroSegments | null) => hasSegments(s) ? SEGMENT_TTL : EMPTY_TTL;
 
 const introMemory = () => {
   const g = globalThis as unknown as { __introdb?: Map<string, { at: number; value: IntroSegments | null }> };
@@ -212,9 +217,9 @@ function settleWithin<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 type SegmentDoc = { _id: string; segments: IntroSegments; updated?: Date };
 
 function segmentRange(segment: RawSegment): { start: number; end: number } | null {
-  const start = Number(segment?.start_sec);
-  const end = Number(segment?.end_sec);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  const start = segment?.start_sec;
+  const end = segment?.end_sec;
+  if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
   return { start, end };
 }
 
@@ -229,75 +234,59 @@ export async function fetchIntroSegments(options: {
   if (!/^tt\d+$/.test(imdbId)) return null;
 
   const key = isMovie ? `m:${imdbId}` : `t:${imdbId}:${season ?? 1}:${episode ?? 1}`;
-  // Deux clés : l'épisode exact, et la fiche entière (`tt…`). La synchronisation
-  // du catalogue (`scripts/introdb-sync.mjs`) remplit une ligne par série
-  // (`t:tt…:1:1` + `series`) : la lire ici évite une requête par épisode.
-  const seriesKey = isMovie ? null : `t:${imdbId}`;
+  // Ne jamais réutiliser les repères d'une autre saison ou d'un autre épisode.
   const cached = introMemory().get(key);
-  if (cached && Date.now() - cached.at < TTL) return cached.value;
+  if (cached && Date.now() - cached.at < segmentTtl(cached.value)) return cached.value;
+  let stale: IntroSegments | null = cached?.value ?? null;
   try {
-    const db = await settleWithin(getDb(), 1500);
-    if (!db) throw new Error("base trop lente");
-    const collection = scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb);
-    const stored = await settleWithin(collection.findOne({ _id: key } as never), 1500);
-    if (stored?.segments) {
-      introMemory().set(key, { at: Date.now(), value: stored.segments });
-      return stored.segments;
-    }
-    // Repères connus pour la SÉRIE (remplis par la synchronisation du
-    // catalogue) : on s'en sert pour l'épisode demandé quand IntroDB n'a rien
-    // d'exact — l'ouverture et le générique d'une même série ne bougent
-    // quasiment pas d'un épisode à l'autre.
-    if (seriesKey) {
-      const series = await settleWithin(collection.findOne({ _id: seriesKey } as never), 1500);
-      if (series?.segments) {
-        introMemory().set(key, { at: Date.now(), value: series.segments });
-        return series.segments;
+    const db = await settleWithin(getDb(), 1000);
+    if (db) {
+      const collection = scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb);
+      const stored = await settleWithin(collection.findOne({ _id: key } as never), 1000);
+      if (stored?.segments) {
+        stale = stored.segments;
+        if (stored.updated && Date.now() - new Date(stored.updated).getTime() < segmentTtl(stored.segments)) {
+          introMemory().set(key, { at: Date.now(), value: stored.segments });
+          return stored.segments;
+        }
       }
     }
-  } catch {
-    // Sans base, l'API répond quand même.
-  }
+  } catch { /* Sans base, interroger le fournisseur. */ }
 
   const query = isMovie
     ? `imdb_id=${imdbId}&is_movie=true`
     : `imdb_id=${imdbId}&season=${season ?? 1}&episode=${episode ?? 1}`;
-  for (const endpoint of INTRODB_ENDPOINTS) {
-    try {
-      const response = await fetch(`${endpoint}?${query}`, {
-        headers: { Accept: "application/json", "User-Agent": "CornFlix/1.0" },
-        cache: "no-store",
-        signal: options.signal ?? AbortSignal.timeout(6_000),
-      });
-      if (!response.ok) continue;
-      const raw = (await response.json()) as RawSegments;
-      const value: IntroSegments = {
-        intro: segmentRange(raw.intro ?? null),
-        outro: segmentRange(raw.outro ?? null),
-        recap: segmentRange(raw.recap ?? null),
-        noIntro: Boolean(raw.no_intro),
-        noOutro: Boolean(raw.no_outro),
-      };
-      // Un épisode sans repère est une réponse valable : la mémoriser évite de
-      // redemander la même chose à chaque lecture.
-      introMemory().set(key, { at: Date.now(), value });
-      void (async () => {
-        try {
-          const db = await settleWithin(getDb(), 1500);
-          if (!db) return;
-          await settleWithin(scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb).updateOne(
-            { _id: key } as never,
-            { $set: { segments: value, updated: new Date() } },
-            { upsert: true },
-          ), 1500);
-        } catch {
-          // Mémoire seulement.
-        }
-      })();
-      return value;
-    } catch {
-      // Endpoint suivant.
-    }
+  try {
+    const response = await fetch(`${INTRODB_ENDPOINT}?${query}`, {
+      headers: { Accept: "application/json", "User-Agent": "CornFlix/1.0" },
+      cache: "no-store",
+      signal: options.signal ?? AbortSignal.timeout(2500),
+    });
+    if (!response.ok && response.status !== 404) return stale;
+    const raw = response.status === 404 ? {} : (await response.json()) as RawSegments;
+    const value: IntroSegments = {
+      intro: segmentRange(raw.intro ?? null),
+      outro: segmentRange(raw.outro ?? null),
+      recap: segmentRange(raw.recap ?? null),
+      noIntro: raw.no_intro === true,
+      noOutro: raw.no_outro === true,
+    };
+    // Ne pas effacer de vrais repères en cas de réponse temporairement vide.
+    if (!hasSegments(value) && hasSegments(stale)) return stale;
+    introMemory().set(key, { at: Date.now(), value });
+    void (async () => {
+      try {
+        const db = await settleWithin(getDb(), 1500);
+        if (!db) return;
+        await settleWithin(scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb).updateOne(
+          { _id: key } as never,
+          { $set: { segments: value, updated: new Date() } },
+          { upsert: true },
+        ), 1500);
+      } catch { /* Mémoire seulement. */ }
+    })();
+    return value;
+  } catch {
+    return stale;
   }
-  return null;
 }

@@ -55,7 +55,8 @@ export async function WatchScreen({
       animeId={anime.id}
       initialPartyId={typeof query.party === "string" ? query.party : undefined}
       openParty={query.partyCreate === "1"}
-      // IntroDB : les vrais repères d'ouverture et de générique, par IMDb.
+      // TMDB en priorité pour TheIntroDB, IMDb pour le fournisseur de secours.
+      tmdbId={parsed?.tmdbId ?? null}
       imdbId={anime.imdbId ?? null}
       title={anime.titre}
       seasonSlug={season.slug}
