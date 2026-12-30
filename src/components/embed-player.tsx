@@ -772,11 +772,13 @@ function EpisodePlayer({
     }
     fetch(`/api/introdb?${query.toString()}`)
       .then((response) => (response.ok ? response.json() : null))
-      .then((data: { intro?: { start: number; end: number } | null; outro?: { start: number } | null } | null) => {
-        if (!alive || !data) return;
+      .then((data: { intro?: { start: number; end: number } | null; outro?: { start: number; end: number } | null } | null) => {
+        if (!alive) return;
+        if (!data) { setIntroRange(null); setOutroRange(null); return; }
         const opening = Number(data.intro?.end);
         const introStart = Number(data.intro?.start);
         const outro = Number(data.outro?.start);
+        const outroEnd = Number(data.outro?.end);
         // « Passer l'intro » n'a de sens qu'avec une VRAIE ouverture : sans
         // repère IntroDB, on n'affiche rien plutôt qu'un bouton au hasard.
         if (Number.isFinite(introStart) && Number.isFinite(opening) && opening > introStart + 5) {
@@ -784,7 +786,13 @@ function EpisodePlayer({
         } else {
           setIntroRange(null);
         }
-        if (Number.isFinite(outro) && outro > 0) introOutroRef.current = true;
+        // Repère bleu du générique de fin sur la barre de progression.
+        if (Number.isFinite(outro) && Number.isFinite(outroEnd) && outro > 0 && outroEnd > outro) {
+          setOutroRange({ start: outro, end: outroEnd });
+          introOutroRef.current = true;
+        } else {
+          setOutroRange(null);
+        }
         setMarkers((current) => ({
           opening: Number.isFinite(opening) && opening > 5 ? Math.round(opening) : current.opening,
           // `ending` = la position où le générique de fin COMMENCE.
@@ -811,6 +819,14 @@ function EpisodePlayer({
    * l'ouverture par défaut (90 s) ne le déclenche pas.
    */
   const [introRange, setIntroRange] = useState<{ start: number; end: number } | null>(null);
+  /** Bornes du générique de fin (repère bleu sur la barre de progression). */
+  const [outroRange, setOutroRange] = useState<{ start: number; end: number } | null>(null);
+  const progressSegments = useMemo(() => {
+    const list: Array<{ start: number; end: number; color: string }> = [];
+    if (introRange) list.push({ ...introRange, color: "#ffffff" });
+    if (outroRange) list.push({ ...outroRange, color: "#ffffff" });
+    return list;
+  }, [introRange, outroRange]);
   /**
    * Position lue à chaque image, et état du bouton « Passer l'intro ».
    *
@@ -2237,6 +2253,7 @@ function EpisodePlayer({
             currentTime={currentTime}
             disabled={partyFollowing}
             formatTime={formatTime}
+            segments={progressSegments}
             showTimeLabels
           />
         </div>

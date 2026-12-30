@@ -508,9 +508,9 @@ html[data-theme="light"] [class*="border-white/"] {
 .player-progress::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 9999px;
-  background: linear-gradient(to right, var(--player-accent) var(--played, 0%), rgba(255,255,255,.32) var(--played, 0%));
+  background: var(--track-bg, linear-gradient(to right, var(--player-accent) var(--played, 0%), rgba(255,255,255,.32) var(--played, 0%)));
 }
-.player-progress::-moz-range-track { height: 5px; border-radius: 9999px; background: rgba(255,255,255,.32); }
+.player-progress::-moz-range-track { height: 5px; border-radius: 9999px; background: var(--track-bg, rgba(255,255,255,.32)); }
 .player-progress::-moz-range-progress { height: 5px; border-radius: 9999px; background: var(--player-accent); }
 .player-progress::-webkit-slider-thumb {
   -webkit-appearance: none;

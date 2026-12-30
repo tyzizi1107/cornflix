@@ -320,7 +320,14 @@ async function fetchCatalogueSagas(kitsuId: string, title?: string): Promise<Fra
       ?? (wanted
         ? list.find((entry) => {
           const candidate = normalizeTitle(String(entry.title ?? ""));
-          return candidate === wanted || candidate.includes(wanted) || wanted.includes(candidate);
+          // Une fiche sans titre (présente dans le catalogue Franime) ne doit
+          // JAMAIS correspondre : `wanted.includes("")` est vrai pour tout et
+          // servait une autre série (Gravity Falls → One Punch Man).
+          if (!candidate) return false;
+          if (candidate === wanted || candidate.includes(wanted)) return true;
+          // Titre du catalogue plus court que celui de Kitsu (qui ajoute un
+          // sous-titre) : au moins 4 caractères pour éviter un mot trop vague.
+          return candidate.length >= 4 && wanted.includes(candidate);
         })
         : undefined);
     const saisons = Array.isArray(fiche?.saisons) ? fiche!.saisons! : [];

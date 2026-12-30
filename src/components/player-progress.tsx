@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
 
 import { cn } from "@/lib/utils";
@@ -16,6 +16,8 @@ type Props = {
   formatTime: (seconds: number, showHours?: boolean) => string;
   /** Affiche le temps écoulé à gauche et la durée totale à droite, au-dessus de la barre. */
   showTimeLabels?: boolean;
+  /** Plages colorées sur la barre : générique d'ouverture et de fin. */
+  segments?: Array<{ start: number; end: number; color: string }>;
 };
 
 /** Largeur de la vignette (w-44 = 176 px) : demi-largeur pour le bornage. */
@@ -39,6 +41,7 @@ export function PlayerProgress({
   disabled = false,
   formatTime,
   showTimeLabels = false,
+  segments = [],
 }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -67,6 +70,35 @@ export function PlayerProgress({
   const displayTime = scrubTime ?? currentTime;
   const displayPercent = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
   const showPreview = hover !== null && duration > 0;
+
+  // Piste de la barre : partie lue en rouge, puis les plages colorées
+  // (intro/outro) sur le reste, comme sur un lecteur de streaming.
+  const trackBackground = useMemo(() => {
+    if (!duration || duration <= 0 || !segments.length) return undefined;
+    const clamp = (value: number) => Math.min(100, Math.max(0, (value / duration) * 100));
+    const ranges = segments
+      .map((segment) => ({ ...segment, from: clamp(segment.start), to: clamp(segment.end) }))
+      .filter((segment) => segment.to > segment.from)
+      .sort((a, b) => a.from - b.from);
+    if (!ranges.length) return undefined;
+    const base = "rgba(255,255,255,.32)";
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const range of ranges) {
+      const from = Math.max(cursor, range.from);
+      if (range.to <= from) continue;
+      if (from > cursor) parts.push(`${base} ${cursor}%, ${base} ${from}%`);
+      parts.push(`${range.color} ${from}%, ${range.color} ${range.to}%`);
+      cursor = range.to;
+    }
+    if (cursor < 100) parts.push(`${base} ${cursor}%, ${base} 100%`);
+    if (!parts.length) return undefined;
+    const played = `var(--player-accent) ${displayPercent}%`;
+    return (
+      `linear-gradient(to right, ${played}, transparent ${displayPercent}%, transparent 100%), ` +
+      `linear-gradient(to right, ${parts.join(", ")})`
+    );
+  }, [duration, segments, displayPercent]);
 
   /* ----------------------------- flux vidéo ----------------------------- */
   const flushSeek = useCallback(() => {
@@ -493,7 +525,10 @@ export function PlayerProgress({
         aria-valuetext={formatTime(displayTime, duration >= 3600)}
         disabled={disabled}
         onChange={handleRangeChange}
-        style={{ ["--played" as string]: `${displayPercent}%` }}
+        style={{
+          ["--played" as string]: `${displayPercent}%`,
+          ...(trackBackground ? { ["--track-bg" as string]: trackBackground } : {}),
+        }}
         className="player-progress relative z-10 block"
       />
 
