@@ -3,7 +3,7 @@ import { AdminPageHeader } from "@/components/admin/page-header";
 import { AnnouncementManager } from "@/components/admin/announcement-manager";
 import { getAllAnnouncements } from "@/lib/announcements";
 
-export const metadata: Metadata = { title: "Annonces — Administration" };
+export const metadata: Metadata = { title: "CornFlix · Administration · Annonces" };
 
 export const dynamic = "force-dynamic";
 

@@ -5,7 +5,7 @@ import { RegisterForm } from "@/components/auth/register-form";
 import { getSessionUser } from "@/lib/auth";
 
 export const metadata: Metadata = {
-  title: "Créer un compte · CornFlix",
+  title: "CornFlix · Inscription",
   description: "Créez votre compte CornFlix en quelques secondes.",
 };
 

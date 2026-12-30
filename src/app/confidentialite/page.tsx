@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { PRIVACY_SECTIONS } from "@/lib/legal";
 
 export const metadata: Metadata = {
-  title: "Politique de confidentialité · CornFlix",
+  title: "CornFlix · Politique de confidentialité",
   description: "Informations sur les données utilisées par CornFlix.",
 };
 

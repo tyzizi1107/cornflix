@@ -34,10 +34,12 @@ export async function catalogueDetailMetadata({ params }: CatalogueDetailProps, 
   if (!anime) return { title: "CornFlix" };
   const hidden = await hiddenIds([id, anime.id]);
   if (hidden.has(id) || hidden.has(anime.id)) return { title: "CornFlix" };
+  const year = anime.date ? new Date(anime.date).getFullYear() : null;
+  const title = `${anime.titre}${year && Number.isFinite(year) ? ` (${year})` : ""} · ${typeLabel(anime.type)} · CornFlix`;
   return {
-    title: "CornFlix",
+    title,
     description: anime.synopsis.slice(0, 180) || undefined,
-    openGraph: { title: anime.titre, description: anime.synopsis.slice(0, 180) || undefined },
+    openGraph: { title, description: anime.synopsis.slice(0, 180) || undefined },
   };
 }
 

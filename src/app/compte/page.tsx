@@ -7,7 +7,7 @@ import { emptyLayout } from "@/lib/home-editor";
 import { homeSectionOptions } from "@/lib/home-sections";
 
 export const metadata: Metadata = {
-  title: "Mon compte · CornFlix",
+  title: "CornFlix · Mon compte",
   description: "Gérez votre profil, vos préférences et la sécurité de votre compte CornFlix.",
 };
 

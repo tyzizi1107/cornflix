@@ -7,7 +7,7 @@ import { getSessionUser } from "@/lib/auth";
 import { dmcaReports } from "@/lib/dmca-report";
 import { AdminPageHeader } from "@/components/admin/page-header";
 
-export const metadata: Metadata = { title: "Signalements DMCA — Administration", robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: "CornFlix · Administration · Signalements DMCA", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 const PAGE_SIZE = 30;
 const CATEGORIES = { copyright: "Droits d’auteur", followup: "Suivi ou contestation", other: "Autre signalement" };

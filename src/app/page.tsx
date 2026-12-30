@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { watchSourceDetail } from "@/lib/watch-data";
 import { HeroPlaceholder, MangaPlaceholders } from "@/components/page-placeholders";
 import { Suspense } from "react";
@@ -24,6 +25,7 @@ import { shelfSectionId, type HomeSectionId } from "@/lib/home-sections";
 import { unstable_cache } from "next/cache";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "CornFlix · Accueil" };
 
 const cachedPins = unstable_cache(homePins, ["home-pins"], {
   revalidate: 300, tags: ["home-layout", "home-data"],

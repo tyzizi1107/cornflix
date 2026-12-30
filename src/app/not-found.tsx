@@ -3,7 +3,7 @@ import Link from "next/link";
 import { BrandLogo } from "@/components/brand-logo";
 
 export const metadata: Metadata = {
-  title: "Page introuvable · CornFlix",
+  title: "CornFlix · Page introuvable",
   robots: { index: false, follow: true },
 };
 

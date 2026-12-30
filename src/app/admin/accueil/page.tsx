@@ -4,7 +4,7 @@ import { HomeEditor } from "@/components/admin/home-editor";
 import { catalogueBrowserData } from "@/lib/animes";
 import { readHomeLayout } from "@/lib/home-layout";
 
-export const metadata: Metadata = { title: "Accueil — Administration" };
+export const metadata: Metadata = { title: "CornFlix · Administration · Accueil" };
 export const dynamic = "force-dynamic";
 
 export default async function Page() {

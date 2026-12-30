@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { getAudienceStats, type AudienceStats } from "@/lib/analytics";
 
-export const metadata: Metadata = { title: "Audience — CornFlix" };
+export const metadata: Metadata = { title: "CornFlix · Administration · Audience" };
 export const dynamic = "force-dynamic";
 
 function Card({ label, value }: { label: string; value: number }) {

@@ -6,7 +6,7 @@ type Props = { params: Promise<{ id: string }> };
 
 export async function generateMetadata({ params }: Props) {
   const person = await personFor((await params).id);
-  return { title: `${person.name} · CornFlix` };
+  return { title: `CornFlix · ${person.name}` };
 }
 
 /**

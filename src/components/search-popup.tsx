@@ -99,6 +99,12 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
   const [retry, setRetry] = useState(0);
   const value = query.trim();
   const searching = value.length >= 2;
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = searching ? `CornFlix · Recherche · « ${value} »` : "CornFlix · Recherche";
+    return () => { document.title = previous; };
+  }, [searching, value]);
   const params = new URLSearchParams({ q: value, type: kind, sort });
   if (genre) params.set("genre", genre);
   if (year) params.set("year", year);

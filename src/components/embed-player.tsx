@@ -108,6 +108,9 @@ function audioBoostLabel(value: number): string {
 }
 
 const HIDE_CONTROLS_MS = 3_000;
+const HIDE_SHORTCUTS_MS = 7_000;
+/** Le bouton « Épisode suivant » apparaît quand il reste ce temps de vidéo. */
+const NEXT_EPISODE_REMAINING_S = 60;
 
 function streamQualityLabel(stream: StreamItem): string {
   const pixels = bestQualityPixels(stream);
@@ -794,7 +797,6 @@ function EpisodePlayer({
       setIntroRange(intro && intro.end > intro.start ? intro : null);
       setOutroRange(outro);
       introOutroRef.current = Boolean(outro);
-      noOutroRef.current = data.noOutro;
       setMarkers({
         opening: intro?.end ?? 90,
         ending: outro?.start ?? 90,
@@ -855,14 +857,13 @@ function EpisodePlayer({
     introVisibleRef.current = visible;
     setIntroVisible(visible);
   };
+  /** `true` dès qu'IntroDB a donné la vraie position du générique de fin. */
+  const introOutroRef = useRef(false);
   /**
    * `refreshMarkers` vit dans l'effet des événements vidéo : la ref permet aux
    * boutons de le déclencher sans recâbler tous les écouteurs.
    */
   const refreshMarkersRef = useRef<() => void>(() => undefined);
-  /** `true` dès qu'IntroDB a donné la vraie position du générique de fin. */
-  const introOutroRef = useRef(false);
-  const noOutroRef = useRef(false);
   /** Derniers repères connus, lus hors des effets. */
   const markersRef = useRef(markers);
   markersRef.current = markers;
@@ -1395,26 +1396,18 @@ function EpisodePlayer({
      * Position dans l'épisode → quels boutons afficher.
      *
      * L'ouverture va de 5 s (on ne propose pas de sauter le tout début, souvent
-     * un rappel) jusqu'au repère d'intro. La fin commence au repère de
-     * générique, et couvre aussi les dix dernières secondes : certains épisodes
-     * enchaînent sur un aperçu sans générique.
+     * un rappel) jusqu'au repère d'intro. Le bouton « Épisode suivant »
+     * apparaît au début du générique de fin quand IntroDB le connaît ; sinon,
+     * il apparaît une minute avant la fin de l'épisode. Il reste disponible
+     * jusqu'à la fin.
      */
     const refreshMarkers = () => {
       const video = videoRef.current;
       if (!video || !Number.isFinite(video.duration) || video.duration < 120) return;
-      const time = video.currentTime;
-      // `ending` vaut 90 (repère par défaut) tant qu'IntroDB n'a rien donné :
-      // dans ce cas c'est une durée avant la fin, pas une position.
-      // Un repère IntroDB (position réelle du générique) est toujours très
-      // inférieur à la durée ; les 90 s par défaut, elles, valent « 90 s avant
-      // la fin ». Comparer les deux à la durée était ambigu (épisode court) :
-      // c'est le drapeau ci-dessous qui tranche.
       const endingAt = introOutroRef.current
         ? markers.ending
-        : video.duration - (noOutroRef.current ? 10 : 90);
-      setShowNextEpisode(
-        Boolean(nextHref) && (time >= endingAt || time >= video.duration - 10),
-      );
+        : video.duration - NEXT_EPISODE_REMAINING_S;
+      setShowNextEpisode(Boolean(nextHref) && video.currentTime >= endingAt);
     };
     refreshMarkersRef.current = refreshMarkers;
 
@@ -1465,6 +1458,7 @@ function EpisodePlayer({
    */
   const markerKey = `av.markers.${animeId}.${seasonSlug}.${episodeNumber}`;
   useEffect(() => {
+    introOutroRef.current = false;
     try {
       const raw = window.localStorage.getItem(markerKey);
       if (!raw) {
@@ -1788,13 +1782,39 @@ function EpisodePlayer({
     setNotice("Le plein écran n'est pas disponible sur ce navigateur.");
   }, []);
 
+  /** Boutons « Passer l'intro » et « Épisode suivant » : visibles au déclenchement puis masqués après 7 s sans interaction. */
+  const [shortcutsVisible, setShortcutsVisible] = useState(true);
+  const shortcutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revealShortcuts = useCallback(() => {
+    setShortcutsVisible(true);
+    if (shortcutTimer.current) clearTimeout(shortcutTimer.current);
+    shortcutTimer.current = setTimeout(() => {
+      if (videoRef.current && !videoRef.current.paused) setShortcutsVisible(false);
+    }, HIDE_SHORTCUTS_MS);
+  }, []);
+  const hasShortcut = !partyFollowing
+    && Boolean((introVisible && introRange) || (showNextEpisode && nextHref));
+  useEffect(() => {
+    if (shortcutTimer.current) clearTimeout(shortcutTimer.current);
+    if (!hasShortcut) return;
+    if (!playing) {
+      setShortcutsVisible(true);
+      return;
+    }
+    revealShortcuts();
+  }, [hasShortcut, playing, revealShortcuts]);
+  useEffect(() => () => {
+    if (shortcutTimer.current) clearTimeout(shortcutTimer.current);
+  }, []);
+
   const revealControls = useCallback(() => {
     setControlsVisible(true);
+    revealShortcuts();
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
       if (videoRef.current && !videoRef.current.paused) setControlsVisible(false);
     }, HIDE_CONTROLS_MS);
-  }, []);
+  }, [revealShortcuts]);
 
   useEffect(() => {
     if (!playing) setControlsVisible(true);
@@ -2037,7 +2057,12 @@ function EpisodePlayer({
         revealControls();
       }}
       onPointerDown={resumeAudioGraph}
-      onMouseLeave={() => playing && setControlsVisible(false)}
+      onMouseLeave={() => {
+        if (!playing) return;
+        setControlsVisible(false);
+        setShortcutsVisible(false);
+        if (shortcutTimer.current) clearTimeout(shortcutTimer.current);
+      }}
     >
       <WatchPartyPanel party={party} invited={openParty || Boolean(initialPartyId)} signedIn={Boolean(authUser)} nextHref={nextHref} videoRef={videoRef} glassFrameRef={glassFrameRef} />
 
@@ -2084,8 +2109,8 @@ function EpisodePlayer({
         }}
       />
 
-      {/* Les raccourcis d'épisode restent visibles même lorsque les commandes se masquent. */}
-      {!partyFollowing && introVisible && introRange && (
+      {/* Raccourcis d'épisode : ils se masquent aussi après 7 s sans interaction. */}
+      {!partyFollowing && introVisible && introRange && shortcutsVisible && (
         <button
           type="button"
           onClick={() => seekTo(introRange.end + 0.5)}
@@ -2096,7 +2121,7 @@ function EpisodePlayer({
         </button>
       )}
 
-      {showNextEpisode && nextHref && !partyFollowing && (
+      {showNextEpisode && nextHref && !partyFollowing && shortcutsVisible && (
         <button
           type="button"
           onClick={() => changeEpisode(nextHref)}

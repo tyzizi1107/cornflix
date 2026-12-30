@@ -5,7 +5,7 @@ import { ShieldIcon } from "@/components/icons";
 import { DmcaForm } from "./report-form";
 
 export const metadata: Metadata = {
-  title: "DMCA & signalements — CornFlix",
+  title: "CornFlix · DMCA",
   description: "Transmettez une demande relative aux contenus et aux droits d’auteur à l’équipe CornFlix.",
 };
 

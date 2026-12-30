@@ -1,6 +1,7 @@
-"use client";
-
+import type { Metadata } from "next";
 import { NotificationsPanelContent } from "@/components/announcements/notifications-panel-content";
+
+export const metadata: Metadata = { title: "CornFlix · Notifications" };
 
 /** Page complète (adresse /notifications) : le volet, lui, vit dans l'en-tête. */
 export default function NotificationsPage() {

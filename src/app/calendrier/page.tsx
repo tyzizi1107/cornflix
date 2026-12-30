@@ -4,7 +4,7 @@ import { AlertTriangleIcon } from "@/components/icons";
 import { getCalendar, getWeekInfo, type CalendarDay } from "@/lib/calendar";
 
 export const metadata: Metadata = {
-  title: "Calendrier des sorties · CornFlix",
+  title: "CornFlix · Calendrier",
   description:
     "Planning hebdomadaire des sorties de films, séries, animes, scans et webcomics, jour par jour, sur CornFlix.",
 };

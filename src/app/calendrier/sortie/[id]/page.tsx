@@ -5,8 +5,17 @@ import { ArrowLeftIcon } from "@/components/icons";
 import { calendarReleaseMeta, calendarReleaseStatus, CalendarReleaseStatus } from "@/components/calendar/calendar-release";
 import { getCalendar, getWeekInfo } from "@/lib/calendar";
 
+import type { Metadata } from "next";
+
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Sortie · CornFlix" };
+export async function generateMetadata({ params, searchParams }: {
+  params: Promise<{id:string}>;
+  searchParams: Promise<{episode?:string; saison?:string}>;
+}): Promise<Metadata> {
+  const [{id}, query, days] = await Promise.all([params, searchParams, getCalendar()]);
+  const found = days.flatMap(day => [...day.vo, ...day.vf]).find(e => e.id === id && (!query.episode || e.episode === query.episode) && (!query.saison || e.season === query.saison));
+  return { title: found ? `CornFlix · Calendrier · ${found.titre}` : "CornFlix · Calendrier" };
+}
 
 export default async function CalendarEntryPage({ params, searchParams }: {
   params: Promise<{id:string}>;

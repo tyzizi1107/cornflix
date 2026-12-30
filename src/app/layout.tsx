@@ -17,7 +17,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: "CornFlix — Films, séries, animes et mangas à regarder en streaming",
+  title: "CornFlix",
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
   manifest: "/manifest.json",

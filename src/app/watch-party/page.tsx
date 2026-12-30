@@ -10,7 +10,7 @@ import { getAnimeDetail, getHomeData } from "@/lib/animes";
 import { getSessionUser } from "@/lib/auth";
 import { detailHref, firstPlayable, typeLabel, watchHref } from "@/lib/anime-types";
 
-export const metadata: Metadata = { title: "Watch Party · CornFlix" };
+export const metadata: Metadata = { title: "CornFlix · Watch Party" };
 export const dynamic = "force-dynamic";
 
 export default async function WatchPartyPage({ searchParams }: {

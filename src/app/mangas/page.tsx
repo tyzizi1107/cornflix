@@ -5,7 +5,7 @@ import { listMangas } from "@/lib/mangas";
 import { loadMangaCovers } from "@/lib/manga-covers";
 
 export const metadata: Metadata = {
-  title: "Mangas · CornFlix",
+  title: "CornFlix · Mangas",
   description: "Lisez les scans et webtoons des animes chapitre par chapitre sur CornFlix.",
 };
 

@@ -27,7 +27,7 @@ export async function generateMetadata({ params }: Pick<PageProps, "params">): P
   const slug = normalizeSlug(rawSlug);
   const chapter = parseMangaChapterNumber(rawChapter);
   const entry = /^[a-z0-9._-]+$/.test(slug) ? await getMangaEntry(slug).catch(() => null) : null;
-  if (!entry || chapter === null) return { title: "Mangas · CornFlix" };
+  if (!entry || chapter === null) return { title: "CornFlix · Mangas" };
   return {
     title: `${entry.titre} · Chapitre ${chapter} · CornFlix`,
     description: `Lire le chapitre ${chapter} de ${entry.titre} en scan sur CornFlix.`,

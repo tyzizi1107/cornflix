@@ -31,13 +31,14 @@ function catalogueHref(info: { catalogueId: string; catalogueType: string }): st
 export async function generateMetadata({ params }: Pick<PageProps, "params">): Promise<Metadata> {
   const slug = normalizeSlug((await params).slug);
   const entry = /^[a-z0-9._-]+$/.test(slug) ? await getMangaEntry(slug).catch(() => null) : null;
-  if (!entry) return { title: "Mangas · CornFlix" };
+  if (!entry) return { title: "CornFlix · Mangas" };
   // La fiche ne doit pas attendre TMDB pour simplement fournir son titre.
   const info = entry.info;
   const titre = info?.titre ?? entry.titre;
+  const year = info?.year ? ` (${info.year})` : "";
   const description = info?.synopsis?.trim() || `Lire les scans de ${titre} sur CornFlix.`;
   return {
-    title: `${titre} · Mangas · CornFlix`,
+    title: `${titre}${year} · Manga · CornFlix`,
     description: description.slice(0, 180),
     openGraph: { title: titre, description: description.slice(0, 180), images: entry.affiche ? [{ url: entry.affiche }] : undefined },
   };

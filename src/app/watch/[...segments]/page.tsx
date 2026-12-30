@@ -54,8 +54,39 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   if (!anime) return { title: "CornFlix" };
   const hidden = await hiddenIds([target.lookup, anime.id]);
   if (hidden.has(target.lookup) || hidden.has(anime.id)) return { title: "CornFlix" };
+
+  const kind = watchKind(anime);
+  let title = `${anime.titre} · CornFlix`;
+  if (!isFilm(anime.type) && kind !== "film") {
+    let seasonNumber: number | null = null;
+    let episodeNumber: number | null = null;
+    if (!target.legacy) {
+      seasonNumber = Number.parseInt(segments[2] ?? "", 10);
+      episodeNumber = Number.parseInt(segments[3] ?? "", 10);
+    } else {
+      const [, seasonSlug, episodeParam] = segments as [string, string, string];
+      const resolvedSeasonNumber = seasonNumberFromSlug(seasonSlug, anime.seasons);
+      const legacySeason = (resolvedSeasonNumber !== null
+        ? anime.seasons.find((item) => item.slug === `saison-${resolvedSeasonNumber}`) ?? anime.seasons.find((item) => item.name === seasonSlug)
+        : undefined) ?? anime.seasons.find((item) => item.slug === seasonSlug);
+      if (legacySeason) {
+        seasonNumber = seasonNumberOfSlug(legacySeason.slug, resolvedSeasonNumber ?? 1);
+        episodeNumber = Number.parseInt(episodeParam, 10);
+      }
+    }
+    const season = seasonNumber !== null && Number.isFinite(seasonNumber) ? seasonByNumber(anime, seasonNumber) : undefined;
+    const episode = season && episodeNumber !== null && Number.isFinite(episodeNumber)
+      ? season.episodes.find((item) => item.number === episodeNumber)
+        ?? (kind === "anime" ? season.episodes.find((item) => item.absoluteNumber === episodeNumber) : undefined)
+      : undefined;
+    if (season && episode && seasonNumber !== null) {
+      const episodeTitle = episode.titre?.trim();
+      title = `${anime.titre} · S${seasonNumber} E${episode.number}${episodeTitle ? ` · ${episodeTitle}` : ""} · CornFlix`;
+    }
+  }
+
   return {
-    title: "CornFlix",
+    title,
     description: anime.synopsis.slice(0, 160) || undefined,
   };
 }

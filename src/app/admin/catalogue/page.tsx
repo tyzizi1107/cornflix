@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { AdminPageHeader } from "@/components/admin/page-header";
 import { AnimeManager } from "@/components/admin/anime-manager";
 
-export const metadata: Metadata = { title: "Catalogue — Administration" };
+export const metadata: Metadata = { title: "CornFlix · Administration · Catalogue" };
 export const dynamic = "force-dynamic";
 
 export default function AdminCataloguePage() {

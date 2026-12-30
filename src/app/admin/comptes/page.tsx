@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { AdminPageHeader } from "@/components/admin/page-header";
 import { AccountManager } from "@/components/admin/account-manager";
 
-export const metadata: Metadata = { title: "Comptes — Administration" };
+export const metadata: Metadata = { title: "CornFlix · Administration · Comptes" };
 export const dynamic = "force-dynamic";
 
 export default function AdminAccountsPage() {

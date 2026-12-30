@@ -3,7 +3,7 @@ import { MetadataCredit } from "@/components/legal/metadata-credit";
 import { TERMS_SECTIONS } from "@/lib/legal";
 
 export const metadata: Metadata = {
-  title: "Conditions d’utilisation · CornFlix",
+  title: "CornFlix · Conditions d’utilisation",
   description: "Conditions d’utilisation du site CornFlix.",
 };
 

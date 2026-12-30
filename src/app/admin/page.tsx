@@ -17,7 +17,7 @@ import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { avatarImageSrc } from "@/lib/avatar";
 import type { UserDoc } from "@/lib/db-types";
 
-export const metadata: Metadata = { title: "Administration — CornFlix" };
+export const metadata: Metadata = { title: "CornFlix · Administration" };
 export const dynamic = "force-dynamic";
 
 type SyncPayload = {

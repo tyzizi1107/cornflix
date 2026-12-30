@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { LibraryView } from "@/components/library-view";
 
 export const metadata: Metadata = {
-  title: "Ma liste · CornFlix",
+  title: "CornFlix · Ma liste",
   description: "Retrouvez vos films, séries et animes enregistrés sur CornFlix.",
 };
 
