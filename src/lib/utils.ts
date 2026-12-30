@@ -57,6 +57,17 @@ export function episodeDuration(runtime: number | null | undefined): string | nu
   return `${Math.round(minutes)} min`;
 }
 
+/** Durée d'un film prête à afficher (« 1 h 25 min »). */
+export function movieDuration(runtime: number | null | undefined): string | null {
+  const minutes = Number(runtime);
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  const total = Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (hours <= 0) return `${rest} min`;
+  return rest ? `${hours} h ${String(rest).padStart(2, "0")} min` : `${hours} h`;
+}
+
 export function remainingTime(saved?: { duration?: number; position?: number } | null) {
   if (!saved?.duration || saved.position == null) return null;
   const seconds = Math.ceil(saved.duration - saved.position);

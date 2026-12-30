@@ -15,7 +15,7 @@ import { useLibrary } from "@/lib/library";
 import { watchHref, type SeasonIndex } from "@/lib/anime-types";
 import { EpisodeCarousel } from "@/components/episode-carousel";
 import { WatchlistButton } from "@/components/watchlist-button";
-import { cn } from "@/lib/utils";
+import { cn, movieDuration } from "@/lib/utils";
 
 type Props = {
   animeId: string;
@@ -25,6 +25,8 @@ type Props = {
   synopsis: string;
   image: string | null;
   year: number | null;
+  /** Durée du film en minutes (les séries et animes n'en affichent pas ici). */
+  runtime?: number | null;
   typeLabel: string;
   genres: string[];
   playHref: string | null;
@@ -42,6 +44,7 @@ export function AnimeDetailHero({
   synopsis,
   image,
   year,
+  runtime,
   typeLabel,
   genres,
   playHref,
@@ -137,8 +140,9 @@ export function AnimeDetailHero({
                   ★ {score.toFixed(1)}
                 </span>
               )}
-              {year && <span>{year}</span>}
+              {year && <span>{featuredHref ? year : `Année de sortie : ${year}`}</span>}
               <span>{typeLabel}</span>
+              {runtime ? <span>Durée : {movieDuration(runtime)}</span> : null}
               {!isMovie && count > 0 && (
                 <span>
                   {seasons.length} saison{seasons.length > 1 && "s"} · {count} ép.

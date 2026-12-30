@@ -64,6 +64,7 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
   // Le type peut arriver en "movie", "film" ou "Film" : un film n'affiche ni
   // saison, ni liste d'épisodes, ni pastille de langue cliquable.
   const isMovie = /^(movie|film)$/i.test(String(anime.type ?? "").trim());
+  const filmRuntime = isMovie ? anime.seasons[0]?.episodes[0]?.runtime ?? null : null;
   const playable = firstPlayable(anime);
   const playHref = playable
     ? watchUrl(
@@ -86,6 +87,7 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
         synopsis={anime.synopsis}
         image={heroImage}
         year={releaseYear}
+        runtime={filmRuntime}
         typeLabel={typeLabel(anime.type)}
         genres={anime.genres}
         playHref={playHref}
