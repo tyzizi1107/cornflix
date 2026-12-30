@@ -31,7 +31,7 @@ export function RoutePreloader() {
   function warm(href: string) {
     if (document.hidden || href === currentRef.current) return;
     const watch = /^\/(watch|regarder)\//.test(href);
-    if (watch) warmWatch(href);
+    if (watch) warmWatch(href, { prepareVideo: true });
     if (recentlyVisited(href)) return;
     const key = userKeyRef.current + ":" + href;
     const now = Date.now();

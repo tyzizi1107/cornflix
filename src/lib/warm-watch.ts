@@ -1,6 +1,6 @@
 "use client";
 
-import { orderStreams, bestQualityPixels } from "./providers/stream-order";
+import { orderStreams } from "./providers/stream-order";
 import { readSharedStreams, recentStreams, rememberStreams, streamCacheKey } from "./player-stream-cache";
 import { prepareVideo } from "./prepared-video";
 
@@ -65,7 +65,7 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   try { storedLanguage = window.localStorage.getItem("cornflix-player-language"); } catch { /* stockage indisponible */ }
   const preferred = url.searchParams.get("lang") ?? options.preferLanguage ?? storedLanguage;
   const preference = slug === "film" || preferred === "vf" ? "vf" : "vostfr";
-  const prepare = (early = false) => {
+  const prepare = () => {
     if (!options.prepareVideo || options.shouldContinue?.() === false) return;
     const cached = recentStreams.get(key);
     if (!cached || Date.now() - cached.at >= 60_000) return;
@@ -73,11 +73,11 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
     const compatible = cached.streams.filter(item => item.language === preference &&
       (!item.tracks?.videoCodec || probe.canPlayType(`video/mp4; codecs="${item.tracks.videoCodec}"`)));
     const source = orderStreams(compatible, { preferLanguage: preference })[0];
-    if (source && (!early || bestQualityPixels(source) >= 1080)) void prepareVideo(source, options.position, options.priority ?? 2);
+    if (source) void prepareVideo(source, options.position, options.priority ?? 2);
   };
   const cached = recentStreams.get(key);
   if (cached && !cached.partial && Date.now() - cached.at < (options.maxAge ?? 45_000)) {
-    if (options.prepareVideo) warmPlayerPage(href, key);
+    warmPlayerPage(href, key);
     prepare();
     return;
   }
@@ -85,7 +85,7 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   if (existing) {
     if (options.prepareVideo) {
       existing.listeners.add(prepare);
-      prepare(true);
+      prepare();
     }
     return;
   }
@@ -98,16 +98,16 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
     }
     return;
   }
-  if (options.prepareVideo) warmPlayerPage(href, key);
+  warmPlayerPage(href, key);
   void import("hls.js").catch(() => undefined);
   const params = new URLSearchParams({ id: decodedId, season, episode, progressive: "1", prefer: preference });
   const listeners = new Set([prepare]);
   const task = readSharedStreams(key, `/api/streams?${params}`, AbortSignal.timeout(100_000), payload => {
     rememberStreams(key, payload);
-    for (const listener of listeners) listener(!!payload.partial);
+    for (const listener of listeners) listener();
   }).catch(() => undefined).finally(() => {
     if (pending.get(key)?.task === task) pending.delete(key);
-    for (const listener of listeners) listener(false);
+    for (const listener of listeners) listener();
     const next = queued;
     queued = null;
     if (next && (location.pathname === next.pathname || location.pathname === new URL(next.href, location.origin).pathname)) warmWatch(next.href, next.options);

@@ -72,12 +72,9 @@ export function AnimeDetailHero({
     const timer = window.setTimeout(() => {
       if (document.hidden) return;
       router.prefetch(target, { kind: PrefetchKind.FULL });
-      // Une seule cible évidente sur une fiche. Le hero de l'accueil défile :
-      // ne pas déclencher une recherche provider à chaque changement de slide.
-      if (!featuredHref) warmWatch(target, { priority: 3, preferLanguage: user?.preferences.preferredLanguage });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [target, loading, router, featuredHref, user?.preferences.preferredLanguage]);
+  }, [target, loading, router]);
 
   const heading = logo ? (
     <img
@@ -197,7 +194,7 @@ export function AnimeDetailHero({
                   data-watch-position={position}
                   onClick={() => {
                     performance.mark("cornflix:watch-click");
-                    warmWatch(target, { priority: 5, preferLanguage: user?.preferences.preferredLanguage });
+                    warmWatch(target, { priority: 5, prepareVideo: true, preferLanguage: user?.preferences.preferredLanguage });
                   }}
                   className={cn(
                     "inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white transition",

@@ -878,27 +878,42 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
   });
   const wavesStartedAt = Date.now();
+  // Laisse aux providers prioritaires un court temps d'avance, puis démarre
+  // les autres sans attendre qu'un provider lent atteigne son budget : un
+  // premier wave bloqué ne doit plus retarder une source rapide.
+  const FIRST_WAVE_GRACE_MS = 1_500;
   const runWaves = async () => {
-    const flags: boolean[] = [];
     // Les providers « eager » (Nebulaflix) démarrent immédiatement et ne
     // bloquent jamais le démarrage des vagues suivantes.
-    const eagerPromises = eager.map(runOne);
-    if (firstWave.length > 0) {
-      flags.push(...await Promise.all(firstWave.map(runOne)));
-    }
+    const eagerPromise = Promise.all(eager.map(runOne));
+    const firstPromise = Promise.all(firstWave.map(runOne));
+    const remainingFlags: boolean[] = [];
     let ranAll = true;
-    for (let index = 0; index < remaining.length; index += PROVIDER_WAVE_SIZE) {
-      if (Date.now() - wavesStartedAt >= TOTAL_BUDGET_MS) {
-        ranAll = false;
-        break;
+    const remainingPromise = (async () => {
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          firstPromise,
+          new Promise<void>(resolve => { graceTimer = setTimeout(resolve, FIRST_WAVE_GRACE_MS); }),
+        ]);
+      } finally {
+        clearTimeout(graceTimer);
       }
-      const batch = remaining.slice(index, index + PROVIDER_WAVE_SIZE);
-      flags.push(...await Promise.all(batch.map(runOne)));
-    }
-    if (eagerPromises.length > 0) {
-      flags.push(...await Promise.all(eagerPromises));
-    }
-    return { flags, ranAll };
+      const queue = [...remaining];
+      const worker = async () => {
+        while (queue.length > 0) {
+          if (Date.now() - wavesStartedAt >= TOTAL_BUDGET_MS) {
+            ranAll = false;
+            return;
+          }
+          const provider = queue.shift()!;
+          remainingFlags.push(await runOne(provider));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(PROVIDER_WAVE_SIZE, queue.length) }, worker));
+    })();
+    const [firstFlags, eagerFlags] = await Promise.all([firstPromise, eagerPromise, remainingPromise]);
+    return { flags: [...firstFlags, ...eagerFlags, ...remainingFlags], ranAll };
   };
   let deadline: ReturnType<typeof setTimeout>;
   let allProvidersHealthy = false;
