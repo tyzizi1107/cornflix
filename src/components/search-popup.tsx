@@ -29,7 +29,7 @@ const FILTERS: Array<{ value: Filter; label: string }> = [
   { value: "tout", label: "Tout" },
   { value: "film", label: "Films" },
   { value: "serie", label: "Séries" },
-  { value: "anime", label: "Animés" },
+  { value: "anime", label: "Animes" },
 ];
 
 /** Recherches récentes, gardées dans le navigateur (jamais envoyées). */
@@ -65,6 +65,8 @@ function writeRecent(list: string[]) {
 
 type Results = { hits: Hit[]; total: number; genres: string[]; years: string[] };
 const cache = new Map<string, { at: number; data: Results }>();
+const TRENDS_TTL = 5 * 60_000;
+let trendsCache: { at: number; hits: Hit[]; tracked: boolean } | null = null;
 function thumbnail(src: string | null, size: number) {
   return (
     src?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/(original|w\d+)\//, `https://image.tmdb.org/t/p/w${size}/`) ??
@@ -113,13 +115,21 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
   }, []);
 
   useEffect(() => {
+    if (trendsCache && Date.now() - trendsCache.at < TRENDS_TTL) {
+      setTrends(trendsCache.hits);
+      setTracked(trendsCache.tracked);
+      return;
+    }
     const abort = new AbortController();
-    fetch("/api/recherche/tendances", { signal: abort.signal, cache: "no-store" })
+    fetch("/api/recherche/tendances", { signal: abort.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (abort.signal.aborted) return;
-        setTrends(data?.hits?.slice(0, 10) ?? []);
-        setTracked(Boolean(data?.tracked));
+        const hits: Hit[] = data?.hits?.slice(0, 10) ?? [];
+        const tracked = Boolean(data?.tracked);
+        if (data) trendsCache = { at: Date.now(), hits, tracked };
+        setTrends(hits);
+        setTracked(tracked);
       })
       .catch(() => {
         if (!abort.signal.aborted) setTrends([]);
@@ -149,7 +159,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
       } catch {
         if (!abort.signal.aborted) setResponse({ key });
       }
-    }, 180);
+    }, 250);
     return () => {
       clearTimeout(timer);
       abort.abort();
@@ -198,7 +208,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
       }).catch(() => undefined);
     }
     onClose();
-    router.push(detailHref(hit.id));
+    router.push(detailHref(hit.id, hit.type));
   }
   function catalogue() {
     remember();
@@ -241,7 +251,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
             maxLength={120}
             autoComplete="off"
             spellCheck={false}
-            aria-label="Rechercher un film, une série ou un animé"
+            aria-label="Rechercher un film, une série ou un anime"
             placeholder="Rechercher un titre…"
             onChange={(event) => change(event.target.value)}
             onKeyDown={(event) => {
@@ -325,7 +335,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
                     <li key={hit.id} className="min-w-0">
                       <button
                         data-result
-                        data-prefetch-href={detailHref(hit.id)} onClick={() => open(hit)}
+                        data-prefetch-href={detailHref(hit.id, hit.type)} onClick={() => open(hit)}
                         className={cn("group w-full rounded-xl text-left", cursor === i && "ring-2 ring-brand")}
                       >
                         <div className="relative aspect-[2/3] overflow-hidden rounded-xl">
@@ -445,7 +455,7 @@ export function SearchPopup({ initialQuery, onClose }: { initialQuery: string; o
                         <button
                           data-result
                           aria-label={hit.title}
-                          data-prefetch-href={detailHref(hit.id)} onClick={() => open(hit)}
+                          data-prefetch-href={detailHref(hit.id, hit.type)} onClick={() => open(hit)}
                           className={cn(
                             "group block w-full rounded-2xl text-left focus-visible:ring-2 focus-visible:ring-brand",
                             cursor === i && "ring-2 ring-brand ring-offset-4 ring-offset-bg-soft",

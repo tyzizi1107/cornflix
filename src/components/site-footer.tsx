@@ -17,7 +17,7 @@ export function SiteFooter() {
             <BrandLogo size="compact" />
           </Link>
           <p className="mt-5 text-[13px] leading-relaxed text-muted">
-Le site CornFlix.fr n'héberge aucun fichier vidéo, que ce soit pour du streaming ou du téléchargements. Celui-ci consiste en une indexation de liens vidéos sur différents hébergeurs publiques et connus.
+CornFlix réunit un catalogue de films, séries et mangas, ainsi que les médias dont la diffusion est autorisée.
           </p>
           <p className="mt-3 text-xs text-muted/80">
             Métadonnées d’épisodes complémentaires : <a className="underline underline-offset-2 hover:text-brand-2" href="https://www.tvmaze.com/" target="_blank" rel="noreferrer">TVmaze</a> (CC BY-SA).

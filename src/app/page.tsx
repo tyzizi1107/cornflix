@@ -1,14 +1,17 @@
 import { watchSourceDetail } from "@/lib/watch-data";
-import { HeroPlaceholder } from "@/components/page-placeholders";
+import { HeroPlaceholder, MangaPlaceholders } from "@/components/page-placeholders";
 import { Suspense } from "react";
 import { HomeRanking } from "@/components/home-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
-import { homePins } from "@/lib/miaw-plan";
+import { homePins, catalogueNewReleases } from "@/lib/catalogue-plan";
 import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
 import { ContinueWatching } from "@/components/continue-watching";
 import { MangaContinueReading } from "@/components/mangas/manga-continue-reading";
+import { MangaRecommendations } from "@/components/mangas/manga-recommendations";
+import { MangaRecommendationCard } from "@/components/mangas/manga-recommendation-card";
+import { getRecentMangaAdditions } from "@/lib/manga-recommendations";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
@@ -25,46 +28,72 @@ const cachedPins = unstable_cache(homePins, ["home-pins"], {
 });
 
 export default async function HomePage() {
-  const [home, layout] = await Promise.all([getHomeData(), cachedHomeLayout().catch(() => emptyLayout)]);
-  const pending = cachedShelves(home, layout).then(filterHomeShelves);
-  let pins = await filterAvailable(await cachedPins(layout.hero).catch(() => []));
-  if (pins.length !== layout.hero.length) {
-    const { items } = await catalogueBrowserData().catch(() => ({ items: [] as AnimeSummary[] }));
-    pins = layout.hero.flatMap(id => items.find(item => item.id === id) ?? []);
-  }
+  const [home, layout] = await Promise.all([
+    getHomeData().catch(error => {
+      console.warn("[accueil] Données générales indisponibles :", error instanceof Error ? error.message : String(error));
+      return { featured: [], recent: [], trending: [], heroPool: [] } as Home;
+    }),
+    cachedHomeLayout().catch(() => emptyLayout),
+  ]);
+  // Les rubriques du compte et les nouveautés ne dépendent pas du catalogue
+  // complet. Les autres disposent d'une sélection de secours immédiatement.
+  const fallback = selectShelves(home, layout, [...new Map([...home.recent, ...home.heroPool].map(item => [item.id, item])).values()]);
+  const pending = loadHomeShelves(home, layout, fallback);
   return (
     <main className="overflow-hidden pb-20">
       <Suspense fallback={<HeroPlaceholder />}>
-        <HomeHero pool={home.heroPool ?? home.featured ?? home.trending} pins={pins} />
+        <HomeHeroWithPins home={home} layout={layout} />
       </Suspense>
-      <Suspense fallback={<div className="mx-auto mt-8 h-48 w-[92%] rounded-xl bg-black" />}>
-        <Shelves home={home} layout={layout} pending={pending} />
-      </Suspense>
+      <Shelves home={home} layout={layout} pending={pending} fallback={fallback} />
     </main>
   );
+}
+
+async function HomeHeroWithPins({ home, layout }: { home: Home; layout: typeof emptyLayout }) {
+  let pins = await filterAvailable(await cachedPins(layout.hero).catch(() => []));
+  if (pins.length !== layout.hero.length) {
+    const known = new Map([...home.heroPool, ...home.recent, ...pins].map(item => [item.id, item]));
+    pins = layout.hero.flatMap(id => known.get(id) ?? []);
+  }
+  return <HomeHero pool={home.heroPool ?? home.featured ?? home.trending} pins={pins} />;
 }
 
 type Home = Awaited<ReturnType<typeof getHomeData>>;
 type Row = { title: string; items: AnimeSummary[]; href?: string };
 
-// Seules les cartes visibles sont conservées dans le cache disque de Next.
-// Les données du compte et la reprise de lecture restent côté client.
-const cachedShelves = unstable_cache(selectShelves, ["home-shelves-v1"], {
-  revalidate: 300, tags: ["home-layout", "home-data"],
-});
+// Le catalogue possède déjà son propre cache mémoire. Le parcours de 25 000
+// fiches ne doit pas retenir le rendu de la page, même si Mongo est lent.
+async function loadHomeShelves(home: Home, layout: typeof emptyLayout, fallback: ReturnType<typeof selectShelves>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      catalogueBrowserData().then(catalogue => filterHomeShelves(selectShelves(home, layout, catalogue.items))),
+      new Promise<ReturnType<typeof selectShelves>>(resolve => {
+        timer = setTimeout(() => {
+          console.warn("[accueil] Catalogue lent : affichage de la sélection de secours.");
+          resolve(fallback);
+        }, 12_000);
+      }),
+    ]);
+  } catch (error) {
+    console.warn("[accueil] Rubriques du catalogue indisponibles :", error instanceof Error ? error.message : String(error));
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
-async function selectShelves(home: Home, layout: typeof emptyLayout) {
-  const catalogue = await catalogueBrowserData();
-  const byId = new Map(catalogue.items.map((item) => [item.id, item]));
+function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSummary[]) {
+  const byId = new Map(items.map((item) => [item.id, item]));
   const resolve = (ids: string[]) => ids.flatMap((id) => byId.get(id) ?? []);
-  const ranked = (catalogue.items.length ? catalogue.items : home.trending)
+  const ranked = (items.length ? items : home.trending)
     .filter((item) => item.affiche && item.score > 0)
     .sort((a, b) => b.score - a.score);
   const kind = (item: AnimeSummary) => classifyMediaType(isFilm(item.type) ? "movie" : "tv", item.genres);
   const formats = [
     ["film", "Films"],
     ["serie", "Séries"],
-    ["anime", "Animés"],
+    ["anime", "Animes"],
   ] as const;
   const groups = [
     { label: "Tout", items: ranked.slice(0, 10) },
@@ -107,7 +136,7 @@ async function selectShelves(home: Home, layout: typeof emptyLayout) {
     },
     {
       id: "discoverAnime",
-      title: "L’univers des animés",
+      title: "L’univers des animes",
       matches: (item) => kind(item) === "anime",
       href: "/catalogue?type=anime",
     },
@@ -179,44 +208,116 @@ async function filterHomeShelves(data: Awaited<ReturnType<typeof selectShelves>>
   };
 }
 
-async function Shelves({ home, layout, pending }: {
+function Shelves({ home, layout, pending, fallback }: {
   home: Home;
   layout: typeof emptyLayout;
-  pending: ReturnType<typeof selectShelves>;
+  pending: ReturnType<typeof loadHomeShelves>;
+  fallback: ReturnType<typeof selectShelves>;
 }) {
-  const { groups, trendingCustom, promoCustom, calendarCustom, tiles, rows } = await pending;
   const explicitTitle = (id: HomeSectionId) => layout.sections.find(section => section.id === id)?.title?.trim() || undefined;
   const titleFor = (id: HomeSectionId, fallback: string) => explicitTitle(id) ?? fallback;
-  function shelf(title: string, items: AnimeSummary[], href?: string) {
-    if (!items.length) return null;
-    return (
-      <SectionRow title={title} href={href}>
-        {items.map((anime) => (
-          <AnimeCard key={anime.id} anime={anime} />
-        ))}
-      </SectionRow>
-    );
-  }
+  const specialSections = new Set([
+    "continueWatching",
+    "continueMangaReading",
+    "mangaRecommendations",
+    "recentAnime",
+  ]);
+  const catalogueSections = Object.fromEntries(layout.sections.filter(({ id, enabled }) => enabled &&
+    !specialSections.has(id)).map(({ id }) => [id,
+      <Suspense key={id} fallback={<CatalogueShelf id={id} data={fallback} layout={layout} />}>
+        <DeferredCatalogueShelf id={id} pending={pending} layout={layout} />
+      </Suspense>,
+  ]));
   return (
       <HomeSections
         layoutSections={layout.sections}
         sections={{
-          trending: trendingCustom.length
-            ? shelf(titleFor("trending", "Top 10 des mieux notés"), trendingCustom)
-            : <HomeRanking groups={groups} title={titleFor("trending", "Top 10 des mieux notés")} />,
-          promo: promoCustom.length
-            ? shelf(titleFor("promo", "Explorer par genre"), promoCustom)
-            : <HomePromo tiles={tiles} title={titleFor("promo", "Explorer par genre")} />,
-          calendar: calendarCustom.length
-            ? shelf(titleFor("calendar", "Calendrier du jour"), calendarCustom)
-            : <CalendarTeaser title={explicitTitle("calendar")} />,
-          recentAnime: shelf(titleFor("recentAnime", "Derniers ajouts"), home.recent, "/catalogue?sort=recent"),
+          ...catalogueSections,
+          recentAnime: (
+            <Suspense
+              fallback={
+                home.recent.length ? (
+                  <Shelf title={titleFor("recentAnime", "Ajouts récents")} items={home.recent} href="/catalogue?sort=recent" />
+                ) : (
+                  <SectionRow title={titleFor("recentAnime", "Ajouts récents")} href="/catalogue?sort=recent" showArrows={false}>
+                    <p className="w-full rounded-2xl border border-line bg-panel/40 p-5 text-sm text-muted">Aucun nouvel ajout daté pour le moment.</p>
+                  </SectionRow>
+                )
+              }
+            >
+              <RecentAdditions title={titleFor("recentAnime", "Ajouts récents")} />
+            </Suspense>
+          ),
           continueWatching: <ContinueWatching title={titleFor("continueWatching", "Reprendre le visionnage")} />,
           continueMangaReading: <MangaContinueReading title={titleFor("continueMangaReading", "Reprendre la lecture")} />,
-          ...Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, shelf(row.title, row.items, row.href)])),
+          mangaRecommendations: (
+            <Suspense
+              key="mangaRecommendations"
+              fallback={
+                <MangaPlaceholders
+                  title={titleFor("mangaRecommendations", "Recommandations mangas")}
+                  subtitle="Des scans et webtoons à découvrir."
+                  count={5}
+                />
+              }
+            >
+              <MangaRecommendations title={titleFor("mangaRecommendations", "Recommandations mangas")} />
+            </Suspense>
+          ),
         }}
       />
   );
+}
+
+/** Mélange les derniers ajouts vidéo (films, séries, animes) et mangas. */
+async function RecentAdditions({ title }: { title: string }) {
+  const [videos, mangas] = await Promise.all([
+    catalogueNewReleases(12).catch(() => []),
+    getRecentMangaAdditions(12).catch(() => []),
+  ]);
+  const entries = [
+    ...videos.map((item) => ({
+      key: `video:${item.id}`,
+      at: item.sourceUpdatedAt ?? 0,
+      node: <AnimeCard key={`video:${item.id}`} anime={item} />,
+    })),
+    ...mangas.map((item) => ({
+      key: `manga:${item.slug}`,
+      at: item.activityAt ?? 0,
+      node: <MangaRecommendationCard key={`manga:${item.slug}`} item={item} />,
+    })),
+  ].sort((a, b) => b.at - a.at);
+  return (
+    <SectionRow title={title} href="/catalogue?sort=recent" showArrows={entries.length > 5}>
+      {entries.length ? entries.map((entry) => entry.node) : (
+        <p className="w-full rounded-2xl border border-line bg-panel/40 p-5 text-sm text-muted">Aucun nouvel ajout daté pour le moment.</p>
+      )}
+    </SectionRow>
+  );
+}
+
+function Shelf({ title, items, href }: Row) {
+  if (!items.length) return null;
+  return <SectionRow title={title} href={href}>{items.map(anime => <AnimeCard key={anime.id} anime={anime} />)}</SectionRow>;
+}
+
+function CatalogueShelf({ id, data, layout }: { id: HomeSectionId; data: ReturnType<typeof selectShelves>; layout: typeof emptyLayout }) {
+  const title = layout.sections.find(section => section.id === id)?.title?.trim() || undefined;
+  if (id === "trending") return data.trendingCustom.length
+    ? <Shelf title={title ?? "Top 10 des mieux notés"} items={data.trendingCustom} />
+    : <HomeRanking groups={data.groups} title={title} />;
+  if (id === "promo") return data.promoCustom.length
+    ? <Shelf title={title ?? "Explorer par genre"} items={data.promoCustom} />
+    : <HomePromo tiles={data.tiles} title={title} />;
+  if (id === "calendar") return data.calendarCustom.length
+    ? <Shelf title={title ?? "Calendrier du jour"} items={data.calendarCustom} />
+    : <CalendarTeaser title={title} />;
+  const row = data.rows[id];
+  return row ? <Shelf {...row} /> : null;
+}
+
+async function DeferredCatalogueShelf({ id, pending, layout }: { id: HomeSectionId; pending: ReturnType<typeof loadHomeShelves>; layout: typeof emptyLayout }) {
+  return <CatalogueShelf id={id} data={await pending} layout={layout} />;
 }
 
 async function HomeHero({ pool, pins }: { pool: AnimeSummary[]; pins: AnimeSummary[] }) {
@@ -263,7 +364,7 @@ const heroItem = unstable_cache(
       })) ?? [],
       playHref:
         playable && detail
-          ? watchHref(detail.id, playable.season.slug, playable.episode.number, playable.language)
+          ? watchHref(detail.id, playable.season.slug, playable.episode.number, playable.language, detail.type)
           : undefined,
     };
   },

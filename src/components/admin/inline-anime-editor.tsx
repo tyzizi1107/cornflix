@@ -50,7 +50,7 @@ export function InlineAnimeEditor({ animeId }: { animeId: string }) {
             <CloseIcon className="size-4" />
           </button>
         </header>
-        {open && <AnimeManager initialAnimeId={animeId} />}
+        {open && <AnimeManager key={animeId} initialAnimeId={animeId} onRemoved={() => dialog.current?.close()} />}
       </dialog>
     </>
   );

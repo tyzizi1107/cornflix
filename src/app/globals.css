@@ -654,7 +654,7 @@ html[data-theme="light"] [class*="border-white/"] {
 .home-rank-poster {
   position: relative;
   width: 100%;
-  aspect-ratio: 0.74;
+  aspect-ratio: 2 / 3;
   overflow: hidden;
   border: 1px solid #ffffff20;
   border-radius: 1.15rem;
@@ -694,6 +694,9 @@ html[data-theme="light"] [class*="border-white/"] {
 }
 @media (min-width: 1024px) {
   .home-ranked-card { width: calc((100% - 80px) / 5); flex-basis: calc((100% - 80px) / 5); }
+}
+@media (min-width: 1280px) {
+  .home-ranked-card { width: calc((100% - 100px) / 6); flex-basis: calc((100% - 100px) / 6); }
 }
 
 /* Sous-titres du lecteur.

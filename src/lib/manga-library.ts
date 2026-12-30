@@ -198,7 +198,6 @@ export function subscribe(listener: () => void): () => void {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flushPendingPushes(true);
     });
-    window.setInterval(() => syncForScope(lastScope), 30_000);
     window.setTimeout(() => syncForScope(lastScope), 0);
   }
   return () => {

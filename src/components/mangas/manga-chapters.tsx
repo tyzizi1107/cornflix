@@ -5,7 +5,9 @@ import { useMemo, useState } from "react";
 import { SearchIcon, CloseIcon, ChevronDownIcon } from "@/components/icons";
 import { FigPlayIcon } from "@/components/figma-icons";
 import { SearchSelect } from "@/components/search-select";
+import { PosterImage } from "@/components/poster-image";
 import { useMangaProgress } from "@/lib/manga-library";
+import { mangaPageSourceUrl } from "@/lib/manga-pages";
 
 type Props = {
   slug: string;
@@ -13,11 +15,13 @@ type Props = {
   lang: string;
   chapters: number[];
   counts: Record<number, number>;
+  oeuvre: string;
+  chapterPaths?: Record<number, string>;
 };
 
 const VISIBLE_STEP = 60;
 
-export function MangaChapters({ slug, variant, lang, chapters, counts }: Props) {
+export function MangaChapters({ slug, variant, lang, chapters, counts, oeuvre, chapterPaths }: Props) {
   const [sort, setSort] = useState("recent");
   const [search, setSearch] = useState("");
   const [visible, setVisible] = useState(VISIBLE_STEP);
@@ -60,9 +64,19 @@ export function MangaChapters({ slug, variant, lang, chapters, counts }: Props) 
             return (
               <li key={chapter}>
                 <Link href={`/mangas/${slug}/${chapter}?${params}`} prefetch={false}
-                  className={`group flex min-h-20 items-center gap-3 rounded-xl border px-3 py-3 transition hover:border-brand/70 hover:bg-brand/10 ${active ? "border-brand/70 bg-brand/10" : "border-line bg-panel"}`}>
-                  <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-bg-soft text-brand-2 group-hover:bg-brand group-hover:text-white"><FigPlayIcon className="size-4" /></span>
-                  <span className="min-w-0">
+                  className={`group block overflow-hidden rounded-xl border transition hover:border-brand/70 hover:bg-brand/10 focus-visible:outline-2 focus-visible:outline-brand ${active ? "border-brand/70 bg-brand/10" : "border-line bg-panel"}`}>
+                  <div className="relative aspect-[2/3] overflow-hidden bg-bg-soft">
+                    <PosterImage
+                      src={counts[chapter] > 0 ? mangaPageSourceUrl(oeuvre, chapterPaths?.[chapter] ?? chapter, 1) : null}
+                      alt={`Première page du chapitre ${chapter}`}
+                      fit="contain"
+                      className="transition duration-300 group-hover:scale-[1.025]"
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/70 to-transparent" />
+                    <span className="absolute bottom-3 left-3 grid size-9 place-items-center rounded-full bg-brand text-white shadow-lg transition group-hover:bg-white group-hover:text-brand"><FigPlayIcon className="size-4" /></span>
+                    {active && <div className="absolute inset-x-3 bottom-1 h-0.5 overflow-hidden rounded-full bg-white/40"><div className="h-full bg-brand" style={{ width: `${Math.min(100, ((saved?.page ?? 1) / Math.max(1, counts[chapter] ?? 1)) * 100)}%` }} /></div>}
+                  </div>
+                  <span className="block min-w-0 px-3 py-3">
                     <span className="block truncate text-sm font-bold text-ink">Chapitre {chapter}</span>
                     <span className="mt-1 block truncate text-xs text-muted">{active ? `Page ${saved?.page ?? 1} / ${counts[chapter]}` : `${counts[chapter] ?? 0} pages`}</span>
                   </span>

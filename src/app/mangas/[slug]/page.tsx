@@ -9,6 +9,8 @@ import { PosterImage } from "@/components/poster-image";
 import { HeroBackdrop } from "@/components/hero-backdrop";
 import { ArrowLeftIcon, AlertTriangleIcon } from "@/components/icons";
 import { getMangaEntry, resolveMangaDisplayInfo, resolveMangaSelection } from "@/lib/mangas";
+import { detailHref } from "@/lib/anime-types";
+import { mangaFirstChapterImage } from "@/lib/manga-pages";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +25,7 @@ function normalizeSlug(value: string): string {
 }
 
 function catalogueHref(info: { catalogueId: string; catalogueType: string }): string {
-  return info.catalogueType === "film" ? `/movie/${info.catalogueId}` : `/serie/${info.catalogueId}`;
+  return detailHref(info.catalogueId, info.catalogueType);
 }
 
 export async function generateMetadata({ params }: Pick<PageProps, "params">): Promise<Metadata> {
@@ -56,7 +58,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
   const queryString = new URLSearchParams({ variant: selection.variant.key, lang: selection.lang.code });
   const retryQuery = new URLSearchParams({ retry: "1", ...(query.variant ? { variant: query.variant } : {}), ...(query.lang ? { lang: query.lang } : {}) });
   const titre = info?.titre ?? entry.titre;
-  const poster = info?.affiche ?? entry.affiche ?? meta?.affiche ?? null;
+  const poster = mangaFirstChapterImage(meta) ?? info?.affiche ?? entry.affiche ?? meta?.affiche ?? null;
   const synopsis = info?.synopsis ?? meta?.synopsis ?? null;
   const chapters = meta?.chapters ?? [];
   const firstChapter = chapters[0];
@@ -99,7 +101,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                 <MangaDetailActions slug={slug} variant={selection.variant.key} lang={selection.lang.code} chapters={chapters} />
                 {info?.catalogueId && <Link href={catalogueHref({ catalogueId: info.catalogueId, catalogueType: info.catalogueType ?? "serie" })} prefetch={false}
                   className="inline-flex h-13 items-center gap-2 rounded-2xl border border-white/20 bg-black/20 px-5 text-sm font-bold text-white transition hover:bg-white/15">
-                  Voir l’animé
+                  Voir l’anime
                 </Link>}
               </div>
             </div>
@@ -145,7 +147,7 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
 
         {fallback && <p className="mt-3 text-sm text-muted">La version par défaut ne répond pas. Une autre version disponible est affichée.</p>}
         {meta && chapters.length ? (
-          <div className="pt-8"><MangaChapters key={queryString.toString()} slug={slug} variant={selection.variant.key} lang={selection.lang.code} chapters={chapters} counts={meta.counts} /></div>
+          <div className="pt-8"><MangaChapters key={queryString.toString()} slug={slug} variant={selection.variant.key} lang={selection.lang.code} chapters={chapters} counts={meta.counts} oeuvre={meta.oeuvre} chapterPaths={meta.chapterPaths} /></div>
         ) : (
           <div className="mt-8 flex flex-col items-center rounded-2xl border border-line bg-bg-soft px-5 py-12 text-center">
             <AlertTriangleIcon className="size-8 text-brand-2" />

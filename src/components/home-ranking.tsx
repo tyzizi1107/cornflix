@@ -41,8 +41,8 @@ export function HomeRanking({
       </div>
       <ScrollRow key={group.label} label={group.label} mobileGutter>
         {group.items.map((anime, i) => (
-          <Link key={anime.id} href={detailHref(anime.id)} className="home-ranked-card group/rank">
-            <PendingPage href={detailHref(anime.id)} />
+          <Link key={anime.id} href={detailHref(anime.id, anime.type)} className="home-ranked-card group/rank">
+            <PendingPage href={detailHref(anime.id, anime.type)} />
             <div className="home-rank-poster">
               <PosterImage
                 src={anime.affiche}

@@ -7,7 +7,7 @@ import { isSameOrigin, jsonError } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import { isCustomAvatar } from "@/lib/avatar";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 
 export const runtime = "nodejs";
 
@@ -69,7 +69,7 @@ export async function POST(request: Request) {
 
   const userId = new ObjectId(session.id);
   const db = await getDb();
-  const users = db.collection<UserDoc>(COLLECTIONS.users);
+  const users = scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user);
   const current = await users.findOne({ _id: userId }, { projection: { avatar: 1, name: 1 } });
   if (!current) return jsonError(404, "Compte introuvable.");
 

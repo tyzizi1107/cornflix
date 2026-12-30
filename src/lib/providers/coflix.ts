@@ -150,7 +150,8 @@ export async function extractCoflixStreams(context: ProviderContext): Promise<Pr
   const { titles, mediaType, season, episode, signal } = context;
   if (titles.length === 0) return [];
 
-  const candidates = await search(titles, signal);
+  const wantedPath = mediaType === "movie" ? "/film/" : "/serie/";
+  const candidates = (await search(titles, signal)).filter((candidate) => candidate.url.toLowerCase().includes(wantedPath));
   if (candidates.length === 0) {
     if (process.env.PROVIDER_DEBUG === "1") console.log("[coflix] aucune fiche pour", titles[0]);
     return [];

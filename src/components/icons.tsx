@@ -394,3 +394,22 @@ export function ListVideoIcon(props: IconProps) {
     </StrokeIcon>
   );
 }
+
+export function RefreshIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M20 7v5h-5" />
+      <path d="M4 17v-5h5" />
+      <path d="M6.1 8.5A7 7 0 0 1 18.7 7L20 12M4 12l1.3 5A7 7 0 0 0 17.9 15.5" />
+    </StrokeIcon>
+  );
+}
+
+export function BookOpenIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <path d="M12 6.5C10.5 5 8.4 4.4 4.5 4.5v13c3.9-.1 6 .5 7.5 2 1.5-1.5 3.6-2.1 7.5-2v-13c-3.9-.1-6 .5-7.5 2z" />
+      <path d="M12 6.5v13" />
+    </StrokeIcon>
+  );
+}

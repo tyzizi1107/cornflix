@@ -97,26 +97,27 @@ export function CalendarLoading() {
   const timeline = useOptionalAuth()?.user?.preferences.calendarView === "timeline";
   return (
     <Frame>
-      <Heading>Calendrier</Heading>
-      <div className="rounded-3xl border border-line bg-bg-soft">
-        <SearchBar />
-        <Toolbar />
-        <div className="grid grid-cols-7 gap-1 px-2 pb-3 sm:gap-2 sm:px-7 sm:pb-6">
+      <div className="flex items-end justify-between gap-4">
+        <h1 className="font-display text-4xl font-bold tracking-tight sm:text-5xl">Calendrier</h1>
+        <div className="h-11 w-28 rounded-full bg-black" />
+      </div>
+      <div className="rounded-2xl border border-line bg-bg-soft sm:rounded-3xl">
+        <div className="flex justify-between gap-3 px-4 pb-4 pt-5 sm:px-6 sm:pt-6"><div className="h-5 w-32 rounded-full bg-black" /><div className="h-4 w-16 rounded-full bg-black" /></div>
+        <div className="grid grid-cols-7 gap-1 px-2 pb-4 sm:gap-2 sm:px-6 sm:pb-6">
           {Array.from({ length: 7 }, (_, i) => (
-            <div key={i} className="h-24 rounded-xl bg-black" />
+            <div key={i} className="h-[88px] rounded-xl bg-black sm:h-32 sm:rounded-2xl" />
           ))}
         </div>
       </div>
+      <div className="flex flex-wrap justify-between gap-3 border-b border-line pb-5"><div className="h-12 w-full rounded-full bg-black sm:w-80" /><div className="h-12 w-full rounded-xl bg-black sm:w-80" /></div>
       <div className="h-7 w-48 rounded-full bg-black" />
       {timeline ? [1, 2, 3, 4].map((i) => (
-        <div key={i} className="flex items-center gap-4">
-          <div className="h-4 w-12 rounded-full bg-black" />
-          <div className="aspect-[2/3] w-12 rounded-lg bg-black sm:w-16" />
-          <div className="flex-1">
-            <Lines />
-          </div>
+        <div key={i} className="flex items-center gap-3 sm:gap-6">
+          <div className="h-4 w-12 rounded-full bg-black sm:w-20" />
+          <div className="size-2 rounded-full bg-panel-2" />
+          <div className="flex min-w-0 flex-1 items-center gap-4 rounded-xl border border-line bg-bg-soft p-3"><div className="aspect-[2/3] w-14 rounded-lg bg-black sm:w-20" /><div className="flex-1"><Lines /></div></div>
         </div>
-      )) : <PosterGrid />}
+      )) : <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">{Array.from({ length: 12 }, (_, i) => <div key={i} className="overflow-hidden rounded-xl border border-line bg-bg-soft sm:rounded-2xl"><div className="aspect-[2/3] bg-black" /><div className="px-3 pb-3"><Lines /><div className="mt-3 h-3 w-20 rounded-full bg-black" /></div></div>)}</div>}
     </Frame>
   );
 }
@@ -218,12 +219,12 @@ export function MediaLoading({ kind = "home" }: { kind?: "home" | "show" | "film
                 kind === "show"
                   ? "w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]"
                   : kind === "film"
-                    ? "w-[148px] shrink-0 sm:w-[190px] lg:w-[calc((100%-80px)/5)]"
+                    ? "w-[148px] shrink-0 sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]"
                     : "home-ranked-card"
               }
             >
               <div
-                className={`rounded-xl bg-black ${kind === "show" ? "aspect-[424/167]" : kind === "film" ? "aspect-[246.4/300]" : "aspect-[2/3]"}`}
+                className={`rounded-xl bg-black ${kind === "show" ? "aspect-[424/167]" : "aspect-[2/3]"}`}
               />
               <Lines />
             </div>
@@ -289,8 +290,8 @@ export function PlayerLoading() {
     </div>
   );
 }
-function ResumePlaceholders({ title, subtitle, label, count }: {
-  title: string; subtitle: string; label: string; count: number;
+function ResumePlaceholders({ title, subtitle, label, count, portrait = false }: {
+  title: string; subtitle: string; label: string; count: number; portrait?: boolean;
 }) {
   return (
     <section>
@@ -299,9 +300,9 @@ function ResumePlaceholders({ title, subtitle, label, count }: {
         <p className="mt-1 text-[13px] leading-relaxed text-muted">{subtitle}</p>
       </div>
       <div role="status" aria-label={label} className="flex gap-3 overflow-hidden px-1 pb-2 sm:gap-5">
-        {Array.from({ length: Math.min(count, 4) }, (_, i) => (
-          <div key={i} className="w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]">
-            <div className="aspect-[424/167] rounded-lg bg-black" />
+        {Array.from({ length: Math.min(count, portrait ? 5 : 4) }, (_, i) => (
+          <div key={i} className={`shrink-0 ${portrait ? "w-[148px] sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]" : "w-[300px] lg:w-[calc((100%-40px)/3)]"}`}>
+            <div className={`rounded-lg bg-black ${portrait ? "aspect-[2/3]" : "aspect-[424/167]"}`} />
             <Lines />
           </div>
         ))}
@@ -314,8 +315,8 @@ export function EpisodePlaceholders({ title, count = 3 }: { title: string; count
   return <ResumePlaceholders title={title} count={count} subtitle="La suite de vos histoires préférées." label="Chargement des épisodes" />;
 }
 
-export function MangaPlaceholders({ title, count = 3 }: { title: string; count?: number }) {
-  return <ResumePlaceholders title={title} count={count} subtitle="La suite de vos scans et webtoons préférés." label="Chargement des mangas en cours" />;
+export function MangaPlaceholders({ title, count = 3, subtitle = "La suite de vos scans et webtoons préférés." }: { title: string; count?: number; subtitle?: string }) {
+  return <ResumePlaceholders title={title} count={count} subtitle={subtitle} label="Chargement des mangas" portrait />;
 }
 
 export function MangaCatalogueLoading() {
@@ -360,7 +361,7 @@ export function MangaDetailLoading() {
         <div className="h-24 rounded-2xl border border-line bg-bg-soft" />
         <div className="mt-8 h-8 w-40 rounded-full bg-black" />
         <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {Array.from({ length: 12 }, (_, i) => <div key={i} className="h-20 animate-pulse rounded-xl border border-line bg-panel" />)}
+          {Array.from({ length: 12 }, (_, i) => <div key={i} className="animate-pulse overflow-hidden rounded-xl border border-line bg-panel"><div className="aspect-[2/3] bg-black/50" /><div className="space-y-2 px-3 py-3"><div className="h-4 w-3/4 rounded bg-black/50" /><div className="h-3 w-1/2 rounded bg-black/50" /></div></div>)}
         </div>
       </section>
     </div>

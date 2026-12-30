@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { deleteOtherSessions, getSessionToken, getSessionUser, hashToken } from "@/lib/auth";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { rateLimit } from "@/lib/rate-limit";
 import { validatePassword } from "@/lib/validation";
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   }
 
   const db = await getDb();
-  const users = db.collection<UserDoc>(COLLECTIONS.users);
+  const users = scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user);
   const userId = new ObjectId(session.id);
   const user = await users.findOne({ _id: userId });
   if (!user) return jsonError(401, "Compte introuvable.");

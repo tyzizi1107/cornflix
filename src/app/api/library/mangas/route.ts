@@ -9,7 +9,7 @@ import {
   mangaProgressVersApi,
   parseMangaProgressEntry,
 } from "@/lib/manga-progress";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +29,7 @@ export async function GET() {
   if (!session) return apiError(401, "Vous devez être connecté.");
 
   const db = await getDb();
-  const user = await db.collection<UserDoc>(COLLECTIONS.users).findOne(
+  const user = await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).findOne(
     { _id: new ObjectId(session.id) },
     { projection: { mangaProgress: 1, mangaProgressClearedAt: 1 } },
   );
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
   const clearedPath = `mangaProgressClearedAt.${slug}`;
   const { slug: _slug, ...stored } = entry;
   const db = await getDb();
-  await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+  await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
     {
       _id: userId,
       $and: [
@@ -99,7 +99,7 @@ export async function DELETE(request: Request) {
   if (!body || !isMangaSlug(slug)) return apiError(400, "Manga invalide.");
 
   const db = await getDb();
-  await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+  await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
     { _id: new ObjectId(session.id) },
     {
       $unset: { [`mangaProgress.${slug}`]: "" },

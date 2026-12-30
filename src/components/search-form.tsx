@@ -40,7 +40,7 @@ export function SearchForm({ initialQuery }: { initialQuery: string }) {
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         placeholder="Titre, titre alternatif…"
-        aria-label="Rechercher un animé"
+        aria-label="Rechercher un anime"
         autoFocus
         className="h-14 w-full rounded-full border border-line bg-panel pl-14 pr-32 text-base text-ink placeholder:text-muted/60 transition focus:border-brand/50 focus:bg-panel-2 focus:outline-none"
       />

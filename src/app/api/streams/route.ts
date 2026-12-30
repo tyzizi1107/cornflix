@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { warmImpersonation } from "@/lib/impersonate";
 import { watchSourceDetail, watchTitles } from "@/lib/watch-data";
-import { parseCatalogId } from "@/lib/animes";
+import { parseCatalogId, resolveCatalogId } from "@/lib/animes";
+import { isFilm } from "@/lib/anime-types";
 import { orderStreams } from "@/lib/providers/stream-order";
 import { getStreams, type StreamQuery, type ReadyStream, type StreamsResponse } from "@/lib/providers";
 
@@ -13,6 +14,7 @@ type Lookup = {
   result: Promise<StreamsResponse | null>;
   listeners: Set<Listener>;
   preview?: ReadyStream[];
+  startup: Map<string, ReadyStream>;
   expires: number;
 };
 
@@ -36,9 +38,12 @@ async function progressiveStreams(query: StreamQuery, notify: Listener, signal: 
   if (!lookup) {
     const listeners = new Set<Listener>();
     const entry: Lookup = {
-      listeners, expires: now + 45_000,
+      listeners, startup: new Map(), expires: now + 45_000,
       result: getStreams({ ...query, preferLanguage: null, sourceOrder: null }, items => {
         entry.preview = items;
+        for (const item of items) {
+          if (!entry.startup.has(item.language)) entry.startup.set(item.language, item);
+        }
         for (const listener of listeners) listener(items);
       }),
     };
@@ -57,7 +62,11 @@ async function progressiveStreams(query: StreamQuery, notify: Listener, signal: 
   if (!signal.aborted) {
     active.listeners.add(listener);
     signal.addEventListener("abort", remove, { once: true });
-    if (active.preview) listener(active.preview);
+    // Une recherche déjà finie ne doit pas obliger le lecteur à choisir un
+    // flux plus tardif (bien que mieux noté). Rejouer le premier flux de
+    // chaque langue avant la liste complète, même lors d'un accès au cache.
+    if (active.startup.size) listener([...active.startup.values()]);
+    if (active.preview && active.preview.length > active.startup.size) listener(active.preview);
   }
   try {
     const result = await active.result;
@@ -71,14 +80,6 @@ async function progressiveStreams(query: StreamQuery, notify: Listener, signal: 
  *   → flux prêts à être lus via /api/proxy (HLS / MP4), toutes sources FR.
  */
 export async function GET(request: Request) {
-  const startedAt = Date.now();
-  const trace = process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1";
-  const log = (event: string, details: Record<string, unknown> = {}) => {
-    if (trace) console.info(`[api/streams] ${event}`, JSON.stringify({ ...details, ms: Date.now() - startedAt }));
-  };
-  // Ne jamais inclure les URLs des flux, les cookies ou les identifiants de connexion.
-  const errorType = (error: unknown) => error instanceof Error ? error.name : typeof error;
-  log("requête reçue");
   warmImpersonation();
   const params = new URL(request.url).searchParams;
   const id = (params.get("id") ?? params.get("tmdbId") ?? "").trim();
@@ -96,11 +97,6 @@ export async function GET(request: Request) {
     .filter((value): value is "vf" | "vostfr" => value === "vf" || value === "vostfr");
   // `force=1` : relance explicite (le cache de disponibilité est ignoré).
   const force = /^(?:1|true|oui)$/i.test(params.get("force") ?? "");
-  const diagnostic = { id: id.slice(0, 120), season, episode, force, progressive: params.get("progressive") === "1" };
-  log("recherche", diagnostic);
-  const logResult = (result: StreamsResponse | null) => log("résultat", {
-    ...diagnostic, found: result !== null, streams: result?.streams.length ?? 0, cached: result?.cached === true,
-  });
 
   /**
    * Remakes condensés : épisode absolu de départ de l'arc ET épisodes
@@ -109,19 +105,13 @@ export async function GET(request: Request) {
   const REMAKE_ARCS: Record<string, { start: number; length: number }> = {
     "tv-334601": { start: 523, length: 21 },
   };
-  const canonicalId = (() => {
-    const raw = id.trim();
-    const parsed = parseCatalogId(raw);
-    // Un nombre nu peut être un numéro public : ne pas le figer en `tv-…`.
-    return parsed && /^(tv|series|movie|film)[-:/]\d{1,9}$/i.test(raw)
-      ? `${parsed.mediaType}-${parsed.tmdbId}`
-      : raw;
-  })();
+  const resolvedId = await resolveCatalogId(id);
+  const canonicalId = resolvedId?.documentId ?? (resolvedId ? `${resolvedId.mediaType}-${resolvedId.tmdbId}` : id);
   // Le numéro public (`/regarder/954`) est la forme normale : le remake doit
   // être reconnu avec les deux identifiants, sinon l'arc 523 → 543 est perdu.
   const remake = REMAKE_ARCS[id] ?? REMAKE_ARCS[canonicalId];
   if (process.env.PROVIDER_DEBUG === "1") {
-    const parsedId = parseCatalogId(id);
+    const parsedId = resolvedId;
     console.log("[streams] id", JSON.stringify(id), "→", parsedId ? `${parsedId.mediaType}-${parsedId.tmdbId}` : "NON RÉSOLU",
       "| remake:", remake ? `${remake.start}/${remake.length}` : "aucun");
   }
@@ -129,6 +119,7 @@ export async function GET(request: Request) {
   // Numérotation absolue : les fiches alignées sur le catalogue numérotent les
   // épisodes en continu (saison 23 = épisodes 1156+), c'est cette numérotation
   // que les lecteurs attendent.
+  let catalogType = resolvedId?.mediaType ?? null;
   let absoluteEpisode: number | null = null;
   let seasonLengths: number[] = [];
   let total = 0;
@@ -138,6 +129,7 @@ export async function GET(request: Request) {
     // remplir pendant la requête, et un `954` lu trop tôt désignerait `tv-954`.
     void watchTitles(canonicalId).catch(() => undefined);
     const detail = await watchSourceDetail(canonicalId);
+    if (isFilm(detail?.type)) catalogType = "movie";
     // Les épisodes TMDB portent désormais leur numéro de SÉRIE (One Piece :
     // S23E1 = 1156). C'est la seule source fiable : le résolveur maison
     // retombait sur le numéro affiché pour les saisons en dessous de 1000.
@@ -151,7 +143,7 @@ export async function GET(request: Request) {
     const fromTmdb = Number(wantedEpisodeData?.absoluteNumber);
     if (process.env.PROVIDER_DEBUG === "1") console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
       "| slug:", wantedSeasonData?.slug,
-      "| 1er épisode:", wantedSeasonData?.episodes?.[0]?.number ?? "aucun",
+      "| 1er épisode:", JSON.stringify(wantedSeasonData?.episodes?.[0]?.number).slice(0, 40),
       "| abs du 1er:", wantedSeasonData?.episodes?.[0]?.absoluteNumber);
     // Un remake condensé (One Piece Log : Fish-Man Island Saga, 21 ép.)
     // porte sur un arc précis : son épisode 1 correspond à l'épisode absolu
@@ -167,13 +159,11 @@ export async function GET(request: Request) {
     seasonsForLayout = detail?.seasons ?? [];
     seasonLengths = seasonsForLayout.map((item) => item.episodes.length);
     total = seasonLengths.reduce((sum, length) => sum + length, 0);
-  } catch (cause) {
-    log("détail indisponible", { ...diagnostic, error: errorType(cause) });
+  } catch {
     absoluteEpisode = remake ? remake.start + Math.max(1, episode) - 1
       : Number.isFinite(requestedAbsoluteEpisode) && requestedAbsoluteEpisode > 0 ? requestedAbsoluteEpisode : null;
   }
-  if (absoluteEpisode === null && canonicalId.startsWith("movie-")) absoluteEpisode = 1;
-  log("métadonnées prêtes", diagnostic);
+  if (catalogType === "movie") absoluteEpisode = 1;
   // Les lecteurs attendent une numérotation ABSOLUE continue (One Piece : la saga
   // « Elbaf » = épisodes 1156…1180), différente des numéros des données
   // d'épisode de `anime-seasons`. Un numéro affiché ≥ 1000 est déjà absolu ;
@@ -183,9 +173,8 @@ export async function GET(request: Request) {
   try {
     // Le type vient de la FICHE (`movie-…` / `tv-…`), pas de l'URL : Vidzy
     // n'a pas de `/serie/` pour un film, il lui faut `/movie/`.
-    const catalogType = /^movie-/i.test(canonicalId) ? "movie" : /^tv-/i.test(canonicalId) ? "tv" : null;
     const query: StreamQuery = {
-      id,
+      id: canonicalId,
       mediaType: catalogType,
       season: Number.isFinite(season) ? season : 1,
       episode: Number.isFinite(episode) ? episode : 1,
@@ -218,10 +207,9 @@ export async function GET(request: Request) {
           };
           try {
             const result = await progressiveStreams(query, streams => send({ streams, partial: true }), request.signal);
-            logResult(result);
             send(result ?? { streams: [] });
           } catch (cause) {
-            console.error("[api/streams] échec progressif", JSON.stringify({ ...diagnostic, error: errorType(cause), ms: Date.now() - startedAt }));
+            if (process.env.PROVIDER_DEBUG === "1") console.error("[streams] recherche échouée", cause instanceof Error ? cause.name : "erreur");
             send({ error: "Sources temporairement indisponibles.", streams: [] });
           } finally {
             if (!cancelled) output.close();
@@ -235,7 +223,6 @@ export async function GET(request: Request) {
       } });
     }
     const result = await getStreams(query);
-    logResult(result);
     if (!result) {
       if (process.env.PROVIDER_DEBUG === "1") {
         const parsedId = parseCatalogId(id);

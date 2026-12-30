@@ -20,15 +20,6 @@ import { isDeadHost } from "./resolvers";
 import { BASE_HEADERS, fetchText, normalizeTitle, selectedReleaseYear, slugifyTitle, titleWords, type ProviderContext, type ProviderStream } from "./types";
 
 /**
- * Remakes condensés : leur épisode 1 correspond à un épisode ABSOLU précis de
- * la série d'origine (One Piece Log : Fish-Man Island Saga commence à 523).
- * Doit rester aligné sur la table du provider Anime-Sama.
- */
-const REMAKE_ABSOLUTES: Record<string, number> = {
-  "one-piece-log-fish-man-island-saga": 523,
-};
-
-/**
  * Fiches Franime du remake, par identifiant du site (`anime_id`).
  * `kitsuId` est la fiche d'affichage, `pageId` la fiche qui porte les
  * lecteurs : `/api/anime/<pageId>/0/<épisode>/<langue>/<lecteur>`.
@@ -90,9 +81,6 @@ type FranimeSeason = {
   /** Langues réellement publiées par la saga (`lang.vo` / `lang.vf`). */
   languages?: { vo?: boolean; vf?: boolean };
 };
-
-/** Zone d'arcs (une saga Franime) pour le calcul de correspondance TMDB. */
-type SagaZone = { number: number; title?: string; length: number };
 
 /** Le dépôt de référence (FrenchAnime-Downloader) tente *tous* les paramètres,
  *  et accepte le base64 classique comme le base64url, avec ou sans padding. */
@@ -318,7 +306,7 @@ async function catalogueList(): Promise<CatalogueEntry[] | null> {
   return cataloguePending;
 }
 
-async function fetchCatalogueSagas(kitsuId: string, signal: AbortSignal, title?: string): Promise<FranimeSeason[] | null> {
+async function fetchCatalogueSagas(kitsuId: string, title?: string): Promise<FranimeSeason[] | null> {
   const list = await catalogueList();
   if (!list) return null;
   try {
@@ -408,32 +396,6 @@ async function fetchCatalogueSagas(kitsuId: string, signal: AbortSignal, title?:
 function sagaNumberOf(title: string): number {
   const match = /(\d+(?:\.\d+)?)\s*$/.exec(title.trim());
   return match ? Number(match[1]) : NaN;
-}
-
-/**
- * Choisit la saga qui contient l'épisode demandé.
- *
- * Deux numérotations coexistent chez Franime : le catalogue en numéros
- * ABSOLUS (Elbaf : 1156…1180) et `anime-seasons` en numéros locaux à la saga.
- * On accepte donc les deux, en vérifiant toujours que la position existe.
- */
-function pickEpisode(sagas: FranimeSeason[], absolute: number, relative: number): { saga: FranimeSeason; position: number } | null {
-  // 1. Le numéro absolu est écrit dans le titre de l'épisode : le plus sûr.
-  for (const saga of sagas) {
-    const exact = saga.episodes.findIndex((episode) => episode.number === absolute);
-    if (exact >= 0) return { saga, position: exact };
-  }
-  // 2. Numéros locaux : la taille de la saga doit couvrir le numéro demandé.
-  for (const saga of sagas) {
-    const local = saga.episodes.findIndex((episode) => episode.number === relative);
-    if (local >= 0 && saga.episodes.length <= Math.max(absolute, 1) + saga.episodes.length) return { saga, position: local };
-  }
-  // 3. La position dans la saga, quand elle est dans les bornes.
-  for (const saga of sagas) {
-    const position = relative - 1;
-    if (position >= 0 && position < saga.episodes.length && saga.episodes.length <= absolute) return { saga, position };
-  }
-  return null;
 }
 
 /**
@@ -533,7 +495,8 @@ async function extractRemakeStreams(
 ): Promise<ProviderStream[]> {
     const debug = process.env.PROVIDER_DEBUG === "1";
     const shown = ctx.mediaType === "movie" ? 1 : Number(ctx.relativeEpisode ?? ctx.episode ?? 1);
-    const position = Math.max(1, Math.min(shown || 1, page.episodes));
+    if (!Number.isFinite(shown) || shown < 1 || shown > page.episodes) return [];
+    const position = Math.trunc(shown);
     const wanted = ctx.mediaType === "movie" ? 1 : ctx.season ?? 1;
     const streams: ProviderStream[] = [];
     const remakeCandidate: KitsuCandidate & { score: number } = {
@@ -573,7 +536,6 @@ async function extractRemakeStreams(
       if (streams.length >= MAX_STREAMS) break;
     }
     return streams;
-  return streams;
 }
 
 export async function extractFranimeStreams(ctx: ProviderContext): Promise<ProviderStream[]> {
@@ -653,7 +615,7 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
   // `ctx.episode` arrive déjà en numéro absolu (1156 pour l'épisode 1 d'Elbaf) ;
   // `ctx.relativeEpisode` est le numéro affiché (1), qui sert à retrouver la
   // bonne saga quand la numérotation absolue est ambiguë.
-  const shownEpisode = ctx.mediaType === "movie" ? 1 : ctx.episode ?? 1;
+  const shownEpisode = ctx.mediaType === "movie" ? 1 : Math.max(1, Number(ctx.episode ?? 1));
   const relativeEpisode = ctx.mediaType === "movie" ? 1 : Number(ctx.relativeEpisode ?? shownEpisode);
   // Les fiches alignées sur Franime numérotent en continu (saison 23 → 1156).
   // C'est ce numéro absolu qu'il faut chercher dans les sagas Franime ; sans
@@ -664,11 +626,12 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
   // d'origine sert la saison 14 à sa place normale.
   // ⚠ `ctx.absoluteEpisode` porte DÉJÀ le numéro absolu voulu (l'API ajoute le
   // décalage du remake) : le ré-ajouter ici donnait 1045 au lieu de 523.
+  const absoluteWanted = Number(ctx.absoluteEpisode);
+  const hasDistinctAbsolute = ctx.mediaType === "tv"
+    && Number.isFinite(absoluteWanted) && absoluteWanted > 0 && absoluteWanted !== shownEpisode;
   const wantedEpisode = ctx.mediaType === "movie"
     ? 1
-    : (Number.isFinite(Number(ctx.absoluteEpisode)) && Number(ctx.absoluteEpisode) > 0
-      ? Number(ctx.absoluteEpisode)
-      : shownEpisode);
+    : hasDistinctAbsolute ? absoluteWanted : shownEpisode;
 
   const debug = process.env.PROVIDER_DEBUG === "1";
   const ordered = candidates.sort((a, b) => b.score - a.score).slice(0, MAX_CANDIDATES);
@@ -679,7 +642,7 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
     // Le catalogue liste TOUS les arcs (« Elbaf 12 » compris) : c'est lui qui
     // dit combien d'épisodes fait chaque saga. `anime-seasons` s'arrête à Egg
     // Head et renvoie des numéros qui repartent de 1 à chaque saga.
-    const catalogue = await fetchCatalogueSagas(candidate.id, ctx.signal, candidate.title);
+    const catalogue = await fetchCatalogueSagas(candidate.id, candidate.title);
     const listing = await fetchSeasons(candidate.id, ctx.signal);
     if (debug) console.log("[franime] ids", candidate.id, catalogue ? "catalogue ok" : "catalogue absent", listing ? "listing ok" : "listing absent");
     if (debug && listing) {
@@ -753,22 +716,25 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
         }
       }
     }
+    if (zoneIndex === null && hasDistinctAbsolute) {
+      // Numérotation absolue introuvable dans les sagas : ne JAMAIS retomber
+      // sur un numéro local, qui servirait un autre épisode du même anime.
+      if (debug) console.log("[franime]", candidate.title, "numéro absolu", wantedEpisode, "introuvable, fiche ignorée");
+      continue;
+    }
     const relative = zoneIndex === null
       ? (Number.isFinite(relativeEpisode) && relativeEpisode > 0 ? relativeEpisode : wantedEpisode)
       : zoneEpisode;
 
     let picked: { saga: FranimeSeason; position: number } | null = null;
-    if (zoneIndex !== null && sagas[zoneIndex]) {
+    if (zoneIndex !== null) {
       const saga = sagas[zoneIndex];
-      const position = relative - 1;
-      if (position >= 0 && position < saga.episodes.length) picked = { saga, position };
-    }
-    // Repli : saga qui se présente comme la série entière, avec les numéros
-    // locaux de ses épisodes. Une fiche qui n'a qu'une saga de 25 épisodes
-    // (« Berserk (1997) ») ne peut pas être confondue avec la série de 2016.
-    if (!picked) {
-      // La saga qui contient le plus d'épisodes : la fiche de la série, et non
-      // un film ou un récapitulatif publié à côté (Berserk : 25, 1, 1).
+      if (saga && zoneEpisode >= 1 && zoneEpisode <= saga.episodes.length) {
+        picked = { saga, position: zoneEpisode - 1 };
+      }
+    } else {
+      // Repli uniquement pour une fiche courte (numéro local = affiché) : on
+      // ne prend jamais le dernier épisode d'une autre saga par erreur.
       for (const pool of both) {
         const main = [...pool].sort((a, b) => b.episodes.length - a.episodes.length)[0];
         if (main && relative >= 1 && relative <= main.episodes.length) {
@@ -776,13 +742,13 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
           break;
         }
       }
-    }
-    if (!picked && sagas.length > 0) {
-      // Dernier recours : la saga de même position que la saison TMDB.
-      const regular = sagas.filter((entry) => entry.seasonNumber >= 1);
-      const fallback = regular[Math.min((ctx.season ?? 1) - 1, regular.length - 1)] ?? sagas[0];
-      const position = Math.max(0, Math.min(relative, fallback.episodes.length) - 1);
-      picked = { saga: fallback, position };
+      if (!picked && sagas.length > 0) {
+        const regular = sagas.filter((entry) => entry.seasonNumber >= 1);
+        const fallback = regular[Math.min((ctx.season ?? 1) - 1, regular.length - 1)] ?? sagas[0];
+        if (fallback && relative >= 1 && relative <= fallback.episodes.length) {
+          picked = { saga: fallback, position: relative - 1 };
+        }
+      }
     }
     if (!picked) {
       if (debug) console.log("[franime]", candidate.title, "aucune saga pour l'épisode", wantedEpisode);
@@ -862,13 +828,13 @@ export async function extractFranimeStreams(ctx: ProviderContext): Promise<Provi
           provider: "franime",
           source: `Franime · ${playerLabel(embed)}`,
           language: language === "vf" ? "vf" : "vostfr",
-          title: `${candidate.title} S${wantedSeason}E${wantedEpisode} ${language === "vf" ? "VF" : "VOSTFR"}`,
+          title: `${candidate.title} S${wantedSeason}E${shownEpisode} ${language === "vf" ? "VF" : "VOSTFR"}`,
           seasonNumber: ctx.mediaType === "movie" ? undefined : season.seasonNumber,
           episodeNumber: wantedEpisode,
           providerSeason: ctx.mediaType === "movie" ? undefined : season.seasonNumber,
           providerEpisode: wantedEpisode,
           tmdbSeason: wantedSeason,
-          tmdbEpisode: wantedEpisode,
+          tmdbEpisode: shownEpisode,
         });
         ctx.onStream?.(streams[streams.length - 1]);
         const key = language === "vf" ? "vf" : "vostfr";

@@ -12,6 +12,7 @@ import { MobileNav } from "@/components/mobile-nav";
 import { SearchPopup } from "@/components/search-popup";
 import { ActorDialog } from "@/components/actor-popup";
 import { cn } from "@/lib/utils";
+import { HomeIcon, SearchIcon, GridIcon, BookOpenIcon, CalendarIcon } from "@/components/icons";
 
 export function SiteHeader() {
   const pathname = usePathname();
@@ -86,6 +87,7 @@ export function SiteHeader() {
 
           <nav aria-label="Navigation du site" className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-panel/75 p-1.5 lg:flex">
             {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
               const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
               // « Recherche » ouvre la fenêtre de recherche (maquette 257:183),
               // elle n'est pas une page qu'on parcourt.
@@ -96,12 +98,13 @@ export function SiteHeader() {
                     type="button"
                     aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" onClick={() => setSearchQuery("")}
                     className={cn(
-                      "rounded-full px-4 py-2 text-sm transition-colors",
+                      "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-2 text-sm transition-colors xl:px-4",
                       active
                         ? "bg-brand font-semibold text-white"
                         : "font-medium text-muted hover:bg-white hover:text-brand",
                     )}
                   >
+                    <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
                     {item.label}
                   </button>
                 );
@@ -113,12 +116,13 @@ export function SiteHeader() {
                   prefetch={false}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "rounded-full px-4 py-2 text-sm transition-colors",
+                    "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-2 text-sm transition-colors xl:px-4",
                     active
                       ? "bg-brand font-semibold text-white"
                       : "font-medium text-muted hover:bg-white hover:text-brand",
                   )}
                 >
+                  <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
                   {item.label}
                   <PendingPage href={item.href} />
                 </Link>
@@ -142,9 +146,9 @@ export function SiteHeader() {
 }
 
 const NAV_ITEMS = [
-  { href: "/", label: "Accueil" },
-  { href: "/recherche", label: "Recherche" },
-  { href: "/catalogue", label: "Catalogue" },
-  { href: "/mangas", label: "Mangas" },
-  { href: "/calendrier", label: "Calendrier" },
+  { href: "/", label: "Accueil", icon: HomeIcon },
+  { href: "/recherche", label: "Recherche", icon: SearchIcon },
+  { href: "/catalogue", label: "Catalogue", icon: GridIcon },
+  { href: "/mangas", label: "Mangas", icon: BookOpenIcon },
+  { href: "/calendrier", label: "Calendrier", icon: CalendarIcon },
 ] as const;

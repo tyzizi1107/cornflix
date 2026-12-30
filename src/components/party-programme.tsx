@@ -162,7 +162,7 @@ export function PartyProgramme({
             type="search"
             aria-label="Rechercher un programme"
             className={field + " pl-9"}
-            placeholder="Film, série ou animé"
+            placeholder="Film, série ou anime"
             maxLength={120}
             value={query}
             onChange={(e) => {
@@ -220,7 +220,7 @@ export function PartyProgramme({
                     </span>
                     <span className="mt-2 block truncate text-xs font-bold group-aria-pressed/season:text-brand-2">{hit.title}</span>
                     <span className="block truncate text-[10px] text-muted">
-                      {label || (film ? "Film" : hit.type === "anime" ? "Animé" : "Série")}{!label && hit.year ? ` · ${hit.year}` : ""}
+                      {label || (film ? "Film" : hit.type === "anime" ? "Anime" : "Série")}{!label && hit.year ? ` · ${hit.year}` : ""}
                     </span>
                   </button>
                 );

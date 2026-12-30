@@ -69,9 +69,16 @@ export function partyItemFromHref(href: string, title: string, language?: PartyI
   try {
     const url = new URL(href, window.location.origin);
     const parts = url.pathname.split("/").map(decodeURIComponent);
-    if (url.origin !== window.location.origin || parts.length !== 5 || parts[1] !== "regarder") return null;
-    const media = JSON.stringify([parts[2], parts[3], Number(parts[4])]);
-    if (!partyMediaPath(media)) return null;
+    if (url.origin !== window.location.origin) return null;
+    let media: string | null = null;
+    if (parts.length === 5 && parts[1] === "regarder") {
+      media = JSON.stringify([parts[2], parts[3], Number(parts[4])]);
+    } else if (parts.length === 6 && parts[1] === "watch" && ["anime", "serie", "film"].includes(parts[2]!)) {
+      const kind = parts[2]!;
+      const season = kind === "film" ? "film" : `saison-${parts[4]}`;
+      media = JSON.stringify([`${kind === "film" ? "movie" : "tv"}-${parts[3]}`, season, Number(parts[5])]);
+    }
+    if (!media || !partyMediaPath(media)) return null;
     const lang = url.searchParams.get("lang");
     return { media, title: title.trim().slice(0, 200), language: lang === "vf" || lang === "vostfr" ? lang : language };
   } catch { return null; }

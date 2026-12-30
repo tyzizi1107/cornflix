@@ -3,7 +3,7 @@ import type { ObjectId, WithId } from "mongodb";
 import { cookies, headers } from "next/headers";
 import type { NextResponse } from "next/server";
 import type { SafeUser, SessionDoc, UserDoc } from "./db-types";
-import { COLLECTIONS, getDb } from "./mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 import { normalizePreferences } from "./preferences";
 import { normalizeAvatar } from "./avatar";
 import { getClientIpFromHeaders } from "./api";
@@ -48,7 +48,7 @@ export async function createSession(
     ip: options.ip,
   };
 
-  await db.collection<SessionDoc>(COLLECTIONS.sessions).insertOne(session);
+  await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session).insertOne(session);
   return { token, expiresAt, remember };
 }
 
@@ -100,21 +100,19 @@ export async function getUserFromToken(token: string): Promise<SafeUser | null> 
   const tokenHash = hashToken(token);
   const now = new Date();
 
-  const session = await db
-    .collection<SessionDoc>(COLLECTIONS.sessions)
+  const session = await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
     .findOne({ tokenHash, expiresAt: { $gt: now } });
   if (!session) return null;
 
-  const user = await db.collection<UserDoc>(COLLECTIONS.users).findOne({ _id: session.userId });
+  const user = await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).findOne({ _id: session.userId });
   if (!user || user.blockedAt) {
-    await db.collection<SessionDoc>(COLLECTIONS.sessions).deleteOne({ _id: session._id });
+    await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session).deleteOne({ _id: session._id });
     return null;
   }
 
   // Rafraîchit « dernière activité » sans écrire à chaque requête.
   if (now.getTime() - session.lastSeenAt.getTime() > 15 * 60 * 1000) {
-    void db
-      .collection<SessionDoc>(COLLECTIONS.sessions)
+    void scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
       .updateOne({ _id: session._id }, { $set: { lastSeenAt: now } })
       .catch(() => undefined);
   }
@@ -124,13 +122,12 @@ export async function getUserFromToken(token: string): Promise<SafeUser | null> 
 
 export async function deleteSessionByToken(token: string): Promise<void> {
   const db = await getDb();
-  await db.collection<SessionDoc>(COLLECTIONS.sessions).deleteOne({ tokenHash: hashToken(token) });
+  await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session).deleteOne({ tokenHash: hashToken(token) });
 }
 
 export async function listSessions(userId: ObjectId) {
   const db = await getDb();
-  return db
-    .collection<SessionDoc>(COLLECTIONS.sessions)
+  return scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
     .find({ userId, expiresAt: { $gt: new Date() } })
     .sort({ lastSeenAt: -1 })
     .toArray();
@@ -140,16 +137,14 @@ export async function deleteSessionById(userId: ObjectId, sessionId: string): Pr
   const db = await getDb();
   if (!/^[a-f0-9]{24}$/i.test(sessionId)) return false;
   const { ObjectId } = await import("mongodb");
-  const result = await db
-    .collection<SessionDoc>(COLLECTIONS.sessions)
+  const result = await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
     .deleteOne({ _id: new ObjectId(sessionId), userId });
   return result.deletedCount === 1;
 }
 
 export async function deleteOtherSessions(userId: ObjectId, keepTokenHash: string): Promise<number> {
   const db = await getDb();
-  const result = await db
-    .collection<SessionDoc>(COLLECTIONS.sessions)
+  const result = await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
     .deleteMany({ userId, tokenHash: { $ne: keepTokenHash } });
   return result.deletedCount;
 }

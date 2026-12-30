@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { EditIcon } from "@/components/icons";
+import { AnnouncementImages } from "@/components/announcements/announcement-images";
 import { LEVEL_META } from "@/components/announcements/level";
 import { useAnnouncements } from "@/components/announcements/announcements-provider";
 import {
@@ -15,9 +16,13 @@ import { MegaphoneIcon, PlusIcon, TrashIcon } from "@/components/icons";
 import type { Announcement, AnnouncementLevel } from "@/lib/db-types";
 import { cn, formatDate } from "@/lib/utils";
 
+type DraftImage = {id?:string;name:string;url:string;size:number;data?:string};
+const MAX_IMAGES=4, MAX_FILE_BYTES=2*1024*1024, MAX_TOTAL_BYTES=3*1024*1024;
+
 type FormState = {
   titre: string;
   body: string;
+  images: DraftImage[];
   level: AnnouncementLevel;
   active: boolean;
   pinned: boolean;
@@ -30,6 +35,7 @@ type FormState = {
 const EMPTY_FORM: FormState = {
   titre: "",
   body: "",
+  images: [],
   level: "info",
   active: true,
   pinned: false,
@@ -67,6 +73,9 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<StatusMessage>(null);
   const [busy, setBusy] = useState(false);
+  const [readingImages,setReadingImages]=useState(false);
+  const imageGeneration=useRef(0);
+  const fileInput=useRef<HTMLInputElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const setField = <K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -80,6 +89,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
   };
 
   const openCreate = () => {
+    imageGeneration.current++;setReadingImages(false);
     setEditingId(null);
     setForm(EMPTY_FORM);
     setErrors({});
@@ -88,10 +98,12 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
   };
 
   const openEdit = (announcement: Announcement) => {
+    imageGeneration.current++;setReadingImages(false);
     setEditingId(announcement.id);
     setForm({
       titre: announcement.titre,
       body: announcement.body,
+      images: announcement.images ?? [],
       level: announcement.level,
       active: announcement.active,
       pinned: announcement.pinned,
@@ -106,15 +118,36 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
   };
 
   const closeForm = () => {
+    imageGeneration.current++;setReadingImages(false);
     setFormOpen(false);
     setEditingId(null);
     setForm(EMPTY_FORM);
     setErrors({});
   };
 
-  const buildPayload = (state: FormState) => ({
+  const addImages=async (files:File[])=>{
+    if(!files.length || readingImages || busy) return;
+    if(form.images.length+files.length>MAX_IMAGES){setErrors(old=>({...old,images:"Ajoutez au maximum 4 images."}));return;}
+    if(files.some(file=>!["image/jpeg","image/png","image/webp"].includes(file.type)||!file.size||file.size>MAX_FILE_BYTES)){
+      setErrors(old=>({...old,images:"Choisissez des images JPG, PNG ou WebP de 2 Mo maximum."}));return;
+    }
+    const size=form.images.reduce((sum,image)=>sum+image.size,0)+files.reduce((sum,file)=>sum+file.size,0);
+    if(size>MAX_TOTAL_BYTES){setErrors(old=>({...old,images:"La taille totale ne peut pas dépasser 3 Mo."}));return;}
+    const run=++imageGeneration.current;setReadingImages(true);
+    try {
+      const images=await Promise.all(files.map(file=>new Promise<DraftImage>((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>{const url=String(reader.result);resolve({name:file.name,size:file.size,url,data:url.split(",")[1]});};
+        reader.onerror=()=>reject(new Error("Lecture impossible"));reader.readAsDataURL(file);
+      })));
+      if(run===imageGeneration.current){setField("images",[...form.images,...images]);}
+    } catch {if(run===imageGeneration.current)setErrors(old=>({...old,images:"Impossible de lire les images."}));}
+    finally{if(run===imageGeneration.current)setReadingImages(false);}
+  };
+  const buildPayload = (state: Omit<FormState,"images"> & {images?:DraftImage[]}) => ({
     titre: state.titre,
     body: state.body,
+    ...(state.images===undefined ? {} : {images:state.images.map(image=>image.id?{id:image.id}:{name:image.name,data:image.data})}),
     level: state.level,
     active: state.active,
     pinned: state.pinned,
@@ -126,6 +159,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if(readingImages) return;
     setBusy(true);
     setStatus(null);
     setErrors({});
@@ -235,14 +269,18 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-muted">
-          {items.filter((item) => item.active).length} active(s) · {items.length} au total
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] border border-line bg-panel/55 px-5 py-4 sm:px-6">
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-brand-2">Diffusion</p>
+          <h2 className="mt-1 text-lg font-black text-white">Toutes les annonces</h2>
+          <p className="mt-1 text-xs text-muted">
+            {items.filter((item) => item.active).length} active(s) · {items.length} au total
+          </p>
+        </div>
         <button
           type="button"
           onClick={openCreate}
-          className="inline-flex h-10 items-center gap-2 rounded-full bg-brand px-4 text-xs font-bold text-white transition hover:brightness-105"
+          className="inline-flex h-10 items-center gap-2 rounded-full bg-brand px-4 text-xs font-bold text-white shadow-lg shadow-brand/20 transition hover:brightness-110"
         >
           <PlusIcon className="h-4 w-4" />
           Nouvelle annonce
@@ -309,6 +347,29 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
                   <span />
                 )}
                 <span className="text-[11px] text-muted/70">{form.body.length} / 2000</span>
+              </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <FieldLabel>Images jointes (optionnel)</FieldLabel>
+              <input ref={fileInput} id="announcement-images" type="file" accept="image/jpeg,image/png,image/webp" multiple
+                className="sr-only" disabled={busy||readingImages||form.images.length>=MAX_IMAGES}
+                onChange={event=>{const files=Array.from(event.currentTarget.files??[]);event.currentTarget.value="";void addImages(files);}} />
+              <div className="rounded-2xl border border-dashed border-line bg-white/[0.025] p-4">
+                {form.images.length>0&&<div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {form.images.map((image,index)=><div key={image.id??index} className="relative overflow-hidden rounded-xl border border-line bg-black/20">
+                    <img src={image.url} alt={image.name} className="aspect-video w-full object-contain" />
+                    <p className="truncate px-2 py-1.5 text-[10px] text-muted">{image.name}</p>
+                    <button type="button" disabled={busy||readingImages} onClick={()=>setField("images",form.images.filter((_,i)=>i!==index))}
+                      aria-label={`Retirer ${image.name}`} className="absolute right-1.5 top-1.5 grid h-8 w-8 place-items-center rounded-full bg-black/80 text-white hover:bg-red-600 disabled:opacity-40"><TrashIcon className="h-4 w-4"/></button>
+                  </div>)}
+                </div>}
+                <button type="button" disabled={busy||readingImages||form.images.length>=MAX_IMAGES} onClick={()=>fileInput.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2 text-xs font-semibold text-white hover:border-brand/60 disabled:opacity-40">
+                  <PlusIcon className="h-4 w-4"/>{readingImages?"Chargement…":"Joindre des images"}
+                </button>
+                <p className="mt-2 text-[11px] text-muted">{form.images.length}/4 · JPG, PNG ou WebP · 2 Mo par image, 3 Mo au total</p>
+                {errors.images&&<p role="alert" className="mt-2 text-xs text-red-300">{errors.images}</p>}
               </div>
             </div>
 
@@ -423,7 +484,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || readingImages}
               className="inline-flex h-10 items-center rounded-full bg-brand px-5 text-sm font-bold text-white transition hover:brightness-105 disabled:opacity-50"
             >
               {busy ? "Enregistrement…" : editingId ? "Mettre à jour" : "Publier"}
@@ -434,9 +495,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
 
       {items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-line bg-panel/40 px-6 py-14 text-center">
-          <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white/[0.04] text-muted">
-            <MegaphoneIcon className="h-5 w-5" />
-          </span>
+          <MegaphoneIcon className="mx-auto h-6 w-6 text-muted" />
           <p className="mt-4 text-sm font-semibold text-white">Aucune annonce</p>
           <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-muted">
             Publiez votre première annonce : elle s'affichera dans le centre d'annonces et en
@@ -487,6 +546,7 @@ export function AnnouncementManager({ initial }: { initial: Announcement[] }) {
                     <p className="mt-1 line-clamp-2 max-w-2xl text-xs leading-relaxed text-muted">
                       {announcement.body}
                     </p>
+                    <AnnouncementImages images={announcement.images} compact/>
                     <p className="mt-2 text-[11px] text-muted/60">
                       {formatDate(announcement.createdAt, { dateStyle: "medium", timeStyle: "short" })}
                       {announcement.startsAt

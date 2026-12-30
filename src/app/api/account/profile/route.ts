@@ -6,7 +6,7 @@ import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import { isAvatarImage, isCustomAvatar } from "@/lib/avatar";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { normalizeName, validateName } from "@/lib/validation";
 
 type Payload = { name?: unknown; avatar?: unknown };
@@ -51,7 +51,7 @@ export async function PATCH(request: Request) {
   }
 
   const db = await getDb();
-  const users = db.collection<UserDoc>(COLLECTIONS.users);
+  const users = scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user);
   const userId = new ObjectId(session.id);
   const current = await users.findOne({ _id: userId }, { projection: { avatar: 1 } });
   const avatar = body.avatar as string;

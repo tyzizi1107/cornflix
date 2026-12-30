@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { AnnouncementLinkArrow } from "./announcement-link-arrow";
+import { AnnouncementImages } from "./announcement-images";
 import { CloseIcon } from "@/components/icons";
 import { useAnnouncements } from "@/components/announcements/announcements-provider";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -43,9 +45,11 @@ export function NotificationsPanelContent() {
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-bold text-white">{notice.title}</h2>
             <p className="mt-1 text-sm leading-relaxed text-muted">{notice.body}</p>
+            <AnnouncementImages images={notice.images} compact/>
             {notice.href && (
-              <Link href={notice.href} className="mt-3 inline-flex text-xs font-bold text-brand-2 hover:text-white">
-                {notice.linkLabel ?? (notice.kind === "monthly" ? "Découvrir la sélection" : notice.kind === "episode" ? "Voir l’animé" : "En savoir plus")} →
+              <Link href={notice.href} className="group mt-3 inline-flex items-center gap-2 text-xs font-bold text-brand-2 hover:text-white">
+                {notice.linkLabel ?? (notice.kind === "monthly" ? "Découvrir la sélection" : notice.kind === "episode" ? "Voir l’anime" : "En savoir plus")}
+                <AnnouncementLinkArrow />
               </Link>
             )}
           </div>

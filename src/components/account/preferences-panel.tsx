@@ -287,7 +287,7 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
           <PanelHeader title="Notifications" description="Choisissez les actualités à recevoir sur CornFlix." />
           <div className="mt-1 divide-y divide-line">
             <Toggle checked={preferences.notifications.announcements} onChange={(value) => updateNotification("announcements", value)} label="Annonces du site" description="Nouveautés, maintenances et informations importantes." />
-            <Toggle checked={preferences.notifications.newEpisodes} onChange={(value) => updateNotification("newEpisodes", value)} label="Nouveaux épisodes" description="Les sorties des séries et animés de votre liste." />
+            <Toggle checked={preferences.notifications.newEpisodes} onChange={(value) => updateNotification("newEpisodes", value)} label="Nouveaux épisodes" description="Les sorties des séries et animes de votre liste." />
             <Toggle checked={preferences.notifications.newsletter} onChange={(value) => updateNotification("newsletter", value)} label="Sélection mensuelle" description="Afficher chaque mois les nouveautés anime à découvrir sur le site." />
           </div>
           <button type="button" onClick={testNotifications} className="mt-4 w-full rounded-xl border border-brand/35 bg-brand/10 px-4 py-3 text-left text-sm font-bold text-ink transition hover:border-brand-2/50 hover:bg-brand/20">

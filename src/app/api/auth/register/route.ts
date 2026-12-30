@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getClientIp, isSameOrigin, jsonError, readJson, userAgentOf } from "@/lib/api";
 import { attachSessionCookie, createSession, toSafeUser } from "@/lib/auth";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { hashPassword } from "@/lib/password";
 import { DEFAULT_PREFERENCES } from "@/lib/preferences";
 import { rateLimit } from "@/lib/rate-limit";
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   }
 
   const db = await getDb();
-  const users = db.collection<UserDoc>(COLLECTIONS.users);
+  const users = scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user);
 
   const existing = await users.findOne({ email });
   if (existing) {

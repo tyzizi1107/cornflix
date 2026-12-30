@@ -6,7 +6,7 @@ import { getCalendar, getWeekInfo, type CalendarDay } from "@/lib/calendar";
 export const metadata: Metadata = {
   title: "CornFlix",
   description:
-    "Planning hebdomadaire des sorties de films, séries et animés, jour par jour, sur CornFlix.",
+    "Planning hebdomadaire des sorties de films, séries, animes, scans et webcomics, jour par jour, sur CornFlix.",
 };
 
 export const dynamic = "force-dynamic";

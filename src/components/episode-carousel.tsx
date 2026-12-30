@@ -13,15 +13,14 @@ import { normalizeTitle } from "@/lib/title-search";
 import { remainingTime } from "@/lib/utils";
 
 import { episodeCompleted, episodeKey } from "@/lib/resume";
-import type { AnimeLanguage } from "@/lib/anime-types";
 
 type Props = {
   animeId: string;
+  animeType?: string;
   seasons: SeasonIndex[];
-  language: AnimeLanguage;
 };
 
-export function EpisodeCarousel({ animeId, seasons, language }: Props) {
+export function EpisodeCarousel({ animeId, animeType, seasons }: Props) {
   const { progress, positions } = useLibrary();
   const entry = progress[animeId];
   const [selected, setSelected] = useState("");
@@ -112,7 +111,7 @@ export function EpisodeCarousel({ animeId, seasons, language }: Props) {
       </div>}
       <div className="space-y-9">
         {visible.map(({ season, complete }) => (
-          <SeasonRow key={season.slug} animeId={animeId} season={season} preferredLanguage={language} complete={complete} />
+          <SeasonRow key={season.slug} animeId={animeId} animeType={animeType} season={season} complete={complete} />
         ))}
       </div>
     </section>
@@ -121,13 +120,14 @@ export function EpisodeCarousel({ animeId, seasons, language }: Props) {
 
 function SeasonRow({
   animeId,
+  animeType,
   season,
-  preferredLanguage, complete,
+  complete,
 }: {
   complete: boolean;
   animeId: string;
+  animeType?: string;
   season: SeasonIndex;
-  preferredLanguage: AnimeLanguage;
 }) {
   const { progress, positions } = useLibrary();
   const { user } = useAuth();
@@ -163,7 +163,6 @@ function SeasonRow({
       <ScrollRow label={season.name} mobileGutter>
         {season.episodes.map((episode) => {
           const playable = episode.hasVo || episode.hasVf;
-          const language = preferredLanguage === "vf" && episode.hasVf ? "vf" : episode.hasVo ? "vostfr" : "vf";
           const isCurrent = current === episode.number;
           const saved = positions[episodeKey(animeId, season.slug, episode.number)] ?? (isCurrent ? entry : null);
           const card = (
@@ -179,7 +178,7 @@ function SeasonRow({
             >
               {playable ? (
                 <Link
-                  href={watchHref(animeId, season.slug, episode.number) + "?lang=" + language}
+                  href={watchHref(animeId, season.slug, episode.number, undefined, animeType)}
                   className="block"
                 >
                   {card}

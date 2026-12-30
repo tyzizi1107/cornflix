@@ -8,22 +8,20 @@ import type {
   AnimeSummary,
   SeasonIndex,
 } from "./anime-types";
-import { hasAnimationGenre, isFilm } from "./anime-types";
+import { classifyMediaType, hasAnimationGenre, isFilm } from "./anime-types";
 import { hiddenIds } from "./availability";
 import type { AdminOverride, CatalogueDocument } from "./catalogue-db";
-import { applyFicheOverride, catalogueCollection, getCatalogueDocument, summaryFromDocument } from "./catalogue-db";
+import { applyFicheOverride, catalogueCollection, getCatalogueDocument, loadCatalogueExclusions, markCatalogueRemoved, summaryFromDocument, withCatalogueVisibility } from "./catalogue-db";
 import {
-  getCatalogueSummaryTmdb,
-  listCatalogueTmdb,
   queryCatalogueTmdb,
   tmdbGenreStats,
 } from "./catalogue-tmdb";
 import { mergeSeasons } from "./miaw-seasons";
 import { orderedSeasons } from "./media-layout";
 import { episodeMetadataFallback } from "./episode-metadata";
-import { maskedAddedTimestamp, seededShuffle } from "./added-time";
-import { miawCataloguePage, miawNewReleases, miawTopRated, tmdbLogo } from "./miaw-plan";
-import { imageUrl, localeParams, tmdbCached, tmdbGet, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
+import { titleMatcher } from "./title-search";
+import { cataloguePage, catalogueNewReleases, catalogueTopRated, tmdbLogo } from "./catalogue-plan";
+import { imageUrl, localeParams, tmdbCached, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
 import { isFrenchSynopsis, TMDB_OVERVIEW_FALLBACK } from "./tmdb-overview";
 
 export type { MediaType };
@@ -48,10 +46,6 @@ export function isTmdbNotFound(id: string): boolean {
 
 const PAGE_SIZE = 24;
 const CATALOG_TTL = 10 * 60_000;
-const DISCOVER_MAX_PAGE = 500;
-/** Au-delà, la pagination TMDB n'existe plus : on plafonne l'exploration locale. */
-const LOCAL_SCAN_PAGE_CAP = 25;
-
 export type CatalogSort = "note" | "recent" | "az";
 
 export type CatalogResult = {
@@ -104,11 +98,6 @@ export function catalogId(mediaType: MediaType, tmdbId: number | string): string
   return `${normalizeMediaType(mediaType)}-${Number(tmdbId)}`;
 }
 
-/** Table `mediaType-tmdbId` → numéro public, remplie au démarrage. */
-const numeroByTmdb = new Map<string, number>();
-/** Table inverse : numéro public → `mediaType-tmdbId`. */
-const TMDB_BY_NUMERO = new Map<number, string>();
-
 /** Ancien mécanisme de numéros publics : conservé vide (catalogue TMDB). */
 export async function primeCatalogNumeros(): Promise<void> {
   return;
@@ -156,13 +145,12 @@ export async function resolveCatalogId(value: unknown): Promise<ParsedId | null>
   const raw = String(value ?? "").trim();
   const parsed = parseCatalogId(raw);
   if (!parsed) return null;
-  if (parsed.documentId || !/^\d{1,9}$/.test(raw)) return parsed;
+  if(parsed.documentId) return parsed;
+  if (!/^\d{1,9}$/.test(raw)) return parsed;
   const document = await getCatalogueDocument(raw, { id: 1, format: 1 }).catch(() => null);
   if (!document) return parsed;
   const prefixed = /^(tv|movie)-(\d+)$/i.exec(document.id);
-  if (prefixed) {
-    return { mediaType: normalizeMediaType(prefixed[1]), tmdbId: Number(prefixed[2]) };
-  }
+  if (prefixed) return { mediaType: normalizeMediaType(prefixed[1]), tmdbId: Number(prefixed[2]) };
   return {
     mediaType: /^film$|^movie$/i.test(String(document.format ?? "").trim()) || /^movie-/i.test(document.id) ? "movie" : "tv",
     tmdbId: 0,
@@ -225,13 +213,6 @@ type RawTmdbItem = {
   original_language?: string;
 };
 
-type TmdbList = {
-  page?: number;
-  total_pages?: number;
-  total_results?: number;
-  results?: RawTmdbItem[];
-};
-
 export function isAnimeItem(item: RawTmdbItem): boolean {
   const genreIds = new Set([...(item.genre_ids ?? []), ...(item.genres ?? []).map((genre) => Number(genre.id))]);
   if (!genreIds.has(ANIMATION_GENRE_ID)) return false;
@@ -240,7 +221,7 @@ export function isAnimeItem(item: RawTmdbItem): boolean {
   return item.original_language === "ja";
 }
 
-function toSummary(item: RawTmdbItem, mediaType: MediaType, publicId?: string): AnimeSummary {
+function toSummary(item: RawTmdbItem, mediaType: MediaType): AnimeSummary {
   const tmdbId = Number(item.id);
   const title = text(item.name ?? item.title) || text(item.original_name ?? item.original_title) || "Sans titre";
   const original = text(item.original_name ?? item.original_title);
@@ -253,7 +234,7 @@ function toSummary(item: RawTmdbItem, mediaType: MediaType, publicId?: string): 
     autresNoms: [...new Set([original, ...(item.genre_ids ? [] : [])])]
       .filter((alias) => alias && normalize(alias) !== normalize(title))
       .slice(0, 10),
-    type: mediaType === "movie" ? "film" : isAnimeItem(item) ? "anime" : "serie",
+    type: classifyMediaType(mediaType, [...(item.genres ?? []).map(genre => genre.name), ...((item.genre_ids ?? []).includes(ANIMATION_GENRE_ID) ? ["Animation"] : [])]),
     synopsis: text(item.overview),
     affiche: imageUrl(item.poster_path, "w500"),
     banniere: imageUrl(item.backdrop_path, "w1280"),
@@ -268,95 +249,9 @@ function toSummary(item: RawTmdbItem, mediaType: MediaType, publicId?: string): 
 /* Découverte                                                                 */
 /* -------------------------------------------------------------------------- */
 
-type DiscoverOptions = {
-  mediaType: MediaType;
-  page: number;
-  sort?: CatalogSort;
-  genreId?: number;
-  /** Restreint aux animes (Animation + Japon) ; désactivé pour les genres non animés. */
-  animeOnly?: boolean;
-};
-
-function discoverParams(options: DiscoverOptions): Record<string, string | number> {
-  const sortBy = options.sort === "az"
-    ? "original_title.asc"
-    : options.sort === "recent"
-      ? "primary_release_date.desc"
-      : "popularity.desc";
-  const dateField = options.mediaType === "movie" ? "primary_release_date" : "first_air_date";
-  return {
-    ...localeParams(),
-    page: Math.min(Math.max(1, options.page), DISCOVER_MAX_PAGE),
-    sort_by: options.sort === "az"
-      ? "original_title.asc"
-      : options.sort === "recent"
-        ? `${dateField}.desc`
-        : sortBy,
-    with_genres: options.genreId ? `${ANIMATION_GENRE_ID},${options.genreId}` : String(ANIMATION_GENRE_ID),
-    ...(options.animeOnly ? { with_origin_country: JAPAN_COUNTRY } : {}),
-    "vote_count.gte": options.sort === "note" ? 10 : 0,
-  };
-}
-
-async function discoverPage(options: DiscoverOptions): Promise<{ items: AnimeSummary[]; totalPages: number; totalResults: number }> {
-  const path = `/discover/${options.mediaType}`;
-  const data = await tmdbTry<TmdbList>(path, discoverParams(options), CATALOG_TTL);
-  const results = (data?.results ?? []).filter((item) => item && Number(item.id) > 0);
-  const items = results
-    .filter((item) => !options.animeOnly || isAnimeItem(item))
-    .map((item) => toSummary(item, options.mediaType));
-  return {
-    items,
-    totalPages: Math.min(Number(data?.total_pages) || 1, DISCOVER_MAX_PAGE),
-    totalResults: Number(data?.total_results) || 0,
-  };
-}
-
-let tvGenreCache: { at: number; genres: Array<{ id: number; name: string }> } | null = null;
-
-async function tvGenres(): Promise<Array<{ id: number; name: string }>> {
-  if (tvGenreCache && Date.now() - tvGenreCache.at < 24 * 60 * 60_000) return tvGenreCache.genres;
-  const data = await tmdbTry<{ genres?: Array<{ id: number; name: string }> }>("/genre/tv/list", localeParams(), 24 * 60 * 60_000);
-  const genres = (data?.genres ?? []).filter((genre) => Number(genre.id) > 0 && text(genre.name));
-  tvGenreCache = { at: Date.now(), genres };
-  return genres;
-}
-
 export async function getGenreStats(): Promise<Array<{ name: string; count: number }>> {
   // Genres servis par TMDB, avec leur nombre de fiches animées.
   return tmdbGenreStats();
-}
-
-/** Genre TMDB correspondant à un nom affiché (FR ou EN), sinon null. */
-async function genreIdFromName(name: string): Promise<number | null> {
-  const wanted = normalize(name);
-  if (!wanted) return null;
-  const genres = await tvGenres();
-  const hit = genres.find((genre) => normalize(genre.name) === wanted)
-    ?? genres.find((genre) => normalize(genre.name).includes(wanted) || wanted.includes(normalize(genre.name)));
-  if (hit) return hit.id;
-  const animation = genres.find((genre) => genre.id === ANIMATION_GENRE_ID);
-  return animation && wanted === normalize(animation.name) ? ANIMATION_GENRE_ID : null;
-}
-
-async function searchTmdb(query: string, mediaType: MediaType, page = 1): Promise<{ items: AnimeSummary[]; totalPages: number; totalResults: number }> {
-  const data = await tmdbTry<TmdbList>(`/search/${mediaType}`, { ...localeParams(), query, page }, 5 * 60_000);
-  const items = (data?.results ?? [])
-    .filter((item) => item && Number(item.id) > 0 && isAnimeItem(item))
-    .map((item) => toSummary(item, mediaType));
-  return {
-    items,
-    totalPages: Math.min(Number(data?.total_pages) || 1, DISCOVER_MAX_PAGE),
-    totalResults: Number(data?.total_results) || items.length,
-  };
-}
-
-function sortSummaries(items: AnimeSummary[], sort: CatalogSort): AnimeSummary[] {
-  const sorted = [...items];
-  if (sort === "az") sorted.sort((a, b) => a.titre.localeCompare(b.titre, "fr"));
-  else if (sort === "recent") sorted.sort((a, b) => b.date.localeCompare(a.date) || b.score - a.score);
-  else sorted.sort((a, b) => b.score - a.score || a.titre.localeCompare(b.titre, "fr"));
-  return sorted;
 }
 
 export async function searchCatalog(params: {
@@ -374,7 +269,7 @@ export async function searchCatalog(params: {
     : params.type === "serie" || params.type === "series" || params.type === "tv"
       ? "tv"
       : "all";
-  const page = await miawCataloguePage({
+  const page = await cataloguePage({
     q: params.q,
     mediaType: kind,
     sort: params.sort,
@@ -402,13 +297,6 @@ export async function filterAvailable(items: AnimeSummary[]): Promise<AnimeSumma
   return hidden.size === 0 ? items : items.filter((item) => !hidden.has(item.id));
 }
 
-/** Met en vérification en arrière-plan les fiches encore inconnues du cache. */
-function scheduleChecks(ids: string[], limit = 12): void {
-  if (ids.length === 0) return;
-  void import("./availability-check")
-    .then(({ scheduleAvailabilityChecks }) => scheduleAvailabilityChecks(ids, { limit }))
-    .catch(() => undefined);
-}
 
 /* -------------------------------------------------------------------------- */
 /* Détail (saisons + épisodes TMDB)                                           */
@@ -493,7 +381,7 @@ async function localTitlesForProviders(documentId: string, mediaType: MediaType 
   return {
     id: documentId,
     tmdbId: 0,
-    mediaType,
+    mediaType: isFilm(localDoc.format) || /^movie-/i.test(localDoc.id) ? "movie" : mediaType,
     titles: [...new Set([...localTitles, localSummary.titre, ...localSummary.autresNoms].filter(Boolean))],
     originalTitle: text(localDoc.originalTitle) || undefined,
     year: String(localDoc.year ?? ""),
@@ -504,11 +392,6 @@ async function localTitlesForProviders(documentId: string, mediaType: MediaType 
 
 export async function getTitlesForProviders(id: string): Promise<TmdbTitles | null> {
   await primeCatalogNumeros();
-  // Un identifiant de document (`franime-45513`) n'est pas un numéro public :
-  // on le reconnaît avant `parseCatalogId`, qui n'accepte que des chiffres.
-  if (/^(?:franime|kitsu|local)-[\w-]+$/i.test(id.trim())) {
-    return localTitlesForProviders(id.trim());
-  }
   const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
 
@@ -519,11 +402,18 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
     return localTitlesForProviders(parsed.documentId, parsed.mediaType);
   }
 
-  const detail = await tmdbCached<TmdbDetail>(
-    `/${parsed.mediaType}/${parsed.tmdbId}`,
-    { ...localeParams(), append_to_response: "alternative_titles,external_ids" },
-    CATALOG_TTL,
-  );
+  const canonicalId = `${parsed.mediaType}-${parsed.tmdbId}`;
+  const [detail, stored] = await Promise.all([
+    tmdbCached<TmdbDetail>(
+      `/${parsed.mediaType}/${parsed.tmdbId}`,
+      { ...localeParams(), append_to_response: "alternative_titles,external_ids" },
+      CATALOG_TTL,
+    ),
+    getCatalogueDocument(id, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null)
+      .then(row => row || (id !== canonicalId
+        ? getCatalogueDocument(canonicalId, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null)
+        : null)),
+  ]);
   if (!detail) return null;
   // Le titre de la FICHE CATALOGUE passe en premier : il peut différer de
   // celui que rend TMDB en français (arcs remakés, titres FR propres à
@@ -531,8 +421,6 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
   const summary = toSummary({ ...detail, id: parsed.tmdbId }, parsed.mediaType);
   // Comme pour la fiche : l'identifiant peut être un numéro public, la
   // collection est indexée sur `id` — on essaie les deux formes.
-  const stored = (await getCatalogueDocument(id, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null))
-    ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null));
   const storedTitles = stored
     ? [
         text((stored as { title?: unknown }).title),
@@ -581,7 +469,7 @@ export function seasonNumberFromSlug(slug: string, seasons: AnimeSeason[] = []):
  * construite par `sagaNumbering` pour les fiches qui ont des saisons
  * numérotées comme des arcs.
  */
-async function buildSeasons(detail: TmdbDetail, mediaType: MediaType, tmdbId: number, forHero: boolean): Promise<AnimeSeason[]> {
+async function buildSeasons(detail: TmdbDetail, tmdbId: number, forHero: boolean): Promise<AnimeSeason[]> {
   const runtimeFallback = Array.isArray(detail.episode_run_time) ? Number(detail.episode_run_time[0]) || null : null;
 
   /** Langues : inconnues avant d'interroger les sources, donc supposées présentes. */
@@ -799,7 +687,7 @@ function availableLanguages(seasons: AnimeSeason[]): AnimeLanguage[] {
  * réellement listés par Franime.
  */
 function seasonsFromDocument(document: CatalogueDocument): AnimeSeason[] {
-  const stored = Array.isArray(document.seasons) ? document.seasons : [];
+  const stored = document.seasons?.some(season => season.episodes?.length) ? document.seasons : document.franimeSeasons ?? [];
   const ordered: Array<AnimeSeason & { number: number }> = [];
   for (const season of stored) {
     // Franime range parfois une édition hors-série en saison 0.5 (le live
@@ -826,7 +714,7 @@ function seasonsFromDocument(document: CatalogueDocument): AnimeSeason[] {
         return {
           number: episode.number,
           absoluteNumber: Number(episode.absNumber ?? episode.number),
-          titre: episode.title ? String(episode.title) : undefined,
+          titre: episode.title || episode.titre || undefined,
           airDate: episode.airDate ? String(episode.airDate) : undefined,
           overview: episode.overview ? String(episode.overview) : undefined,
           still: episode.still ? String(episode.still) : null,
@@ -840,7 +728,7 @@ function seasonsFromDocument(document: CatalogueDocument): AnimeSeason[] {
     // Les sagas de Franime arrivent dans le désordre (« Live Action 0.5 » en
     // tête) : on les range par leur numéro de saga, pas par l'ordre reçu.
     const label = String(season.name ?? season.titre ?? "");
-    const sagaNumber = Number(/(\d+)\s*$/.exec(label)?.[1] ?? number);
+    const sagaNumber = Number(/^(?:saison|saga)\s+(\d+)$/i.exec(label.trim())?.[1] ?? number);
     ordered.push({
       number: sagaNumber,
       name: label || `Saison ${sagaNumber}`,
@@ -913,7 +801,10 @@ function applySeasonOverrides(seasons: AnimeSeason[], override: AdminOverride | 
 }
 
 /** Document `catalogue` d'une fiche, retrouvé par son identifiant public. */
-async function storedDocumentFor(id: string): Promise<CatalogueDocument | null> {
+async function storedDocumentFor(
+  id: string,
+  projection: Record<string, 0 | 1> = { id: 1, adminOverride: 1 },
+): Promise<CatalogueDocument | null> {
   await primeCatalogNumeros();
   const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
@@ -924,10 +815,28 @@ async function storedDocumentFor(id: string): Promise<CatalogueDocument | null> 
     String(parsed.tmdbId),
   ].filter((value): value is string => Boolean(value));
   for (const candidate of candidates) {
-    const found = await getCatalogueDocument(candidate, { id: 1, adminOverride: 1 }).catch(() => null);
+    const found = await getCatalogueDocument(candidate, projection).catch(() => null);
     if (found) return found;
   }
   return null;
+}
+
+/** Retire une fiche du catalogue : elle reste marquée pour que veille et scrap l'ignorent. */
+export async function removeCatalogueEntry(id: string): Promise<{ id: string; title: string } | null> {
+  const document = await storedDocumentFor(id, {
+    id: 1,
+    tmdbId: 1,
+    mediaType: 1,
+    format: 1,
+    miawSlug: 1,
+    animeSamaSlug: 1,
+    mergedFrom: 1,
+    mergedInto: 1,
+    title: 1,
+  });
+  if (!document) return null;
+  await markCatalogueRemoved(document);
+  return { id: document.id, title: document.title };
 }
 
 /** Corrections admin déjà enregistrées sur une fiche (null si aucune). */
@@ -942,14 +851,76 @@ export async function currentSeasonSlugs(id: string): Promise<string[] | null> {
   return anime ? anime.seasons.map((season) => season.slug) : null;
 }
 
+/** Fiches Miaw visibles sur l'accueil (même source que le rail « Ajoutés récemment »). */
+async function homeCatalogueItems(): Promise<AnimeSummary[]> {
+  return catalogueNewReleases(200).catch(()=>[]);
+}
+
+/** Tout ce qui est réellement visible sur CornFlix : catalogue public + accueil. */
+export async function siteCatalogueItems(query = ""): Promise<AnimeSummary[]> {
+  const [{ items }, home] = await Promise.all([
+    catalogueBrowserData(query),
+    homeCatalogueItems(),
+  ]);
+  const merged = new Map<string, AnimeSummary>();
+  for (const item of items) merged.set(item.id, item);
+  for (const item of home) if (!merged.has(item.id)) merged.set(item.id, item);
+  return [...merged.values()];
+}
+
+/** Retrouve une fiche parmi celles réellement visibles sur CornFlix. */
+async function publicCatalogueSummary(id: string): Promise<AnimeSummary | null> {
+  const items = await siteCatalogueItems();
+  return items.find((item) => item.id === id) ?? null;
+}
+
 /** Enregistre (ou efface, avec `null`) les corrections admin d'une fiche. */
 export async function saveAdminOverride(id: string, override: AdminOverride | null): Promise<boolean> {
   const document = await storedDocumentFor(id);
-  if (!document) return false;
   const col = await catalogueCollection();
-  if (override) await col.updateOne({ id: document.id }, { $set: { adminOverride: override } });
-  else await col.updateOne({ id: document.id }, { $unset: { adminOverride: "" } });
-  clearAnimeCaches();
+  if (document) {
+    if (override) await col.updateOne({ id: document.id }, { $set: { adminOverride: override } });
+    else await col.updateOne({ id: document.id }, { $unset: { adminOverride: "" } });
+    // Les corrections sont superposées à la lecture : inutile de reconstruire
+    // tout le cache du catalogue pour afficher la nouvelle affiche ou le synopsis.
+    clearAnimeCaches({ files: false });
+    return true;
+  }
+  // Une fiche du catalogue CornFlix n'a pas forcément encore de document local
+  // (plan Miaw seul) : la première correction crée ce document minimal pour
+  // que l'override s'applique partout, sans inventer de contenu hors catalogue.
+  if (!override) return false;
+  const summary = await publicCatalogueSummary(id);
+  if (!summary) return false;
+  const parsed = parseCatalogId(summary.id);
+  const year = /^\d{4}/.test(summary.date) ? Number(summary.date.slice(0, 4)) : null;
+  const created: Omit<CatalogueDocument, "_id" | "adminOverride"> = {
+    id: summary.id,
+    tmdbId: parsed && parsed.tmdbId > 0 ? parsed.tmdbId : null,
+    tmdbMatch: Boolean(parsed && parsed.tmdbId > 0),
+    mediaType: parsed?.mediaType,
+    format: summary.type === "film" ? "movie" : "tv",
+    title: summary.titre,
+    titles: {},
+    synopsis: summary.synopsis,
+    genres: summary.genres,
+    year,
+    startDate: summary.date || null,
+    rating: summary.score > 0 ? summary.score : null,
+    tmdbRating: summary.score > 0 ? summary.score : null,
+    affiche: summary.affiche,
+    afficheSmall: summary.affiche,
+    banniere: summary.banniere,
+    fromPlan: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  await col.updateOne(
+    { id: summary.id },
+    { $setOnInsert: created, $set: { adminOverride: override } },
+    { upsert: true },
+  );
+  clearAnimeCaches({ files: false });
   return true;
 }
 
@@ -967,6 +938,9 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   await primeCatalogNumeros();
   const parsed = await resolveCatalogId(id);
   if (!parsed) return null;
+
+  const localExists = await getCatalogueDocument(parsed.documentId ?? `${parsed.mediaType}-${parsed.tmdbId}`, {id:1}).catch(()=>null);
+  if (!localExists) return null;
 
   // Fiche sans équivalent TMDB (import Anime-Sama) : le catalogue suffit, on
   // ne demande rien à TMDB qui ne la connaît pas.
@@ -990,8 +964,10 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
     CATALOG_TTL,
   );
   if (!detail) {
-    // Catalogue TMDB : plus de fiche locale de secours, l'identifiant est un
-    // tmdbId. Une correction admin éventuelle reste appliquée plus bas.
+    // Repli historique : une panne TMDB ne doit pas rendre une fiche Mongo inaccessible.
+    const canonicalId = `${parsed.mediaType}-${parsed.tmdbId}`;
+    const local = await getCatalogueDocument(canonicalId).catch(() => null);
+    if (local) return detailFromLocalDocument(local, { allowEmptySeasons: true });
     notFoundIds.add(catalogId(parsed.mediaType, parsed.tmdbId));
     return null;
   }
@@ -1020,7 +996,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // Champs de la fiche nécessaires au lecteur : on évite de rapatrier le
   // document complet (saisons et gros overrides d'épisodes font plus d'1 Mo,
   // soit plusieurs secondes de latence sur une fiche longue comme One Piece).
-  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1 } as const;
+  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1, franimeTmdbMetadataVersion: 1 } as const;
   const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId), ficheProjection).catch(() => null))
     ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, ficheProjection).catch(() => null));
   // La fiche n'est pas toujours rangée sous `<type>-<tmdbId>` : l'import Miaw
@@ -1041,7 +1017,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // fiche Miaw n'a pas de nom français : on lui préfère alors le nom français
   // de la fiche, à défaut le titre TMDB. « 86 » reste « 86 ».
   const frenchTitle = fiche?.titles?.fr?.trim();
-  const displayTitle = catalogTitle
+  const displayTitle = fiche?.franimeTmdbMetadataVersion ? tmdbSummary.titre : catalogTitle
     ? (isOriginalScript(catalogTitle) && frenchTitle ? frenchTitle : catalogTitle)
     : "";
   const override = fiche?.adminOverride ?? null;
@@ -1058,9 +1034,13 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // Un film n'a pas de saisons : sa durée de lecture est le film lui-même. Sans
   // cette saison unique, la fiche répondait « Aucun lecteur disponible » et le
   // lecteur n'avait aucune URL à ouvrir.
-  const seasons = parsed.mediaType === "movie"
-    ? movieAsSeason(detail, parsed.tmdbId)
-    : applySeasonOverrides(mergeSeasons(await buildSeasons(detail, parsed.mediaType, parsed.tmdbId, forHero), fiche?.miawSeasons), override);
+  let seasons = parsed.mediaType === "movie"
+    ? movieAsSeason(detail)
+    : applySeasonOverrides(mergeSeasons(await buildSeasons(detail, parsed.tmdbId, forHero), fiche?.miawSeasons), override);
+  if (!seasons.length && !override?.hiddenSeasons && parsed.mediaType === "tv") {
+    const local = await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`).catch(() => null);
+    if (local) seasons = (await detailFromLocalDocument(local))?.seasons ?? [];
+  }
   const episodeCount = seasons.reduce((sum, season) => sum + season.episodes.length, 0);
   // Correspondance TMDB ↔ sources, calculée sur les numéros ABSOLUS que rend
   // TMDB (One Piece : S23 commence à 1156, comme chez Anime-Sama et Franime).
@@ -1079,7 +1059,8 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // premier ; TMDB complète seulement si la fiche n'en a aucun.
   const catalogGenres = (fiche?.genres ?? [])
     .filter((genre): genre is string => typeof genre === "string" && genre.trim().length > 0);
-  if (catalogGenres.length > 0) summary.genres = [...new Set<string>(catalogGenres)];
+  if (catalogGenres.length > 0 && !override?.genres) summary.genres = [...new Set<string>(catalogGenres)];
+  summary.type = classifyMediaType(parsed.mediaType, summary.genres);
 
   return {
     ...summary,
@@ -1102,32 +1083,8 @@ function isOriginalScript(value: string): boolean {
   return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(value);
 }
 
-/**
- * Le logo TMDB écrit-il le titre qu'on affiche ?
- *
- * TMDB nomme souvent les animés en anglais là où le catalogue garde le titre
- * original : afficher le logo ferait réapparaître l'autre titre. On ne garde
- * donc le logo que si son nom de fichier porte le titre du catalogue (ou un
- * titre proche), sinon on retombe sur le texte.
- */
-function logoMatchesTitle(logoUrl: string, catalogTitle: string, fallbackTitle: string): boolean {
-  const file = decodeURIComponent(logoUrl.split("/").pop() ?? "");
-  const slug = normalize(file.replace(/\.[a-z0-9]+$/i, ""));
-  if (!slug) return true;
-  const candidates = [catalogTitle, fallbackTitle].filter(Boolean).map((value) => normalize(value));
-  if (candidates.length === 0) return true;
-  const compact = slug.replace(/ /g, "");
-  return candidates.some((value) => {
-    const target = value.replace(/ /g, "");
-    if (!target) return true;
-    // Le nom de fichier peut ajouter la langue ou le millésime : on teste la
-    // présence du titre dans le nom, dans un sens ou dans l'autre.
-    return compact.includes(target) || target.includes(compact);
-  });
-}
-
 /** Un film vu comme une saison unique d'un seul épisode (lecteur commun). */
-function movieAsSeason(detail: TmdbDetail, tmdbId: number): AnimeSeason[] {
+function movieAsSeason(detail: TmdbDetail): AnimeSeason[] {
   const runtime = Number(detail.runtime) > 0 ? Number(detail.runtime) : null;
   return [{
     name: "Film",
@@ -1158,7 +1115,8 @@ async function detailFromLocalDocument(
   document: CatalogueDocument,
   options: { allowEmptySeasons?: boolean } = {},
 ): Promise<AnimeDetail | null> {
-  const seasons = applySeasonOverrides(seasonsFromDocument(document), document.adminOverride ?? null);
+  const source = document;
+  const seasons = applySeasonOverrides(seasonsFromDocument(source), document.adminOverride ?? null);
   if (seasons.length === 0 && !options.allowEmptySeasons) return null;
   const summary = { ...summaryFromDocument(document), id: document.id };
   return {
@@ -1177,56 +1135,51 @@ export async function getSummariesByIds(ids: string[]): Promise<AnimeSummary[]> 
   const local = new Map<string, AnimeSummary>();
   try {
     const collection = await catalogueCollection();
-    const docs = await collection.find({ id: { $in: unique } }, {
-      projection: { seasons: 0, miawSeasons: 0, cast: 0 },
-    }).toArray();
+    const docs = await collection.find(
+      withCatalogueVisibility({ id: { $in: unique } }, await loadCatalogueExclusions()),
+      { projection: { seasons: 0, miawSeasons: 0, cast: 0 } },
+    ).toArray();
     for (const doc of docs) {
-      if (doc.title && (doc.affiche || doc.afficheSmall || doc.adminOverride?.affiche)) {
+      if (doc.title) {
         local.set(doc.id, { ...summaryFromDocument(doc), id: doc.id });
       }
     }
   } catch { /* TMDB reste disponible en secours */ }
-  const summaries = await Promise.all(unique.map(id => local.get(id) ?? getCatalogueSummaryTmdb(id).catch(() => null)));
+  const summaries = unique.map(id => local.get(id) ?? null);
   const present = summaries.filter((item): item is AnimeSummary => item !== null);
-  scheduleChecks(present.map((item) => item.id), 6);
   return filterAvailable(present);
 }
 
 export async function getSimilar(anime: AnimeSummary, limit = 10): Promise<AnimeSummary[]> {
-  // Mêmes genres, servis par TMDB (le premier genre de la fiche en tête).
+  // Les suggestions ne doivent pas ouvrir ni matérialiser le catalogue entier.
+  // Une petite sélection Mongo, corrigée par les overrides et la disponibilité,
+  // suffit pour remplir le rail et libère le serveur au moment du clic.
   const genre = (anime.genres ?? []).find((name) => name && !/animation/i.test(name)) ?? anime.genres?.[0];
-  const items = await listCatalogueTmdb({ genre, limit: limit + 1, excludeIds: [anime.id] });
-  const visible = await filterAvailable(items.filter((item) => item.id !== anime.id));
-  scheduleChecks(visible.map((item) => item.id), 4);
-  return visible.slice(0, limit);
+  const size = Math.max(1, Math.min(30, limit));
+  const [col, exclusions] = await Promise.all([catalogueCollection(), loadCatalogueExclusions()]);
+  const rows = await col.find(withCatalogueVisibility({
+    id: { $ne: anime.id },
+    ...(genre ? { $or: [{ genres: genre }, { "adminOverride.genres": genre }] } : {}),
+  }, exclusions), {
+    projection: {
+      id: 1, title: 1, originalTitle: 1, titles: 1, format: 1, genres: 1,
+      affiche: 1, afficheSmall: 1, banniere: 1, rating: 1, tmdbRating: 1, year: 1, startDate: 1,
+      "adminOverride.titre": 1, "adminOverride.affiche": 1, "adminOverride.genres": 1,
+      "adminOverride.date": 1,
+    },
+  }).sort({ popularite: -1, tmdbRating: -1, id: 1 }).limit(size * 4).toArray();
+  const items = rows.map(row => ({ ...summaryFromDocument(row), id: row.id }))
+    .filter(item => item.id !== anime.id && (!genre || item.genres.includes(genre)));
+  return (await filterAvailable(items)).slice(0, size);
 }
 
 /* -------------------------------------------------------------------------- */
 /* Accueil / nouveautés                                                       */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Le hero de l'accueil : ces trois séries d'abord, dans cet ordre.
- * Elles ne passent pas par `top` (classement par note, limité aux fiches
- * enrichies TMDB) pour ne jamais dépendre d'une note ou d'une pagination.
- */
-const FEATURED_TITLES = ["one piece", "vinland saga", "attack on titan"];
-
 export async function getRecentFrAnime(limit = 12): Promise<AnimeSummary[]> {
-  // Les animés sont basés sur Franime : on prend les fiches dont la date de
-  // mise en ligne Franime (VO ou VF) est la plus récente.
-  const requested = Math.max(1, Math.min(60, Math.floor(limit)));
-  const collection = await catalogueCollection();
-  const documents = await collection.aggregate<CatalogueDocument>([
-    { $match: { $or: [{ franimeUpdatedAt: { $type: "date" } }, { franimeUpdatedAtVf: { $type: "date" } }] } },
-    { $addFields: { lastUpdate: { $max: ["$franimeUpdatedAt", "$franimeUpdatedAtVf"] } } },
-    { $match: { lastUpdate: { $lte: new Date() } } },
-    { $sort: { lastUpdate: -1 } },
-    { $limit: requested },
-  ]).toArray();
-  const items = documents.map(summaryFromDocument);
-  scheduleChecks(items.map((item) => item.id), 4);
-  return filterAvailable(items);
+  const items = await catalogueNewReleases(Math.min(200, Math.max(12, limit * 5)));
+  return items.filter(item => !isFilm(item.type) && hasAnimationGenre(item.genres)).slice(0, limit);
 }
 
 /**
@@ -1252,121 +1205,15 @@ export async function getHomeData(): Promise<HomeData> {
   };
 }
 
-type RecentAddition = { summary: AnimeSummary; date: number; keys: string[]; order: number };
-
-/**
- * Fiches du catalogue ayant réellement bougé : nouvelle fiche (Anime-Sama,
- * plan Miaw enrichi) ou nouvel épisode daté par Franime / Anime-Sama.
- */
-async function catalogueRecentAdditions(limit: number): Promise<RecentAddition[]> {
-  const collection = await catalogueCollection();
-  const now = new Date();
-  const activityFields = [
-    "franimeUpdatedAt", "franimeUpdatedAtVf", "animeSamaUpdatedAt",
-    "contentUpdatedAt", "createdAt", "updatedAt",
-  ];
-  // Une date future (mise en ligne annoncée par Franime) ne doit ni compter
-  // comme activité ni masquer une autre date réelle de la fiche.
-  const activityValue = (field: string) => ({
-    $let: {
-      vars: { value: `$${field}` },
-      in: {
-        $cond: [
-          { $eq: [{ $type: "$$value" }, "date"] },
-          { $cond: [{ $lte: ["$$value", now] }, "$$value", new Date(0)] },
-          new Date(0),
-        ],
-      },
-    },
-  });
-  const docs = await collection.aggregate<CatalogueDocument & { lastActivity: Date }>([
-    { $match: { $or: activityFields.map((field) => ({ [field]: { $type: "date" } })) } },
-    { $addFields: { lastActivity: { $max: activityFields.map(activityValue) } } },
-    { $match: { lastActivity: { $gt: new Date(0) } } },
-    { $sort: { lastActivity: -1 } },
-    { $limit: Math.max(24, limit * 3) },
-    { $project: { seasons: 0, miawSeasons: 0, cast: 0 } },
-  ]).toArray();
-  return docs.map((doc, order) => {
-    const summary = { ...summaryFromDocument(doc), id: doc.id };
-    return {
-      summary,
-      date: doc.lastActivity instanceof Date ? doc.lastActivity.getTime() : new Date(doc.lastActivity).getTime(),
-      keys: [doc.id, summary.id, normalize(doc.title ?? "")].filter(Boolean),
-      order,
-    };
-  });
-}
-
 /** Mélange les nouveautés Miaw et les mises à jour réelles du catalogue. */
 async function recentAdditions(limit = 12): Promise<AnimeSummary[]> {
-    const [miaw, catalogue] = await Promise.all([
-    miawNewReleases(Math.min(40, Math.max(limit * 2, limit + 4))).catch(() => [] as Awaited<ReturnType<typeof miawNewReleases>>),
-    catalogueRecentAdditions(limit).catch(() => [] as RecentAddition[]),
-  ]);
-  const seen = new Set<string>();
-  // Les nouveautés Miaw ne sont pas présentées dans l'ordre exact de son rail
-  // « Ajoutés récemment » : on mélange de façon stable et on décale leurs dates
-  // d'ajout pour ne pas exposer la source telle quelle.
-  const miawQueue: RecentAddition[] = [];
-  for (const [order, entry] of miaw.entries()) {
-    const rawDate = entry.sourceUpdatedAt && Number.isFinite(entry.sourceUpdatedAt) ? entry.sourceUpdatedAt : 0;
-    const key = entry.id;
-    const item: RecentAddition = {
-      summary: entry,
-      date: maskedAddedTimestamp(key, rawDate),
-      keys: [entry.id, normalize(entry.titre)].filter(Boolean),
-      order,
-    };
-    if (item.keys.some((key) => seen.has(key))) continue;
-    for (const key of item.keys) seen.add(key);
-    miawQueue.push(item);
-  }
-  const shuffleSeed = new Date().toISOString().slice(0, 10);
-  const shuffledMiaw = seededShuffle(miawQueue, `home-recent:${shuffleSeed}`);
-  const catalogueQueue: RecentAddition[] = [];
-  for (const item of catalogue) {
-    if (item.keys.some((key) => seen.has(key))) continue;
-    for (const key of item.keys) seen.add(key);
-    catalogueQueue.push({ ...item, date: maskedAddedTimestamp(item.keys[0] ?? String(item.order), item.date) });
-  }
-  const byDate = (a: RecentAddition, b: RecentAddition) => b.date - a.date || a.order - b.order;
-  catalogueQueue.sort(byDate);
-  // Deux nouveautés Miaw pour une mise à jour catalogue : les fiches créées
-  // en masse depuis Anime-Sama ne monopolisent plus les 12 places.
-  const mixed: RecentAddition[] = [];
-  let miawIndex = 0;
-  let catalogueIndex = 0;
-  while (miawIndex < shuffledMiaw.length || catalogueIndex < catalogueQueue.length) {
-    for (let i = 0; i < 2 && miawIndex < shuffledMiaw.length; i += 1) {
-      mixed.push(shuffledMiaw[miawIndex++]!);
-    }
-    if (catalogueIndex < catalogueQueue.length) mixed.push(catalogueQueue[catalogueIndex++]!);
-  }
-
-  // Aucune fiche n'est proposée dans « Derniers ajouts » avant d'avoir été
-  // vérifiée : on interroge les sources sur un lot borné de candidates et on ne
-  // garde que celles qui ont réellement au moins un flux. Les autres passent en
-  // vérification d'arrière-plan pour les visites suivantes, sans bloquer le
-  // rendu au-delà de quelques secondes.
-  const { scheduleAvailabilityChecks, verifyAvailability } = await import("./availability-check");
-  const sample = mixed.slice(0, Math.min(mixed.length, limit + 6));
-  const ids = sample.map((item) => item.summary.id);
-  const statuses = await verifyAvailability(ids, {
-    concurrency: 8,
-    timeoutMs: 12_000,
-    deadlineMs: 8_000,
-  });
-  const selected = sample
-    .filter((item) => statuses.get(item.summary.id) === "available")
-    .slice(0, limit);
-  scheduleAvailabilityChecks(ids.filter((id) => statuses.get(id) !== "available"), { limit: 6 });
-  return selected.map((item) => item.summary);
+  return catalogueNewReleases(limit);
 }
+
 async function rawGetHomeData(): Promise<HomeData> {
     const [recent, topRaw] = await Promise.all([
     recentAdditions(12),
-    miawTopRated(60),
+    catalogueTopRated(60),
   ]);
   const top = await filterAvailable(topRaw);
   // Hero aléatoire : on ne force plus trois titres fixes. Le pool (mieux notés)
@@ -1413,14 +1260,6 @@ type FlatEpisode = {
   still: string | null;
   airDate: string | null;
 };
-
-function parseSeasonValue(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
-  if (typeof value !== "string") return null;
-  const match = /(\d+(?:\.\d+)?)/.exec(value);
-  const parsed = Number(match?.[1]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
 
 /** Tous les épisodes connus d'une fiche (saisons Franime/TMDB + copies Miaw). */
 function flattenDetailEpisodes(detail: EpisodeDetailDoc): FlatEpisode[] {
@@ -1478,356 +1317,21 @@ function flattenDetailEpisodes(detail: EpisodeDetailDoc): FlatEpisode[] {
   return [...byKey.values()];
 }
 
-function isAired(episode: FlatEpisode, now: number): boolean {
-  if (!episode.airDate) return true;
-  const stamp = Date.parse(episode.airDate);
-  return !Number.isFinite(stamp) || stamp <= now;
-}
-
-function latestAiredEpisode(episodes: FlatEpisode[], now: number): FlatEpisode | null {
-  let best: FlatEpisode | null = null;
-  for (const episode of episodes) {
-    if (!isAired(episode, now)) continue;
-    if (!best || episode.season > best.season || (episode.season === best.season && episode.number > best.number)) {
-      best = episode;
-    }
-  }
-  return best;
-}
-
-function parseAnimeSamaEpisodeKey(key: string): { slug: string; season: number; language: "vostfr" | "vf" } | null {
-  const match = /^(.*):saison(\d+):(vostfr|vf)$/i.exec(key);
-  if (!match) return null;
-  const season = Number(match[2]);
-  if (!Number.isFinite(season) || season <= 0) return null;
-  return { slug: match[1]!, season, language: match[3]!.toLowerCase() === "vf" ? "vf" : "vostfr" };
-}
-
-function episodeStillFor(episodes: FlatEpisode[], season: number, number: number): string | null {
-  return episodes.find((episode) => episode.season === season && episode.number === number)?.still ?? null;
-}
-
-function episodeTitleFor(episodes: FlatEpisode[], season: number, number: number): string {
-  return episodes.find((episode) => episode.season === season && episode.number === number)?.titre ?? "";
-}
-
 /** Derniers épisodes publiés, croisés avec les fiches du plan et les sources. */
 export async function getRecentEpisodes(limit = 12, animeIds?: string[]): Promise<RecentEpisode[]> {
-  const requested = Math.max(0, Math.min(30, Math.floor(limit)));
-  if (requested === 0) return [];
-
-  const collection = await catalogueCollection();
-  const now = Date.now();
-  const idFilter = animeIds && animeIds.length > 0 ? { id: { $in: animeIds.slice(0, 100) } } : {};
-
-  // 1. Fiches Franime / Anime-Sama / TVmaze : dates de mise en ligne et épisodes vus.
-  const baseProjection = {
-    id: 1, title: 1, originalTitle: 1, affiche: 1, banniere: 1, format: 1,
-    franimeUpdatedAt: 1, franimeUpdatedAtVf: 1, animeSamaUpdatedAt: 1,
-    tvmazeUpdatedAt: 1,
-    latestSeason: 1, latestEpisode: 1, latestEpisodeTitle: 1, animeSamaEpisodes: 1,
-  };
-  const [signalDocs, animeSamaDocs] = await Promise.all([
-    collection.aggregate<CatalogueDocument>([
-      { $match: {
-        ...idFilter,
-        $or: [
-          { franimeUpdatedAt: { $type: "date" } },
-          { franimeUpdatedAtVf: { $type: "date" } },
-          { animeSamaEpisodes: { $type: "object" } },
-          { animeSamaUpdatedAt: { $type: "date" } },
-        ],
-      } },
-      { $addFields: { lastSignal: { $max: [
-        { $ifNull: ["$franimeUpdatedAt", new Date(0)] },
-        { $ifNull: ["$franimeUpdatedAtVf", new Date(0)] },
-        { $ifNull: ["$animeSamaUpdatedAt", new Date(0)] },
-        { $ifNull: ["$updatedAt", new Date(0)] },
-      ] } } },
-      { $sort: { lastSignal: -1 } },
-      { $limit: 220 },
-      { $project: baseProjection },
-    ]).toArray(),
-    collection.find(
-      { ...idFilter, animeSamaEpisodes: { $type: "object" } },
-      { projection: baseProjection },
-    ).sort({ updatedAt: -1 }).limit(80).toArray().catch(() => []),
-  ]);
-  const byId = new Map<string, CatalogueDocument>();
-  for (const document of [...signalDocs, ...animeSamaDocs]) {
-    if (document?.id && !byId.has(document.id)) byId.set(document.id, document);
+  const count=Math.max(0,Math.min(30,Math.floor(limit)));
+  if(!count) return [];
+  const docs=await (await catalogueCollection()).find({...(animeIds?.length?{id:{$in:animeIds}}:{}),"seasons.0":{$exists:true}}).sort({updatedAt:-1}).limit(150).toArray();
+  const now=Date.now(),result:RecentEpisode[]=[];
+  for(const doc of docs){
+    const summary=summaryFromDocument(doc);
+    if(summary.type.toLowerCase()==="film") continue;
+    const episodes=flattenDetailEpisodes({seasons:doc.seasons??[]});
+    const ep=episodes.filter(e=>e.airDate&&Date.parse(e.airDate)<=now).sort((a,b)=>Date.parse(b.airDate)-Date.parse(a.airDate))[0];
+    if(!ep) continue;
+    result.push({id:doc.id,titre:summary.titre,kind:summary.type.toLowerCase()==="anime"?"anime":"serie",affiche:summary.affiche,banniere:summary.banniere,imageEpisode:ep.still??null,season:"Saison "+ep.season,number:ep.number,titreEpisode:ep.titre,availableLanguages:[],updatedAt:Date.parse(ep.airDate)});
   }
-
-  // On ne garde que les fiches ayant au moins une date de sortie passée.
-  type Candidate = {
-    document: CatalogueDocument;
-    vo: number;
-    vf: number;
-    tv: number;
-    animeSama: Array<{
-      season: number;
-      language: "vostfr" | "vf";
-      episode: number;
-      stamp: number;
-    }>;
-  };
-  const candidates: Candidate[] = [];
-  for (const document of byId.values()) {
-    const voDate = document.franimeUpdatedAt ? Date.parse(String(document.franimeUpdatedAt)) : NaN;
-    const vfDate = document.franimeUpdatedAtVf ? Date.parse(String(document.franimeUpdatedAtVf)) : NaN;
-    const vo = Number.isFinite(voDate) && voDate > 0 && voDate <= now ? voDate : 0;
-    const vf = Number.isFinite(vfDate) && vfDate > 0 && vfDate <= now ? vfDate : 0;
-
-    // date TVmaze (séries)
-    const tvDate = document.tvmazeUpdatedAt ? Date.parse(String(document.tvmazeUpdatedAt)) : NaN;
-    const tv = Number.isFinite(tvDate) && tvDate > 0 && tvDate <= now ? tvDate : 0;
-
-    const animeSama: Candidate["animeSama"] = [];
-    for (const [key, value] of Object.entries(document.animeSamaEpisodes ?? {})) {
-      const parsed = parseAnimeSamaEpisodeKey(key);
-      const number = Number(value?.episode);
-      if (!parsed || !Number.isFinite(number) || number <= 0) continue;
-      const stamp = Date.parse(String(value?.airsAt ?? ""))
-        || Date.parse(String(value?.checkedAt ?? ""))
-        || 0;
-      if (!Number.isFinite(stamp) || stamp <= 0 || stamp > now) continue;
-      animeSama.push({ ...parsed, episode: number, stamp });
-    }
-
-    const sourceDate = Math.max(vo, vf, tv);
-    if (vo === 0 && vf === 0 && tv === 0 && animeSama.length === 0) continue;
-    candidates.push({ document, vo, vf, tv, animeSama });
-  }
-
-  // Détails d'épisodes (dernière saison + copies Miaw) pour les fiches retenues.
-  const detailIds = candidates.map((candidate) => candidate.document.id);
-  const detailById = new Map<string, EpisodeDetailDoc>();
-  for (let index = 0; index < detailIds.length; index += 50) {
-    const ids = detailIds.slice(index, index + 50);
-    const rows = await collection.aggregate<EpisodeDetailDoc>([
-      { $match: idFilter.id ? { ...idFilter, id: { $in: ids } } : { id: { $in: ids } } },
-      { $project: {
-        id: 1,
-        seasons: { $slice: [{ $ifNull: ["$seasons", []] }, -1] },
-        miawSeasons: 1,
-      } },
-    ]).toArray().catch(() => []);
-    for (const row of rows) if (row.id) detailById.set(row.id, row);
-  }
-
-  // 2. Épisodes Franime / Anime-Sama : chaque langue est une entrée distincte.
-  const episodes: RecentEpisode[] = [];
-  const pushEpisode = (entry: RecentEpisode) => {
-    const key = `${entry.id}:${entry.language ?? ""}:${entry.season}:${entry.number}`;
-    const existingIndex = episodes.findIndex(
-      (candidate) => `${candidate.id}:${candidate.language ?? ""}:${candidate.season}:${candidate.number}` === key,
-    );
-    if (existingIndex >= 0) {
-      const existing = episodes[existingIndex]!;
-      if ((entry.updatedAt ?? 0) > (existing.updatedAt ?? 0)) episodes[existingIndex] = entry;
-      return;
-    }
-    episodes.push(entry);
-  };
-
-  for (const candidate of candidates) {
-    const { document, vo, vf, tv, animeSama } = candidate;
-    const format = String(document.format ?? "").trim();
-    const isMovie = /^(?:film|movie)$/i.test(format) || /^movie-/i.test(document.id);
-    if (isMovie) continue;
-    const detail = detailById.get(document.id) ?? {};
-    const flat = flattenDetailEpisodes({
-      seasons: detail.seasons ?? (document as {
-        seasons?: EpisodeDetailDoc["seasons"];
-      }).seasons ?? [],
-      miawSeasons: detail.miawSeasons ?? document.miawSeasons ?? null,
-    });
-    const fallback = latestAiredEpisode(flat, now);
-    const explicitSeason = parseSeasonValue(document.latestSeason);
-    const explicitNumber = Number(document.latestEpisode) > 0 ? Number(document.latestEpisode) : 0;
-    const baseSeason = explicitSeason ?? fallback?.season ?? 1;
-    const baseNumber = explicitNumber || fallback?.number || 0;
-    const titre = document.title?.trim() || document.originalTitle?.trim() || "Anime";
-
-    const releases: Array<{ language: "vostfr" | "vf"; updatedAt: number }> = [];
-    if (Number.isFinite(vo) && vo > 0 && vo <= now) releases.push({ language: "vostfr", updatedAt: vo });
-    if (Number.isFinite(vf) && vf > 0 && vf <= now) releases.push({ language: "vf", updatedAt: vf });
-    if (Number.isFinite(tv) && tv > 0 && tv <= now) releases.push({ language: "vostfr", updatedAt: tv });
-    for (const { language, updatedAt } of releases) {
-      if (baseNumber <= 0) continue;
-      const matched = flat.find((episode) => episode.season === baseSeason && episode.number === baseNumber);
-      const still = matched?.still ?? (fallback?.season === baseSeason ? fallback.still : null) ?? null;
-      const titreEpisode = document.latestEpisodeTitle
-        || matched?.titre
-        || (fallback?.season === baseSeason && fallback.number === baseNumber ? fallback.titre : "")
-        || "";
-      pushEpisode({
-        id: document.id,
-        titre,
-        affiche: document.affiche ?? null,
-        banniere: document.banniere ?? null,
-        imageEpisode: still,
-        season: `Saison ${baseSeason}`,
-        number: baseNumber,
-        titreEpisode,
-        language,
-        availableLanguages: releases.map((release) => release.language),
-        updatedAt,
-        kind: "anime",
-      });
-    }
-
-    for (const entry of animeSama) {
-      if (entry.episode <= 0) continue;
-      pushEpisode({
-        id: document.id,
-        titre,
-        affiche: document.affiche ?? null,
-        banniere: document.banniere ?? null,
-        imageEpisode: episodeStillFor(flat, entry.season, entry.episode) ?? fallback?.still ?? null,
-        season: `Saison ${entry.season}`,
-        number: entry.episode,
-        titreEpisode: episodeTitleFor(flat, entry.season, entry.episode),
-        language: entry.language,
-        availableLanguages: [entry.language],
-        updatedAt: entry.stamp,
-        kind: "anime",
-      });
-    }
-  }
-
-  const animeFranime = episodes.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-
-  // 3. MiawTV : séries (et animés en complément). Les cartes de la page
-  //    d'accueil n'ont pas de date : on la retrouve sur la fiche catalogue
-  //    (copie de saison lue, épisode diffusé) ou dans le sitemap Miaw.
-  const { homeUpdates } = await import("./miaw-updates");
-  const { miawPlanAll, entryToSummary } = await import("./miaw-plan");
-  const [updates, plan] = await Promise.all([homeUpdates(), miawPlanAll()]);
-  const known = new Map(plan.map((item) => [item.id, item]));
-  const updateIds = [...new Set(updates.episodes.map((ep) => ep.id))].filter((id) => !animeIds?.length || animeIds.includes(id));
-  const updateDocs = new Map<string, EpisodeDetailDoc & {
-    updatedAt?: Date | string | null;
-    createdAt?: Date | string | null;
-    episodesUpdatedAt?: Date | string | null;
-    contentUpdatedAt?: Date | string | null;
-    franimeUpdatedAt?: Date | string | null;
-    franimeUpdatedAtVf?: Date | string | null;
-  }>();
-  if (updateIds.length > 0) {
-    const rows = await collection.aggregate<EpisodeDetailDoc & {
-      updatedAt?: Date | string | null;
-      createdAt?: Date | string | null;
-      episodesUpdatedAt?: Date | string | null;
-      contentUpdatedAt?: Date | string | null;
-      franimeUpdatedAt?: Date | string | null;
-      franimeUpdatedAtVf?: Date | string | null;
-    }>([
-      { $match: { id: { $in: updateIds } } },
-      { $project: {
-        id: 1, updatedAt: 1, createdAt: 1, episodesUpdatedAt: 1, contentUpdatedAt: 1,
-        franimeUpdatedAt: 1, franimeUpdatedAtVf: 1,
-        seasons: { $slice: [{ $ifNull: ["$seasons", []] }, -1] },
-        miawSeasons: 1,
-      } },
-    ]).toArray().catch(() => []);
-    for (const row of rows) if (row.id) updateDocs.set(row.id, row);
-  }
-  const sitemapDates = new Map<string, number>();
-  const slugs = [...new Set(updates.episodes.map((ep) => ep.slug).filter((slug): slug is string => typeof slug === "string" && slug.length > 0))];
-  if (slugs.length > 0) {
-    try {
-      const { getDb, COLLECTIONS } = await import("./mongodb");
-      const db = await getDb();
-      const rows = await db.collection<{ _id: string; updated: string | null }>(COLLECTIONS.miawCatalogue)
-        .find({ _id: { $in: slugs.map((slug) => `series:${slug}`) } }, { projection: { _id: 1, updated: 1 } })
-        .toArray();
-      for (const row of rows) {
-        const stamp = row.updated ? Date.parse(row.updated) : NaN;
-        if (Number.isFinite(stamp) && stamp > 0) {
-          sitemapDates.set(row._id.slice("series:".length), stamp);
-        }
-      }
-    } catch { /* dates Miaw indisponibles : les cartes restent datées par la fiche */ }
-  }
-
-  const series: RecentEpisode[] = [];
-  const animeMiaw: RecentEpisode[] = [];
-  const dateOf = (value: Date | string | null | undefined): number => {
-    if (!value) return 0;
-    const stamp = value instanceof Date ? value.getTime() : Date.parse(String(value));
-    return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : 0;
-  };
-  for (const ep of updates.episodes) {
-    const title = known.get(ep.id);
-    if (!title || !ep.number || (animeIds?.length && !animeIds.includes(ep.id))) continue;
-    const summary = entryToSummary(title);
-    const document = updateDocs.get(ep.id);
-    const detail = document
-      ? { seasons: document.seasons ?? [], miawSeasons: document.miawSeasons ?? null }
-      : null;
-    const flat = detail ? flattenDetailEpisodes(detail) : [];
-    const matching = flat.find((episode) => episode.season === ep.season && episode.number === ep.number);
-    let updatedAt = 0;
-    if (matching?.airDate) {
-      const airDate = Date.parse(matching.airDate);
-      if (Number.isFinite(airDate) && airDate > 0 && airDate <= now) updatedAt = airDate;
-    }
-    if (!updatedAt && document) {
-      const copy = document.miawSeasons?.[String(ep.season)];
-      const checked = Number(copy?.checked);
-      if (Number.isFinite(checked) && checked > 0 && checked <= now) updatedAt = checked;
-    }
-    if (!updatedAt && document) {
-      updatedAt = dateOf(document.contentUpdatedAt)
-        || dateOf(document.episodesUpdatedAt)
-        || dateOf(document.franimeUpdatedAtVf)
-        || dateOf(document.franimeUpdatedAt)
-        || dateOf(document.updatedAt)
-        || dateOf(document.createdAt);
-    }
-    if (!updatedAt && ep.slug) {
-      const sourceDate = sitemapDates.get(ep.slug) ?? 0;
-      if (sourceDate > 0 && sourceDate <= now) updatedAt = sourceDate;
-    }
-    const entry: RecentEpisode = {
-      id: ep.id, titre: title.title, kind: ep.type, affiche: summary.affiche,
-      banniere: null, imageEpisode: ep.image, season: "Saison " + ep.season,
-      number: ep.number, titreEpisode: ep.name, availableLanguages: [],
-      updatedAt: updatedAt > 0 ? updatedAt : null,
-    };
-    if (ep.type === "anime") animeMiaw.push(entry);
-    else series.push(entry);
-  }
-  const sortDated = (list: RecentEpisode[]) => list
-    .map((entry, order) => ({ entry, order }))
-    .sort((a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0) || a.order - b.order)
-    .map(({ entry }) => entry);
-  const sortedSeries = sortDated(series);
-  const sortedAnimeMiaw = sortDated(animeMiaw);
-
-  // Les cartes Franime/Miaw et les séries sont fusionnées puis datées : la
-  // rubrique montre réellement les ajouts les plus récents, toutes familles
-  // confondues (l'alternance par liste plaçait une vieille série en tête).
-  // La clé inclut la langue pour conserver VF et VOSTFR côte à côte.
-  const coveredByFranime = new Set(animeFranime.map((entry) => entry.id));
-  const miawAnime = sortedAnimeMiaw.filter((entry) => !coveredByFranime.has(entry.id));
-  const selected = new Map<string, RecentEpisode>();
-  const offer = (ep: RecentEpisode | undefined) => {
-    if (!ep) return;
-    const key = `${ep.id}:${ep.language ?? ""}`;
-    const existing = selected.get(key);
-    if (!existing || (ep.updatedAt ?? 0) > (existing.updatedAt ?? 0)) selected.set(key, ep);
-  };
-  for (const list of [sortedSeries, animeFranime, miawAnime]) {
-    for (const ep of list) offer(ep);
-  }
-  const hidden = await hiddenIds([...new Set([...selected.values()].map((entry) => entry.id))]);
-  const visible = [...selected.values()]
-    .filter((entry) => !hidden.has(entry.id))
-    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  scheduleChecks([...new Set(visible.map((entry) => entry.id))], 4);
-  return visible.slice(0, requested);
+  return result.sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0)).slice(0,count);
 }
 
 /**
@@ -1846,14 +1350,26 @@ export async function findAnimeByTitle(title: string): Promise<AnimeSummary | nu
   return visible ?? null;
 }
 
-/** Recherche rapide multi-types (utilisée par /api/animes?ids=… et l'admin). */
+/**
+ * Recherche dans le catalogue réellement affiché sur CornFlix (mêmes fiches
+ * que `/catalogue` et la recherche publique), avec le classement de la
+ * recherche rapide. Utilisée par l'administration.
+ */
 export async function searchSummaries(query: string, limit = 100): Promise<AnimeSummary[]> {
   const q = text(query);
   if (!q) return [];
-  const page = await queryCatalogueTmdb({ q, pageSize: Math.min(60, limit) });
-  const visible = await filterAvailable(page.items);
-  scheduleChecks(visible.map((item) => item.id), 6);
-  return visible.slice(0, limit);
+  const items = await siteCatalogueItems(q);
+  const matcher = titleMatcher(q);
+  const wantedId = q.toLowerCase();
+  return items
+    .map((item, index) => {
+      const rank = item.id.toLowerCase() === wantedId ? 1000 : matcher(item) || (item.id.toLowerCase().includes(wantedId) ? 30 : 0);
+      return { item, index, rank };
+    })
+    .filter((entry) => entry.rank > 0)
+    .sort((a, b) => b.rank - a.rank || a.index - b.index)
+    .slice(0, limit)
+    .map((entry) => entry.item);
 }
 
 /**
@@ -1876,17 +1392,55 @@ export function catalogueBrowserData(query = ""): Promise<BrowserData> {
   // fiche qui devient « vide » disparaît dès la requête suivante, sans attendre
   // l'expiration des 10 minutes du catalogue.
   const request = readBrowserData(query)
+    .then(applyBrowserOverrides)
     .then(filterBrowserData)
     .finally(() => pendingCatalogues.delete(key));
   pendingCatalogues.set(key, request);
   return request;
 }
 
+/** Superpose les corrections admin (affiche, bannière, synopsis, genres…) au cache du catalogue. */
+async function applyBrowserOverrides(data: BrowserData): Promise<BrowserData> {
+  try {
+    const docs = await (await catalogueCollection())
+      .find({ adminOverride: { $exists: true, $ne: null } }, { projection: { id: 1, adminOverride: 1 } })
+      .toArray();
+    if (!docs.length) return data;
+    const overrides = new Map<string, Record<string, unknown>>();
+    for (const doc of docs) {
+      const o = (doc as { id?: unknown; adminOverride?: Record<string, unknown> | null }).adminOverride;
+      if (typeof doc.id === "string" && o) overrides.set(doc.id, o);
+    }
+    const items = data.items.map((item) => {
+      const o = overrides.get(item.id);
+      if (!o) return item;
+      return {
+        ...item,
+        titre: typeof o.titre === "string" && o.titre ? o.titre : item.titre,
+        affiche: typeof o.affiche === "string" && o.affiche ? o.affiche : item.affiche,
+        banniere: typeof o.banniere === "string" && o.banniere ? o.banniere : item.banniere,
+        logo: typeof o.logo === "string" && o.logo ? o.logo : item.logo,
+        synopsis: typeof o.synopsis === "string" ? o.synopsis : item.synopsis,
+        genres: Array.isArray(o.genres) ? o.genres.filter((g): g is string => typeof g === "string") : item.genres,
+        autresNoms: Array.isArray(o.autresNoms) ? o.autresNoms.filter((n): n is string => typeof n === "string") : item.autresNoms,
+        date: typeof o.date === "string" && o.date ? o.date : item.date,
+      };
+    });
+    return { ...data, items };
+  } catch {
+    return data;
+  }
+}
+
 async function filterBrowserData(data: BrowserData): Promise<BrowserData> {
   if (data.items.length === 0) return data;
-  const hidden = await hiddenIds(data.items.map((item) => item.id));
-  if (hidden.size === 0) return data;
-  const items = data.items.filter((item) => !hidden.has(item.id));
+  const [hidden, exclusions] = await Promise.all([
+    hiddenIds(data.items.map((item) => item.id)),
+    loadCatalogueExclusions(),
+  ]);
+  const removed = new Set(exclusions.ids);
+  if (hidden.size === 0 && removed.size === 0) return data;
+  const items = data.items.filter((item) => !hidden.has(item.id) && !removed.has(item.id));
   const counts = new Map<string, number>();
   for (const item of items) {
     for (const genre of item.genres) counts.set(genre, (counts.get(genre) ?? 0) + 1);
@@ -1898,24 +1452,89 @@ async function filterBrowserData(data: BrowserData): Promise<BrowserData> {
   return { items, genres };
 }
 
-async function readBrowserData(query: string): Promise<BrowserData> {
-    const cacheHost = globalThis as typeof globalThis & {
-    __catalogueBrowserData?: Map<string, { at: number; data: BrowserData }>;
-  };
+const BROWSER_TTL = 10 * 60_000;
+const BROWSER_SNAPSHOT_FILE = [process.cwd(), ".cache", "catalogue-browser.json"];
+
+type BrowserCacheHost = {
+  __catalogueBrowserData?: Map<string, { at: number; data: BrowserData }>;
+  __catalogueBrowserRefresh?: Promise<unknown>;
+};
+
+function browserCacheOf(cacheHost: BrowserCacheHost): Map<string, { at: number; data: BrowserData }> {
   const browserCache = cacheHost.__catalogueBrowserData instanceof Map
     ? cacheHost.__catalogueBrowserData
     : new Map<string, { at: number; data: BrowserData }>();
   cacheHost.__catalogueBrowserData = browserCache;
-  const cacheKey = "v3:" + query.trim().toLocaleLowerCase("fr-FR");
-  const cached = browserCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.data;
+  return browserCache;
+}
 
-  const { miawPlanAll, miawSearch, entryToSummary } = await import("./miaw-plan");
-  // Une recherche interroge AUSSI Miaw : ses listes s'arrêtent à ~2 400 fiches
-  // par tri, et des titres lisibles (« Berserk » 2016) n'y figurent pas. Les
-  // fiches trouvées sont ajoutées au plan, donc au catalogue.
-  const searched = query.trim().length >= 2 ? await miawSearch(query) : [];
-  const planPromise = miawPlanAll();
+async function readBrowserSnapshot(cacheKey: string): Promise<{ at: number; data: BrowserData } | null> {
+  try {
+    // Lecture synchrone : en développement, un gros fichier lu par une promesse
+    // est recopié dans les traces React et alourdit la réponse.
+    const { readFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const raw = readFileSync(path.join(...BROWSER_SNAPSHOT_FILE), "utf8");
+    const parsed = JSON.parse(raw) as { key?: unknown; at?: unknown; data?: BrowserData };
+    if (parsed.key === cacheKey && typeof parsed.at === "number" && parsed.data && Array.isArray(parsed.data.items)) {
+      return { at: parsed.at, data: parsed.data };
+    }
+  } catch {
+    /* Premier démarrage : le fichier n'existe pas encore. */
+  }
+  return null;
+}
+
+async function writeBrowserSnapshot(cacheKey: string, data: BrowserData): Promise<void> {
+  try {
+    const { promises: fs } = await import("node:fs");
+    const path = await import("node:path");
+    const file = path.join(...BROWSER_SNAPSHOT_FILE);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(temp, JSON.stringify({ key: cacheKey, at: Date.now(), data }));
+    await fs.rename(temp, file);
+  } catch {
+    /* Écriture disque facultative : le cache mémoire reste disponible. */
+  }
+}
+
+/** Sert le catalogue du navigateur depuis la mémoire ou le disque, et le
+ *  reconstruit en arrière-plan quand il est périmé. */
+async function readBrowserData(query: string): Promise<BrowserData> {
+  const cacheHost = globalThis as typeof globalThis & BrowserCacheHost;
+  const browserCache = browserCacheOf(cacheHost);
+  const cacheKey = "v3:" + query.trim().toLocaleLowerCase("fr-FR");
+  const refresh = () => {
+    if (cacheHost.__catalogueBrowserRefresh) return;
+    cacheHost.__catalogueBrowserRefresh = buildBrowserData(query)
+      .then((data) => { if (cacheKey === "v3:") return writeBrowserSnapshot(cacheKey, data); })
+      .catch(() => undefined)
+      .finally(() => { cacheHost.__catalogueBrowserRefresh = undefined; });
+  };
+  const cached = browserCache.get(cacheKey);
+  if (cached) {
+    if (Date.now() - cached.at >= BROWSER_TTL) refresh();
+    return cached.data;
+  }
+  const snapshot = await readBrowserSnapshot(cacheKey);
+  if (snapshot) {
+    browserCache.set(cacheKey, snapshot);
+    if (Date.now() - snapshot.at >= BROWSER_TTL) refresh();
+    return snapshot.data;
+  }
+  const data = await buildBrowserData(query);
+  if (cacheKey === "v3:") void writeBrowserSnapshot(cacheKey, data);
+  return data;
+}
+
+async function buildBrowserData(query: string): Promise<BrowserData> {
+  const cacheHost = globalThis as typeof globalThis & BrowserCacheHost;
+  const browserCache = browserCacheOf(cacheHost);
+  const cacheKey = "v3:" + query.trim().toLocaleLowerCase("fr-FR");
+
+  const { siteCatalogueEntries, entryToSummary } = await import("./catalogue-plan");
+  const planPromise = siteCatalogueEntries();
   const overridePromise = catalogueCollection().then(collection => collection
     .find({ adminOverride: { $exists: true, $ne: null } }, { projection: { id: 1, adminOverride: 1 } })
     .toArray()).catch(() => []);
@@ -1962,36 +1581,11 @@ async function readBrowserData(query: string): Promise<BrowserData> {
   } catch {
     /* sans base : les fiches n'ont simplement ni genre ni note */
   }
-  // Les fiches trouvées par la recherche n'ont ni genres ni note : TMDB les
-  // complète, sinon elles s'affichent sans note au milieu de fiches notées.
   const plan = await planPromise;
-  const known = new Set(plan.map((entry) => entry.id));
-  const added = searched.filter((entry) => !known.has(entry.id));
-
   const items = plan.map(entry => ({
     ...entryToSummary(entry),
-    autresNoms: entry.slug ? [entry.slug] : [],
+    autresNoms: [...new Set([...(entry.aliases ?? []), ...(entry.slug ? [entry.slug] : [])])],
   }));
-
-  if (added.length > 0) {
-    try {
-      const { tmdbOverviews } = await import("./tmdb-overview");
-      const overviews = await tmdbOverviews(
-        added.map((entry) => ({ mediaType: entry.mediaType, tmdbId: entry.tmdbId })),
-      );
-      const summaries = added.map(entryToSummary);
-      summaries.forEach((summary, index) => {
-        const overview = overviews[index];
-        if (!overview) return;
-        if (overview.genres.length > 0) summary.genres = overview.genres;
-        if (overview.score > 0) summary.score = overview.score;
-        if (overview.synopsis) summary.synopsis = overview.synopsis;
-      });
-      items.push(...summaries);
-    } catch {
-      items.push(...added.map(entryToSummary));
-    }
-  }
 
   // Overrides admin : appliqués pour que les modifications (affiche, bannière,
   // logo, titre…) saisies dans l'administration apparaissent dans le catalogue.
@@ -2020,8 +1614,8 @@ async function readBrowserData(query: string): Promise<BrowserData> {
     item.autresNoms = [...new Set([...item.autresNoms, ...(aliases.get(item.id) ?? [])])].filter(name => name !== item.titre);
     const list = byId.get(item.id);
     if (list) {
-      item.genres = list;
-      if (!isFilm(item.type)) item.type = hasAnimationGenre(list) ? "anime" : "serie";
+      item.genres = [...new Set([...item.genres, ...list])];
+      if (!isFilm(item.type) && item.type !== "anime") item.type = hasAnimationGenre(list) ? "anime" : "serie";
       for (const name of list) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     const extra = meta.get(item.id);
@@ -2057,20 +1651,38 @@ async function readBrowserData(query: string): Promise<BrowserData> {
   return result;
 }
 
-/** Première page du catalogue animé (sélecteur de l'administration, collage). */
+/** Première page du catalogue réellement affiché sur CornFlix (administration, collage). */
 export async function getAllAnimesSnapshot(): Promise<AnimeSummary[]> {
-  const items = await listCatalogueTmdb({ sort: "note", limit: 200 });
-  return filterAvailable(items);
+  const items = await siteCatalogueItems();
+  return items.slice(0, 200);
 }
 
 /** Compatibilité : l'ancien code appelait clearAnimeCaches() après une écriture admin. */
-export function clearAnimeCaches(): void {
-  tvGenreCache = null;
+export function clearAnimeCaches(options: { files?: boolean } = {}): void {
   const cacheHost = globalThis as typeof globalThis & {
     __catalogueBrowserData?: Map<string, unknown>;
+    __cornCatalogueEntries?: unknown;
+    __cornCatalogueEntriesPending?: unknown;
+    __catalogueBrowserRefresh?: unknown;
     cornClearWatchCaches?: () => void;
   };
   if (cacheHost.__catalogueBrowserData instanceof Map) cacheHost.__catalogueBrowserData.clear();
+  delete cacheHost.__cornCatalogueEntries;
+  delete cacheHost.__cornCatalogueEntriesPending;
+  delete cacheHost.__catalogueBrowserRefresh;
+  if (options.files === false) return;
+  void (async () => {
+    try {
+      const { promises: fs } = await import("node:fs");
+      const path = await import("node:path");
+      await Promise.all([
+        fs.rm(path.join(...BROWSER_SNAPSHOT_FILE), { force: true }),
+        fs.rm(path.join(process.cwd(), ".cache", "catalogue-entries.json"), { force: true }),
+      ]);
+    } catch {
+      /* Rien à supprimer. */
+    }
+  })();
   cacheHost.cornClearWatchCaches?.();
 }
 

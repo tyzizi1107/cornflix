@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { AnnouncementLinkArrow } from "./announcement-link-arrow";
+import { AnnouncementImages } from "./announcement-images";
 import { CloseIcon } from "@/components/icons";
 import { LEVEL_META } from "@/components/announcements/level";
 import { useAnnouncements } from "@/components/announcements/announcements-provider";
@@ -94,7 +96,8 @@ export function AnnouncementToast() {
                 <p className="mt-1 line-clamp-4 whitespace-pre-line text-xs leading-relaxed text-muted">
                   {visible.body}
                 </p>
-                {visible.kind === "announcement" && visible.body.length > 220 && (
+                <AnnouncementImages images={visible.images?.slice(0,1)} compact/>
+                {visible.kind === "announcement" && (visible.body.length > 220 || (visible.images?.length ?? 0)>0) && (
                   <Link
                     href="/annonces" onClick={() => setShown(null)}
                     className="mt-1.5 inline-block text-[11px] font-medium text-white/70 underline underline-offset-2 hover:text-white"
@@ -105,9 +108,10 @@ export function AnnouncementToast() {
                 {visible.href && (
                   <Link
                     href={visible.href} onClick={() => setShown(null)}
-                    className="mt-2 inline-block text-[11px] font-semibold text-white underline underline-offset-2 hover:text-brand-2"
+                    className="group mt-2 inline-flex items-center gap-2 text-[11px] font-semibold text-white hover:text-brand-2"
                   >
-                    {visible.linkLabel ?? (visible.kind === "monthly" ? "Découvrir la sélection" : visible.kind === "episode" ? "Voir l’animé" : "En savoir plus")}
+                    {visible.linkLabel ?? (visible.kind === "monthly" ? "Découvrir la sélection" : visible.kind === "episode" ? "Voir l’anime" : "En savoir plus")}
+                    <AnnouncementLinkArrow />
                   </Link>
                 )}
               </div>

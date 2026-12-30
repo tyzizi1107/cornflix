@@ -135,6 +135,7 @@ export async function extractPurstreamStreams(context: ProviderContext): Promise
         title: `${detail.title ?? item.title ?? query}${position ? ` S${position.season}E${position.episode}` : ""} ${language === "vf" ? "VF" : "VOSTFR"}`,
         seasonNumber: position?.season,
         episodeNumber: position?.episode,
+        ...(mediaType === "tv" && position ? { tmdbSeason: position.season, tmdbEpisode: position.episode } : {}),
         // Le CDN (`free.finepulfe.xyz`) attend le Referer du site.
         headers: { Referer: `${site.origin}/` },
       });

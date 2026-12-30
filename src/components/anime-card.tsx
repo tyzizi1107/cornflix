@@ -39,25 +39,23 @@ export function AnimeCard({
   const { progress } = useLibrary();
   const entry = progress[anime.id];
   const watchedPercent = progressPercentOf(entry);
-  // Repère de développement : visible en console pour comprendre une barre absente.
-  if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
-    console.debug("[progression]", anime.id, entry ?? "aucune entrée", watchedPercent);
-  }
 
   return (
     <Link
-      href={detailHref(anime.id)}
+      href={detailHref(anime.id, anime.type)}
+      prefetch={false}
       className={cn(
         "group/card block",
-        fluid ? "w-full" : "w-[148px] shrink-0 snap-start sm:w-[190px] lg:w-[calc((100%-80px)/5)]",
+        fluid ? "w-full" : "w-[148px] shrink-0 snap-start sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]",
         className,
       )}
     >
-      <PendingPage href={detailHref(anime.id)} />
-      <div className="relative aspect-[246.4/300] overflow-hidden rounded-2xl border border-line bg-panel transition duration-300 group-hover/card:border-brand/45">
+      <PendingPage href={detailHref(anime.id, anime.type)} />
+      <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel transition duration-300 group-hover/card:border-brand/45 sm:rounded-2xl">
         <PosterImage
           src={anime.affiche}
           alt={anime.titre}
+          sizes={fluid ? "(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 240px" : "(max-width: 640px) 148px, (max-width: 1024px) 190px, 240px"}
           className="transition-transform duration-700 ease-out group-hover/card:scale-[1.06]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />

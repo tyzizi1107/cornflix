@@ -4,11 +4,11 @@ export type AnimeLanguage = "vostfr" | "vf";
 export type AnimeSource = {
   lecteur: string;
   lien: string;
-  /** Langue du flux (rempli par /api/streams, vide pour TMDB). */
+  /** Langue éventuelle dans les anciennes données. */
   language?: AnimeLanguage;
   /** Numéro absolu Franime (One Piece : 1156), quand il diffère du numéro affiché. */
   absoluteNumber?: number;
-  /** URL à lire dans la balise <video> (via /api/proxy). */
+  /** Ancienne URL (non utilisée pour la lecture). */
   proxyUrl?: string;
 };
 
@@ -66,6 +66,9 @@ export type AnimeSummary = {
   genres: string[];
   score: number;
   date: string;
+  /** Dernière modification publiée dans le sitemap, distincte de la date de sortie. */
+  sourceUpdatedAt?: number | null;
+  animeSource?: boolean;
   /** Langues réellement proposées (VF, VOSTFR) : filtre du catalogue. */
   languages?: string[];
 };
@@ -151,9 +154,7 @@ export function classifyMediaType(mediaType: "movie" | "tv", genres: string[] = 
 }
 
 /**
- * URL de lecture, calquée sur celles de Vidzy :
- *   série → `/serie/<tmdbId>/<saison>/<episode>`
- *   film  → `/movie/<tmdbId>`
+ * URL de lecture canonique : `/watch/anime/<tmdbId>/<saison>/<episode>`.
  * La langue n'est pas dans l'URL : c'est un réglage du lecteur.
  */
 export function watchHref(
@@ -161,8 +162,22 @@ export function watchHref(
   seasonSlug: string,
   episode: number,
   _language?: AnimeLanguage,
+  type?: string | null,
 ): string {
-  return `/regarder/${animeId}/${seasonSlug}/${episode}`;
+  const internal = animeId.trim();
+  const match = /^(?:tv|series|movie|film)[-:/](\d+)$/i.exec(internal);
+  const number = match?.[1] ?? (/^\d+$/.test(internal) ? internal : null);
+  if (!number) return `/regarder/${encodeURIComponent(animeId)}/${encodeURIComponent(seasonSlug)}/${episode}`;
+  const kind = isMovieId(internal) || isFilm(type)
+    ? "film"
+    : type == null || type === ""
+      ? "anime"
+      : isAnimeType(type)
+        ? "anime"
+        : "serie";
+  const parsedSeason = Number(/(\d+)$/.exec(seasonSlug)?.[1]);
+  const seasonNumber = kind === "film" ? 1 : Number.isFinite(parsedSeason) && parsedSeason > 0 ? parsedSeason : 1;
+  return `/watch/${kind}/${number}/${seasonNumber}/${episode}`;
 }
 
 /** `/anime/<tmdbId>` est une série, `/movie/<tmdbId>` un film : vrai pour un film. */
@@ -181,14 +196,26 @@ export function isMovieId(id: string): boolean {
   return /^movie-/i.test(id.trim());
 }
 
-/** Adresse publique d'une fiche : `/serie/<id>` ou `/movie/<id>`. */
-export function detailHref(animeId: string): string {
-  return isMovieId(animeId) ? `/movie/${animeId}` : `/serie/${animeId}`;
+export type PublicMediaKind = "film" | "serie" | "anime";
+
+/** Le préfixe reste interne (bibliothèque, MongoDB, lecteur), l'URL ne contient que l'ID TMDB. */
+export function detailHref(animeId: string, type?: string | null): string {
+  const internal = animeId.trim();
+  const match = /^(tv|series|movie|film)[-:/](\d{1,9})$/i.exec(internal);
+  const kind: PublicMediaKind = isMovieId(internal) || /^(movie|film)$/i.test(match?.[1] ?? "") || isFilm(type)
+    ? "film" : isAnimeType(type) ? "anime" : "serie";
+  return `/${kind}/${encodeURIComponent(match?.[2] ?? internal)}`;
+}
+
+/** Les espaces d'identifiants TMDB film et TV se chevauchent ; le segment tranche. */
+export function publicDetailLookupId(id: string, kind: PublicMediaKind): string {
+  const raw = id.trim();
+  return /^[1-9]\d{0,8}$/.test(raw) ? `${kind === "film" ? "movie" : "tv"}-${raw}` : raw;
 }
 
 /**
  * Premier épisode à proposer : le catalogue vient de TMDB, donc les flux ne
- * sont connus qu'à la lecture (/api/streams). On pointe le premier épisode
+ * ne sont pas disponibles actuellement. On pointe le premier épisode
  * déjà diffusé (les épisodes à venir ne sont pas lisibles).
  */
 export function firstPlayable(

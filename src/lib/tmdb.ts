@@ -133,24 +133,8 @@ export async function tmdbGet<T>(
 }
 
 /** Requête TMDB qui renvoie null au lieu de lever (404, réseau, config). */
-/** Écrit le résultat en base : il survit à un redémarrage du serveur. */
-async function persistTmdb(key: string, value: unknown) {
-  try {
-    const { getDb } = await import("./mongodb");
-    const db = await getDb();
-    await db.collection("tmdbCache").updateOne(
-      { _id: key as never },
-      { $set: { value, at: new Date() } },
-      { upsert: true },
-    );
-  } catch {
-    /* la base est un bonus : sans elle le cache mémoire suffit */
-  }
-}
-
 /**
- * GET TMDB qui sert d'abord la copie Mongo (survit aux redémarrages), puis la
- * mémoire. Sans réponse, la requête part et le résultat est écrit en base.
+ * GET TMDB avec cache mémoire uniquement (plus de collection MongoDB).
  */
 export async function tmdbCached<T>(
   path: string,
@@ -165,20 +149,7 @@ export async function tmdbCached<T>(
   const key = `${path}?${search.toString()}`;
   const memory = cache.get(key);
   if (memory && Date.now() - memory.at < ttlMs) return memory.value as T;
-  try {
-    const { getDb } = await import("./mongodb");
-    const db = await getDb();
-    const stored = await db.collection("tmdbCache").findOne({ _id: key as never });
-    if (stored && Date.now() - new Date(stored.at as Date).getTime() < ttlMs) {
-      cache.set(key, { at: Date.now(), value: stored.value });
-      return stored.value as T;
-    }
-  } catch {
-    /* base indisponible : on demande directement à TMDB */
-  }
-  const value = await tmdbTry<T>(path, params, ttlMs);
-  if (value !== null) void persistTmdb(key, value);
-  return value;
+  return await tmdbTry<T>(path, params, ttlMs);
 }
 
 export async function tmdbTry<T>(

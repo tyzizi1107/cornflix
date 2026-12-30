@@ -9,7 +9,7 @@ import { getClientCached, peekClientCache } from "@/lib/client-cache";
 import { useMangaProgress } from "@/lib/manga-library";
 import { MangaPlaceholders } from "../page-placeholders";
 
-type MangaDisplay = { titre: string; affiche: string | null; banniere: string | null };
+type MangaDisplay = { titre: string; chapterImage: string | null; chapterKey: string | null };
 
 function variantLabel(value: string): string {
   if (value === "scan") return "Scan";
@@ -33,20 +33,20 @@ export function MangaContinueReading({
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
       .slice(0, limit)
     : [];
-  const slugsKey = entries.map(([slug]) => slug).join(",");
+  const chaptersKey = entries.map(([slug, entry]) => `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}`).join(",");
 
-  const cacheKey = `continue-manga:${user?.id ?? "guest"}:${slugsKey}`;
+  const cacheKey = `continue-manga-chapter:${user?.id ?? "guest"}:${chaptersKey}`;
   const cached = peekClientCache<{ mangas: Record<string, MangaDisplay> | null }>(cacheKey);
   const [resolved, setResolved] = useState("");
   const [mangas, setMangas] = useState<Record<string, MangaDisplay>>(cached?.mangas ?? {});
 
   useEffect(() => {
-    if (!slugsKey) return;
+    if (!chaptersKey) return;
     let active = true;
 
     const load = () => getClientCached(cacheKey, 60_000, async () => {
       const response = await fetch(
-        `/api/mangas/progress-details?slugs=${encodeURIComponent(slugsKey)}`,
+        `/api/mangas/progress-details?chapters=${encodeURIComponent(chaptersKey)}`,
         { cache: "no-store" },
       );
       const data = response.ok
@@ -56,7 +56,7 @@ export function MangaContinueReading({
         mangas: data?.items
           ? Object.fromEntries(data.items.map((item) => [
               item.slug,
-              { titre: item.titre, affiche: item.affiche, banniere: item.banniere },
+              { titre: item.titre, chapterImage: item.chapterImage, chapterKey: item.chapterKey },
             ]))
           : null,
       };
@@ -69,20 +69,20 @@ export function MangaContinueReading({
       })
       .catch(() => undefined)
       .finally(() => {
-        if (active) setResolved(slugsKey);
+        if (active) setResolved(chaptersKey);
       });
 
     return () => {
       active = false;
     };
-  }, [slugsKey, cacheKey, user?.id]);
+  }, [chaptersKey, cacheKey, user?.id]);
 
   const visible = entries.flatMap(([slug, entry]) => {
     const manga = mangas[slug];
     return manga ? [{ slug, entry, manga }] : [];
   });
 
-  if (!visible.length && entries.length && resolved !== slugsKey) {
+  if (!visible.length && entries.length && resolved !== chaptersKey) {
     return <MangaPlaceholders title={title} count={entries.length} />;
   }
   if (!visible.length) return null;
@@ -91,7 +91,7 @@ export function MangaContinueReading({
     <SectionRow
       title={title}
       subtitle="La suite de vos scans et webtoons préférés."
-      showArrows={visible.length > 3}
+      showArrows={visible.length > 5}
     >
       {visible.map(({ slug, entry, manga }) => {
         const page = entry.page && entry.page > 1 ? entry.page : null;
@@ -110,7 +110,8 @@ export function MangaContinueReading({
             href={href}
             title={manga.titre}
             subtitle={`Chapitre ${entry.chapter} · ${variantLabel(entry.variant)} · ${entry.lang.toUpperCase()}`}
-            image={manga.banniere || manga.affiche}
+            image={manga.chapterKey === `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}` ? manga.chapterImage : null}
+            portrait
             overlayText={pageText}
             progress={progressPercent}
             onRemove={() => clear(slug)}

@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getClientIp, isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import type { SessionDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { blockIp, normalizeIp, unblockIp } from "@/lib/ip-blocks";
 
 export async function POST(request: Request) {
@@ -24,7 +24,7 @@ export async function POST(request: Request) {
 
   if (body.blocked) {
     await blockIp(ip, admin.email, linkedUserId);
-    await (await getDb()).collection<SessionDoc>(COLLECTIONS.sessions).deleteMany({ ip });
+    await scopedCollection<SessionDoc>(await getDb(), COLLECTIONS.comptes, KINDS.session).deleteMany({ ip });
   } else {
     await unblockIp(ip);
   }

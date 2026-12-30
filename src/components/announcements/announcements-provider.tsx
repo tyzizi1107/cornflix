@@ -2,7 +2,7 @@
 
 import { detailHref } from "@/lib/anime-types";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Announcement, SafeUser } from "@/lib/db-types";
+import type { Announcement } from "@/lib/db-types";
 import type { RecentEpisode } from "@/lib/animes";
 import type { AnimeSummary } from "@/lib/anime-types";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -29,9 +29,60 @@ export type SiteNotice = {
   href?: string;
   linkLabel?: string;
   level?: Announcement["level"];
+  images?: Announcement["images"];
 };
 
 const AnnouncementsContext = createContext<AnnouncementsState | null>(null);
+
+/** Requêtes partagées entre montages (React relance les effets en développement) :
+ *  un seul appel réseau par fenêtre de 30 s, les montages simultanés attendent
+ *  la même réponse. */
+const FEED_TTL = 30_000;
+let announcementsCache: { at: number; data: Announcement[] } | null = null;
+let announcementsPending: Promise<Announcement[]> | null = null;
+function loadAnnouncements(): Promise<Announcement[]> {
+  if (announcementsCache && Date.now() - announcementsCache.at < FEED_TTL) {
+    return Promise.resolve(announcementsCache.data);
+  }
+  if (announcementsPending) return announcementsPending;
+  announcementsPending = fetch("/api/annonces", { cache: "no-store" })
+    .then(async (response) => {
+      if (!response.ok) return announcementsCache?.data ?? [];
+      const data = await response.json() as { announcements?: Announcement[] };
+      const list = Array.isArray(data.announcements) ? data.announcements : [];
+      announcementsCache = { at: Date.now(), data: list };
+      return list;
+    })
+    .catch(() => announcementsCache?.data ?? [])
+    .finally(() => { announcementsPending = null; });
+  return announcementsPending;
+}
+
+type FeedData = { episodes: RecentEpisode[]; animes: AnimeSummary[] };
+const feedsCache = new Map<string, { at: number; data: FeedData }>();
+const feedsPending = new Map<string, Promise<FeedData>>();
+function loadFeeds(query: string): Promise<FeedData> {
+  const cached = feedsCache.get(query);
+  if (cached && Date.now() - cached.at < FEED_TTL) return Promise.resolve(cached.data);
+  const pending = feedsPending.get(query);
+  if (pending) return pending;
+  const request = fetch(`/api/notifications/feeds?${query}`, { cache: "no-store" })
+    .then(async (response): Promise<FeedData> => {
+      if (!response.ok) return cached?.data ?? { episodes: [], animes: [] };
+      const data = await response.json() as { episodes?: RecentEpisode[]; animes?: AnimeSummary[] };
+      const result: FeedData = {
+        episodes: Array.isArray(data.episodes) ? data.episodes : [],
+        animes: Array.isArray(data.animes) ? data.animes : [],
+      };
+      feedsCache.set(query, { at: Date.now(), data: result });
+      if (feedsCache.size > 10) feedsCache.delete(feedsCache.keys().next().value!);
+      return result;
+    })
+    .catch(() => cached?.data ?? { episodes: [], animes: [] })
+    .finally(() => { feedsPending.delete(query); });
+  feedsPending.set(query, request);
+  return request;
+}
 
 function readDismissed(key: string): string[] {
   if (typeof window === "undefined") return [];
@@ -50,6 +101,9 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   const [loadedKey, setLoadedKey] = useState("");
   const generation = useRef(0);
   const { watchlist } = useLibrary();
+  const watchlistRef = useRef(watchlist);
+  watchlistRef.current = watchlist;
+  const lastRefresh = useRef(0);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [episodes, setEpisodes] = useState<RecentEpisode[]>([]);
   const [recentAnime, setRecentAnime] = useState<AnimeSummary[]>([]);
@@ -59,47 +113,41 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   const testTimer = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
+    lastRefresh.current = Date.now();
     const run = ++generation.current;
-    const tasks: Promise<void>[] = [fetch("/api/annonces", { cache: "no-store" })
-      .then(async (response) => {
-        if (response.ok) {
-          const data = await response.json() as { announcements?: Announcement[] };
-          if (run !== generation.current) return;
-          setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
-        }
-      })
-      .catch(() => undefined)];
+    const tasks: Promise<void>[] = [loadAnnouncements().then((list) => {
+      if (run === generation.current) setAnnouncements(list);
+    })];
     if (user && (user.preferences.notifications.newEpisodes || user.preferences.notifications.newsletter)) {
       const params = new URLSearchParams();
       if (user.preferences.notifications.newEpisodes) {
         params.set("episodes", "1");
-        const followedIds = [...new Set(watchlist)].slice(0, 100);
+        const followedIds = [...new Set(watchlistRef.current)].slice(0, 100);
         if (followedIds.length) params.set("animeIds", followedIds.join(","));
       }
       if (user.preferences.notifications.newsletter) params.set("animes", "1");
-      tasks.push(fetch(`/api/notifications/feeds?${params.toString()}`, { cache: "no-store" })
-        .then(async (response) => {
-          if (!response.ok) return;
-          const data = await response.json() as { episodes?: RecentEpisode[]; animes?: AnimeSummary[] };
-          if (run !== generation.current) return;
-          setEpisodes(Array.isArray(data.episodes) ? data.episodes : []);
-          setRecentAnime(Array.isArray(data.animes) ? data.animes : []);
-        })
-        .catch(() => undefined));
+      tasks.push(loadFeeds(params.toString()).then(({ episodes: listEpisodes, animes: listAnimes }) => {
+        if (run !== generation.current) return;
+        setEpisodes(listEpisodes);
+        setRecentAnime(listAnimes);
+      }));
     } else {
       setEpisodes([]);
       setRecentAnime([]);
     }
     await Promise.all(tasks);
     if (run === generation.current) { setReady(true); setLoadedKey(key); }
-  }, [key, user?.id, user?.preferences.notifications.newEpisodes, user?.preferences.notifications.newsletter, watchlist]);
+  }, [key, user?.id, user?.preferences.notifications.newEpisodes, user?.preferences.notifications.newsletter]);
 
   useEffect(() => {
     if (loading) return;
     setDismissed([...new Set([...readDismissed(DISMISSED_KEY), ...readDismissed(key)])]);
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5 * 60_000);
-    const onFocus = () => void refresh();
+    // Revenir sur l'onglet ne relance pas l'appel si les données sont fraîches.
+    const onFocus = () => {
+      if (Date.now() - lastRefresh.current >= 60_000) void refresh();
+    };
     window.addEventListener("focus", onFocus);
     return () => {
       generation.current++;
@@ -134,7 +182,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
     const samples: SiteNotice[] = [
       { id: "test-announcement", kind: "test", title: "Test · Annonce du site", body: "Les annonces actives apparaissent ici. Un administrateur publie leur contenu sur CornFlix.", href: "/annonces" },
       { id: "test-episode", kind: "test", title: "Test · Nouvel épisode", body: "One Piece · Épisode 1 vient d’être ajouté à ta liste suivie.", href: "/catalogue" },
-      { id: "test-monthly", kind: "test", title: "Test · Sélection mensuelle", body: "Ta sélection du mois est prête : de nouveaux animés à découvrir dans le catalogue.", href: "/catalogue" },
+      { id: "test-monthly", kind: "test", title: "Test · Sélection mensuelle", body: "Ta sélection du mois est prête : de nouveaux animes à découvrir dans le catalogue.", href: "/catalogue" },
     ];
     if (testTimer.current !== null) window.clearInterval(testTimer.current);
     let index = 0;
@@ -156,7 +204,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
     if (!user || user.preferences.notifications.announcements) {
       result.push(...announcements
         .filter((item) => item.active && !dismissed.includes(item.id))
-        .map((item) => ({ id: item.id, kind: "announcement" as const, title: item.titre, body: item.body, href: item.linkHref || "/annonces", linkLabel: item.linkLabel, level: item.level })));
+        .map((item) => ({ id: item.id, kind: "announcement" as const, title: item.titre, body: item.body, href: item.linkHref || "/annonces", linkLabel: item.linkLabel, level: item.level, images:item.images })));
     }
     if (user?.preferences.notifications.newEpisodes) {
       const followed = new Set(watchlist);
@@ -181,7 +229,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
           kind: "episode",
           title: `Nouvel épisode · ${episode.titre}`,
           body: `${episode.season} · Épisode ${episode.number} — ${episode.titreEpisode} · Disponible en ${available.join(" et ")}`,
-          href: detailHref(episode.id),
+          href: detailHref(episode.id, episode.kind),
         });
       }
     }

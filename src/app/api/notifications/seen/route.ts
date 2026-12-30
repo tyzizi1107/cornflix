@@ -1,5 +1,5 @@
 import { getSessionUser } from "@/lib/auth";
-import { getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 
 // La clé unique arbitre aussi deux onglets ou appareils ouverts ensemble.
@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   const id = body.id;
   if (typeof id !== "string" || !id.trim() || id.length > 300)
     return jsonError(400, "Notification invalide.");
-  const receipts = (await getDb()).collection<{ _id: string; seenAt: Date }>("noticeReceipts");
+  const receipts = scopedCollection<{ _id: string; seenAt: Date }>(await getDb(), COLLECTIONS.comptes, KINDS.noticeReceipt);
   try {
     await receipts.insertOne({ _id: user.id + ":" + id, seenAt: new Date() });
     return Response.json({ show: true });

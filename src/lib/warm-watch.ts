@@ -1,7 +1,7 @@
 "use client";
 
 import { orderStreams, bestQualityPixels } from "./providers/stream-order";
-import { readStreams, recentStreams, rememberStreams, streamCacheKey } from "./player-stream-cache";
+import { readSharedStreams, recentStreams, rememberStreams, streamCacheKey } from "./player-stream-cache";
 import { prepareVideo } from "./prepared-video";
 
 // Deux recherches d'anticipation au plus, indépendantes du lecteur courant.
@@ -35,20 +35,36 @@ type WarmOptions = {
   shouldContinue?: () => boolean;
   maxAge?: number;
   priority?: number;
+  preferLanguage?: string;
 };
 
 export function warmWatch(href: string, options: WarmOptions = {}) {
   const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (network?.saveData || network?.effectiveType?.includes("2g") || options.shouldContinue?.() === false) return;
   const url = new URL(href, window.location.origin);
-  const match = /^\/(?:regarder|watch)\/([^/]+)\/([^/]+)\/(\d+)\/?$/.exec(url.pathname);
-  if (!match || url.origin !== window.location.origin || document.hidden) return;
-  const [, id, slug, episode] = match;
+  if (url.origin !== window.location.origin || document.hidden) return;
+  let id = "";
+  let slug = "";
+  let episode = "";
+  const canonical = /^\/watch\/(anime|serie|film)\/(\d+)\/(\d+)\/(\d+)\/?$/.exec(url.pathname);
+  if (canonical) {
+    const [, kind, number, seasonNumber, episodeNumber] = canonical;
+    id = `${kind === "film" ? "movie" : "tv"}-${number}`;
+    slug = kind === "film" ? "film" : `saison-${seasonNumber}`;
+    episode = episodeNumber!;
+  } else {
+    const legacy = /^\/(?:regarder|watch)\/([^/]+)\/([^/]+)\/(\d+)\/?$/.exec(url.pathname);
+    if (!legacy) return;
+    [, id, slug, episode] = legacy;
+  }
   const season = slug === "film" ? "1" : /(?:saison-|season-)(\d+)$/i.exec(slug)?.[1];
   if (!season) return;
   const decodedId = decodeURIComponent(id);
   const key = streamCacheKey(decodedId, season, episode);
-  const preference = slug === "film" || url.searchParams.get("lang") === "vf" ? "vf" : "vostfr";
+  let storedLanguage: string | null = null;
+  try { storedLanguage = window.localStorage.getItem("cornflix-player-language"); } catch { /* stockage indisponible */ }
+  const preferred = url.searchParams.get("lang") ?? options.preferLanguage ?? storedLanguage;
+  const preference = slug === "film" || preferred === "vf" ? "vf" : "vostfr";
   const prepare = (early = false) => {
     if (!options.prepareVideo || options.shouldContinue?.() === false) return;
     const cached = recentStreams.get(key);
@@ -67,14 +83,16 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   }
   const existing = pending.get(key);
   if (existing) {
-    existing.listeners.add(prepare);
-    prepare(true);
+    if (options.prepareVideo) {
+      existing.listeners.add(prepare);
+      prepare(true);
+    }
     return;
   }
   // L'accueil peut anticiper le hero et la reprise principale en parallèle.
   // Les autres cibles attendent, afin de ne pas lancer tout le catalogue.
   if (pending.size >= 2) {
-    if (options.prepareVideo && (!queued || queued.options.shouldContinue?.() === false ||
+    if ((options.prepareVideo || (options.priority ?? 2) >= 3) && (!queued || queued.options.shouldContinue?.() === false ||
         (options.priority ?? 2) >= (queued.options.priority ?? 2))) {
       queued = { href, options, pathname: location.pathname };
     }
@@ -84,7 +102,7 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   void import("hls.js").catch(() => undefined);
   const params = new URLSearchParams({ id: decodedId, season, episode, progressive: "1", prefer: preference });
   const listeners = new Set([prepare]);
-  const task = readStreams(`/api/streams?${params}`, AbortSignal.timeout(45_000), payload => {
+  const task = readSharedStreams(key, `/api/streams?${params}`, AbortSignal.timeout(100_000), payload => {
     rememberStreams(key, payload);
     for (const listener of listeners) listener(!!payload.partial);
   }).catch(() => undefined).finally(() => {
@@ -92,7 +110,7 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
     for (const listener of listeners) listener(false);
     const next = queued;
     queued = null;
-    if (next && location.pathname === next.pathname) warmWatch(next.href, next.options);
+    if (next && (location.pathname === next.pathname || location.pathname === new URL(next.href, location.origin).pathname)) warmWatch(next.href, next.options);
   });
   pending.set(key, { task, listeners });
 }

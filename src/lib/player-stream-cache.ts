@@ -36,11 +36,11 @@ export type StreamsPayload = {
   error?: string;
 };
 
-export const recentStreams = new Map<string, { at: number; streams: StreamItem[]; partial: boolean }>();
+export const recentStreams = new Map<string, { at: number; streams: StreamItem[]; partial: boolean; startup: StreamItem[] }>();
 
 export async function readStreams(url: string, signal: AbortSignal, receive: (data: StreamsPayload & { partial?: boolean }) => void) {
   const response = await fetch(url, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error(`API sources : HTTP ${response.status}`);
+  if (!response.ok) throw new Error("Sources indisponibles");
   if (!response.body || !response.headers.get("content-type")?.includes("ndjson")) {
     receive(await response.json());
     return;
@@ -57,6 +57,50 @@ export async function readStreams(url: string, signal: AbortSignal, receive: (da
   }
 }
 
+type Preview = StreamsPayload & { partial?: boolean };
+type StreamListener = (payload: Preview) => void;
+type InFlightStreams = {
+  latest?: Preview;
+  listeners: Set<StreamListener>;
+  task: Promise<void>;
+};
+
+// Le clic rejoint la demande d'anticipation au lieu de télécharger un second
+// NDJSON. L'ordre des langues est appliqué par chaque consommateur.
+const inFlightStreams = new Map<string, InFlightStreams>();
+
+export function readSharedStreams(
+  key: string, url: string, signal: AbortSignal, receive: StreamListener, force = false,
+): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (force) return readStreams(url, signal, receive);
+  let entry = inFlightStreams.get(key);
+  if (!entry) {
+    const listeners = new Set<StreamListener>();
+    const current: InFlightStreams = { listeners, task: Promise.resolve() };
+    current.task = readStreams(url, AbortSignal.timeout(100_000), payload => {
+      current.latest = payload;
+      for (const listener of listeners) listener(payload);
+    }).finally(() => {
+      if (inFlightStreams.get(key) === current) inFlightStreams.delete(key);
+    });
+    inFlightStreams.set(key, current);
+    entry = current;
+  }
+  const active = entry;
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      active.listeners.delete(receive);
+      signal.removeEventListener("abort", abort);
+    };
+    const abort = () => { cleanup(); reject(signal.reason); };
+    active.listeners.add(receive);
+    signal.addEventListener("abort", abort, { once: true });
+    if (active.latest) receive(active.latest);
+    active.task.then(() => { cleanup(); resolve(); }, error => { cleanup(); reject(error); });
+  });
+}
+
 export function streamCacheKey(id: string, season: number | string, episode: number | string) {
   return JSON.stringify([id, String(season), String(episode)]);
 }
@@ -64,6 +108,18 @@ export function rememberStreams(key: string, payload: StreamsPayload & { partial
   if (!payload.streams?.length || payload.error) return;
   const previous = recentStreams.get(key);
   if (payload.partial && previous && !previous.partial && Date.now() - previous.at < 60_000) return;
-  recentStreams.set(key, { at: Date.now(), streams: payload.streams, partial: !!payload.partial });
+  const startup = new Map<string, StreamItem>();
+  if (previous && Date.now() - previous.at < 60_000) {
+    for (const item of previous.startup) {
+      const current = payload.streams.find(candidate => candidate.language === item.language && candidate.proxyUrl === item.proxyUrl);
+      if (current) startup.set(item.language, current);
+    }
+  }
+  for (const item of payload.streams) {
+    if (!startup.has(item.language)) startup.set(item.language, item);
+  }
+  recentStreams.set(key, {
+    at: Date.now(), streams: payload.streams, partial: !!payload.partial, startup: [...startup.values()],
+  });
   if (recentStreams.size > 12) recentStreams.delete(recentStreams.keys().next().value!);
 }

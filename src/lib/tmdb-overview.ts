@@ -96,19 +96,9 @@ function splitTranslationChunks(value: string, maxBytes = 440): string[] {
   return chunks;
 }
 
-async function translatedSynopsis(value: string, cacheKey: string): Promise<string> {
+async function translatedSynopsis(value: string): Promise<string> {
   const source = value.trim();
   if (!source || synopsisLanguage(source) !== "en") return "";
-  const persistentKey = `translation-en-fr:${cacheKey}`;
-  try {
-    const { getDb } = await import("./mongodb");
-    const db = await getDb();
-    const stored = await db.collection("tmdbCache").findOne({ _id: persistentKey as never });
-    if (typeof stored?.value === "string" && stored.value.trim()) return stored.value;
-  } catch {
-    // La traduction reste utilisable sans cache Mongo.
-  }
-
   const translated: string[] = [];
   for (const chunk of splitTranslationChunks(source)) {
     try {
@@ -130,17 +120,6 @@ async function translatedSynopsis(value: string, cacheKey: string): Promise<stri
   }
   const result = translated.join(" ").trim();
   if (!result || synopsisLanguage(result) === "en") return "";
-  try {
-    const { getDb } = await import("./mongodb");
-    const db = await getDb();
-    await db.collection("tmdbCache").updateOne(
-      { _id: persistentKey as never },
-      { $set: { value: result, at: new Date() } },
-      { upsert: true },
-    );
-  } catch {
-    // Le cache mémoire du synopsis prend le relais si Mongo est absent.
-  }
   return result;
 }
 
@@ -359,7 +338,7 @@ export async function tmdbOverview(mediaType: MediaType, tmdbId: number): Promis
         value.synopsis = "";
       }
       if (!value.synopsis && translationCandidate) {
-        value.synopsis = await translatedSynopsis(translationCandidate, key);
+        value.synopsis = await translatedSynopsis(translationCandidate);
       }
       cache.set(key, value);
       return value;

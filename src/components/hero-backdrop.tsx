@@ -38,7 +38,12 @@ export function HeroBackdrop({ image, fallback = null }: { image: string | null;
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={source}
+              srcSet={/^https:\/\/image\.tmdb\.org\/t\/p\/w1280\//.test(source)
+                ? `${source.replace("/w1280/", "/w780/")} 780w, ${source} 1280w` : undefined}
+              sizes="100vw"
               alt=""
+              fetchPriority={index === 1 ? "high" : "low"}
+              decoding="async"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover object-[60%_20%]"
             />

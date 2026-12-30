@@ -142,6 +142,16 @@ export function normalizePreferences(input: unknown): Preferences {
         continue;
       }
     }
+    if (option.id === "mangaRecommendations") {
+      const mangaAnchor = homeSections.findIndex((section) => section.id === "continueMangaReading");
+      const videoAnchor = homeSections.findIndex((section) => section.id === "continueWatching");
+      const anchor = mangaAnchor >= 0 ? mangaAnchor : videoAnchor;
+      if (anchor >= 0) {
+        seenSections.add(option.id);
+        homeSections.splice(anchor + 1, 0, { id: option.id, enabled: option.defaultEnabled });
+        continue;
+      }
+    }
     addSection(option.id, option.defaultEnabled);
   }
 

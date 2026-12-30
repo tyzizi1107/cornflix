@@ -106,7 +106,7 @@ export function CatalogueFilters({
             inputMode="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Rechercher un animé, un film…"
+            placeholder="Rechercher un anime, un film…"
             aria-label="Rechercher dans le catalogue"
             className="h-12 w-full rounded-2xl border border-line bg-bg-soft pl-11 pr-24 text-sm text-ink placeholder:text-muted/70 transition focus:border-brand/70 focus:bg-panel focus:outline-none focus:ring-4 focus:ring-brand/25"
           />

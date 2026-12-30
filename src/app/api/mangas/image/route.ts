@@ -1,16 +1,13 @@
 import { NextResponse } from "next/server";
 
-import { impersonateRequest } from "@/lib/impersonate";
+import { BASE_HEADERS } from "@/lib/http";
 import { mangaPageSourceUrl } from "@/lib/manga-pages";
 import { parseMangaChapterNumber } from "@/lib/manga-source-data";
-import { BASE_HEADERS } from "@/lib/providers/constants";
-import { hostRequiresImpersonation, rememberImpersonationHost } from "@/lib/providers/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const IMAGE_TIMEOUT_MS = 45_000;
-const IMPERSONATE_STATUSES = new Set([401, 403, 429, 451, 503]);
 
 type ImagePayload = { body: ArrayBuffer; contentType: string };
 
@@ -42,60 +39,28 @@ function detectImageType(body: ArrayBuffer): string | null {
 }
 
 async function loadImage(url: string): Promise<{ payload: ImagePayload | null; status: number }> {
-  const headers = {
-    ...BASE_HEADERS,
-    Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-    Referer: "https://anime-sama.tv/",
-  };
-  let requiresImpersonation = hostRequiresImpersonation(url);
-  if (!requiresImpersonation) {
-    try {
-      const response = await fetch(url, {
-        headers,
-        redirect: "follow",
-        cache: "no-store",
-        signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
-      });
-      if (response.ok) {
-        const buffer = await response.arrayBuffer();
-        const contentType = detectImageType(buffer);
-        if (!contentType) return { payload: null, status: 502 };
-        return { payload: { body: buffer, contentType }, status: 200 };
-      }
-      if (IMPERSONATE_STATUSES.has(response.status)) {
-        requiresImpersonation = true;
-        try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
-      } else {
-        try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
-        return { payload: null, status: response.status };
-      }
-    } catch {
-      // Timeout ou erreur réseau : on tente l'empreinte navigateur ci-dessous.
-      requiresImpersonation = true;
-    }
-  }
-
-  const relayed = await impersonateRequest(url, {
-    headers,
-    timeoutMs: IMAGE_TIMEOUT_MS,
-    followRedirects: true,
-    priority: true,
-  }).catch(() => null);
-  if (relayed && relayed.status >= 200 && relayed.status < 300 && relayed.body.byteLength) {
-    const body = new Uint8Array(relayed.body.byteLength);
-    body.set(relayed.body);
-    const contentType = detectImageType(body.buffer);
-    if (!contentType) return { payload: null, status: 502 };
-    if (requiresImpersonation) rememberImpersonationHost(url);
-    return {
-      payload: {
-        body: body.buffer,
-        contentType,
+  try {
+    const response = await fetch(url, {
+      headers: {
+        ...BASE_HEADERS,
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        Referer: "https://anime-sama.tv/",
       },
-      status: 200,
-    };
+      redirect: "follow",
+      cache: "no-store",
+      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      try { await response.body?.cancel(); } catch { /* corps déjà libéré */ }
+      return { payload: null, status: response.status };
+    }
+    const buffer = await response.arrayBuffer();
+    const contentType = detectImageType(buffer);
+    if (!contentType) return { payload: null, status: 502 };
+    return { payload: { body: buffer, contentType }, status: 200 };
+  } catch {
+    return { payload: null, status: 502 };
   }
-  return { payload: null, status: relayed?.status || 502 };
 }
 
 /**

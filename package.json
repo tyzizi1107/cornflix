@@ -2,32 +2,27 @@
   "name": "cornflix",
   "version": "0.2.0",
   "private": true,
-  "description": "CornFlix: Next.js 15 App Router site (French UI) for streaming anime/films/séries.",
+  "description": "CornFlix : catalogue local, mangas et calendrier.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0",
     "typecheck": "tsc --noEmit",
-    "catalogue:tmdb": "node --env-file=.env.local scripts/import-tmdb-anime.mjs",
-    "catalogue:franime": "node --env-file=.env.local scripts/sync-franime.mjs",
-    "catalogue:franime:metadata": "node --env-file=.env.local scripts/sync-franime.mjs --metadata-only",
-    "catalogue:franime:refresh": "node --env-file=.env.local scripts/enrich-franime.mjs --refresh-matched-only",
-    "calendar:sync": "node --env-file=.env.local scripts/sync-calendar.mjs",
-    "catalogue:anime-sama": "node --env-file=.env.local scripts/sync-anime-sama.mjs",
-    "sync-catalogue": "node scripts/sync-catalogue.mjs",
     "veille": "node scripts/veille.mjs",
     "veille:boucle": "node scripts/veille.mjs --minutes=10",
-    "catalogue:anime-sama:tmdb": "node --env-file=.env.local scripts/enrich-anime-sama.mjs",
-    "sync:franime": "node scripts/sync-franime.mjs",
-    "sync:tvmaze-new": "node scripts/sync-tvmaze-new-episodes.mjs",
-    "add-tvmaze-ids": "node scripts/add-tvmaze-ids.mjs"
+    "catalogue:sync": "node scripts/veille.mjs --target=catalogue",
+    "catalogue:import": "node scripts/veille.mjs --target=catalogue --complete",
+    "donnees:reset": "node --env-file=.env.local scripts/reset-content.mjs",
+    "introdb:sync": "node --env-file=.env.local scripts/introdb-sync.mjs",
+    "genres:backfill": "node --env-file=.env.local scripts/tmdb-genres-backfill.mjs"
   },
   "dependencies": {
-    "hls.js": "^1.7.4",
+    "hls.js": "^1.7.5",
     "mongodb": "^7.4.0",
     "next": "^15.5.4",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.13",

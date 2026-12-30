@@ -18,8 +18,8 @@ export function ActorDetails({ data, popup = false }: { data: ActorData; popup?:
       </div>}
       <div className={popup ? "px-4 pt-14 sm:px-7" : "mx-auto max-w-[1480px] px-4 pt-24 sm:px-6 lg:px-10 lg:pt-36"}>
       <section className={`grid grid-cols-[96px_minmax(0,1fr)] items-center gap-5 sm:grid-cols-[185px_1fr] sm:gap-x-8 sm:gap-y-4 ${popup ? "" : "pb-5 lg:grid-cols-[224px_1fr] lg:pb-10"}`}>
-        <div className="relative grid aspect-[3/4] place-items-center shadow-2xl overflow-hidden rounded-2xl bg-bg text-4xl font-bold text-muted sm:row-span-2">
-          {photo ? <img src={photo} alt={name} className="absolute inset-0 size-full object-cover object-[center_25%]" /> : name[0]}
+        <div className="relative grid aspect-[3/4] place-items-center shadow-2xl overflow-hidden rounded-2xl bg-black text-4xl font-bold text-muted sm:row-span-2">
+          {photo ? <img src={photo} alt={name} className="absolute inset-0 size-full object-cover object-[center_25%]" /> : <img src="/images/distribution-indisponible.png" alt="Photo non disponible" className="absolute inset-0 size-full object-contain" />}
         </div>
         <div className="min-w-0 sm:self-end">
           <h1 className={`font-display text-3xl font-bold leading-none tracking-tight sm:text-5xl ${popup ? "" : "lg:text-7xl"}`}>{name}</h1>

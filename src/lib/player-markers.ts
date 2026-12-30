@@ -16,9 +16,7 @@
  * par défaut, et la veille enregistre ce qu'elle a trouvé dans Mongo.
  */
 
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
-
-const ANILIST = "https://graphql.anilist.co";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 
 export type Markers = {
   /** Fin de l'ouverture, en secondes (0 = inconnue). */
@@ -126,7 +124,7 @@ export async function readMarkers(key: string): Promise<Markers | null> {
   if (mem && Date.now() - mem.at < TTL) return mem;
   try {
     const db = await getDb();
-    const collection = db.collection<MarkerDoc>(COLLECTIONS.markers);
+    const collection = scopedCollection<MarkerDoc>(db, COLLECTIONS.catalogue, KINDS.marker);
     const doc = await collection.findOne({ _id: key } as never);
     if (!doc?.markers) return null;
     const value = { ...doc.markers, at: Date.now() };
@@ -141,7 +139,7 @@ export async function writeMarkers(key: string, markers: Markers): Promise<void>
   memory().set(key, { ...markers, at: Date.now() });
   try {
     const db = await getDb();
-    const collection = db.collection<MarkerDoc>(COLLECTIONS.markers);
+    const collection = scopedCollection<MarkerDoc>(db, COLLECTIONS.catalogue, KINDS.marker);
     await collection.updateOne(
       { _id: key } as never,
       { $set: { markers, updated: new Date() } },
@@ -196,6 +194,21 @@ const introMemory = () => {
   return g.__introdb;
 };
 
+/**
+ * Une base lente ne doit pas bloquer les repères : passé un court délai, on
+ * passe directement à l'API IntroDB.
+ */
+function settleWithin<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    timer.unref?.();
+    work.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      () => { clearTimeout(timer); resolve(undefined); },
+    );
+  });
+}
+
 type SegmentDoc = { _id: string; segments: IntroSegments; updated?: Date };
 
 function segmentRange(segment: RawSegment): { start: number; end: number } | null {
@@ -223,9 +236,10 @@ export async function fetchIntroSegments(options: {
   const cached = introMemory().get(key);
   if (cached && Date.now() - cached.at < TTL) return cached.value;
   try {
-    const db = await getDb();
-    const collection = db.collection<SegmentDoc>(COLLECTIONS.introdb);
-    const stored = await collection.findOne({ _id: key } as never);
+    const db = await settleWithin(getDb(), 1500);
+    if (!db) throw new Error("base trop lente");
+    const collection = scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb);
+    const stored = await settleWithin(collection.findOne({ _id: key } as never), 1500);
     if (stored?.segments) {
       introMemory().set(key, { at: Date.now(), value: stored.segments });
       return stored.segments;
@@ -235,7 +249,7 @@ export async function fetchIntroSegments(options: {
     // d'exact — l'ouverture et le générique d'une même série ne bougent
     // quasiment pas d'un épisode à l'autre.
     if (seriesKey) {
-      const series = await collection.findOne({ _id: seriesKey } as never);
+      const series = await settleWithin(collection.findOne({ _id: seriesKey } as never), 1500);
       if (series?.segments) {
         introMemory().set(key, { at: Date.now(), value: series.segments });
         return series.segments;
@@ -267,16 +281,19 @@ export async function fetchIntroSegments(options: {
       // Un épisode sans repère est une réponse valable : la mémoriser évite de
       // redemander la même chose à chaque lecture.
       introMemory().set(key, { at: Date.now(), value });
-      try {
-        const db = await getDb();
-        await db.collection<SegmentDoc>(COLLECTIONS.introdb).updateOne(
-          { _id: key } as never,
-          { $set: { segments: value, updated: new Date() } },
-          { upsert: true },
-        );
-      } catch {
-        // Mémoire seulement.
-      }
+      void (async () => {
+        try {
+          const db = await settleWithin(getDb(), 1500);
+          if (!db) return;
+          await settleWithin(scopedCollection<SegmentDoc>(db, COLLECTIONS.catalogue, KINDS.introdb).updateOne(
+            { _id: key } as never,
+            { $set: { segments: value, updated: new Date() } },
+            { upsert: true },
+          ), 1500);
+        } catch {
+          // Mémoire seulement.
+        }
+      })();
       return value;
     } catch {
       // Endpoint suivant.

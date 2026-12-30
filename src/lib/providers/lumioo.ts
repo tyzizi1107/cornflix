@@ -1,10 +1,5 @@
 /**
- * Lumio (`lumioo.site`) et Lumixx (`lumixx.site`) — films, séries et animés.
- *
- * Les deux domaines servent **le même site** : Lumioo annonce lumixx.site comme
- * domaine de secours (`NEXT_DOMAIN` dans leur `js/config.js`), et seul le nom de
- * domaine change dans le code. On les traite donc avec un seul provider
- * paramétré par l'hôte, et non deux copies.
+ * Lumio (`lumioo.site`) — films, séries et animés.
  *
  * Lumio n'a pas d'API de catalogue à nous : c'est un front TMDB qui assemble des
  * **lecteurs tiers** dans `js/modal.js`. Six sources y sont déclarées :
@@ -28,9 +23,7 @@
 import { extractAnicloudStreams } from "./anicloud";
 import { BASE_HEADERS, BROWSER_UA, fetchText, normalizeTitle, titleWords, type ProviderContext, type ProviderStream } from "./types";
 
-/** Domaine de secours annoncé par Lumio lui-même. */
 export const LUMIOO_HOST = "https://lumioo.site";
-export const LUMIOO_BACKUP_HOST = "https://lumixx.site";
 export const NEBULE_HOST = "https://watch.nebule.site";
 
 export type LumioSourceId = "source1" | "source2" | "source3" | "source4" | "source5" | "source6";
@@ -54,7 +47,7 @@ export const LUMIO_SOURCE_TEMPLATES: Record<LumioSourceId, { label: string; medi
   },
   source3: {
     label: "Source 3 · AniCloud",
-    media: "Animés (VF / VOSTFR)",
+    media: "Animes (VF / VOSTFR)",
     url: "https://anicloud.top/embed/{anicloudType}/{tmdb}/{season}/{episode}?lang={lang3}",
   },
   source4: {
@@ -74,7 +67,7 @@ export const LUMIO_SOURCE_TEMPLATES: Record<LumioSourceId, { label: string; medi
   },
 };
 
-/** Surcharges lues depuis l'administration, par provider (`lumioo` / `lumixx`). */
+/** Surcharges lues depuis l'administration, par provider (`lumioo`). */
 export type LumioOverrides = {
   /** Domaine du site (change quand le domaine meurt). */
   site?: string;
@@ -178,7 +171,7 @@ export function buildSourceUrl(
  * Sources d'un site Lumio, telles que l'administration les voit.
  * `enabled` par défaut : seules celles qu'on sait vraiment lire.
  */
-export function lumioSourceDefaults(providerId: "lumioo" | "lumixx"): Array<{ id: LumioSourceId; label: string; media: string; url: string; enabled: boolean }> {
+export function lumioSourceDefaults(): Array<{ id: LumioSourceId; label: string; media: string; url: string; enabled: boolean }> {
   const readable: LumioSourceId[] = ["source3", "source6"];
   return (Object.entries(LUMIO_SOURCE_TEMPLATES) as Array<[LumioSourceId, (typeof LUMIO_SOURCE_TEMPLATES)[LumioSourceId]]>).map(([id, entry]) => ({
     id,
@@ -196,7 +189,6 @@ export function lumioSourceDefaults(providerId: "lumioo" | "lumixx"): Array<{ id
  * n'en a pas), donc pas d'homonyme possible.
  */
 export async function extractLumioStreams(
-  providerId: "lumioo" | "lumixx",
   context: ProviderContext,
   overrides: LumioOverrides = {},
   enabledSources?: Set<string>,
@@ -204,7 +196,7 @@ export async function extractLumioStreams(
   const { signal, mediaType } = context;
   if (!Number(context.tmdbId) || Number(context.tmdbId) <= 0) return [];
 
-  const site = overrides.site ?? (providerId === "lumixx" ? LUMIOO_BACKUP_HOST : LUMIOO_HOST);
+  const site = overrides.site ?? LUMIOO_HOST;
   const templates = { ...Object.fromEntries(Object.entries(LUMIO_SOURCE_TEMPLATES).map(([id, entry]) => [id, entry.url])), ...(overrides.templates ?? {}) } as Record<LumioSourceId, string>;
   const on = (id: LumioSourceId) => enabledSources ? enabledSources.has(id) : (id === "source3" || id === "source6");
 
@@ -219,7 +211,7 @@ export async function extractLumioStreams(
       for (const stream of anicloud) {
         streams.push({
           ...stream,
-          provider: providerId,
+          provider: "lumioo",
           source: stream.source.replace(/^AniCloud/, "Lumio · AniCloud"),
         });
       }
@@ -242,7 +234,7 @@ export async function extractLumioStreams(
       const direct = match.streamUrl && match.status !== "pending" ? match.streamUrl : null;
       streams.push({
         url: direct ?? buildSourceUrl(base, context, "vf", { nebuleId: match.id }),
-        provider: providerId,
+        provider: "lumioo",
         source: "Lumio · Nébule",
         language: "vf",
         format: direct ? "hls" : undefined,

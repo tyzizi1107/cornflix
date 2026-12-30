@@ -10,15 +10,18 @@ import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-lang
  * la brancher sur le bon catalogue.
  */
 
-import { getCatalogueDocument } from "@/lib/catalogue-db";
 import { watchTitles } from "../watch-data";
-import { catalogId, isTmdbNotFound, resolveCatalogId, type MediaType } from "@/lib/animes";
+import { playbackPosition } from "../playback-position";
+import { catalogId, resolveCatalogId, type MediaType } from "@/lib/animes";
 import { availabilityKey, getAvailabilityEntry, setAvailability } from "@/lib/availability";
-import { encodeProxyHeadersValue } from "@/lib/proxy-headers";
 import { extractAnimeSamaStreams } from "./anime-sama";
+import { extractAnimeSamaTvStreams } from "./anime-sama-tv";
 import { extractAnicloudStreams } from "./anicloud";
+import { extractMoviezStreams } from "./moviez";
+import { extractNebulaflixStreams } from "./nebulaflix";
+import { extractNebustreamStreams } from "./nebustream";
 import { getProviderConfig, getProviderConfigs, type ProviderConfig } from "./config";
-import { extractLumioStreams, lumioSourceDefaults, LUMIOO_BACKUP_HOST, LUMIOO_HOST, NEBULE_HOST } from "./lumioo";
+import { extractLumioStreams, lumioSourceDefaults, LUMIOO_HOST, NEBULE_HOST } from "./lumioo";
 import { extractCineregalStreams } from "./cineregal";
 import { extractCinestreamStreams } from "./cinestream";
 import { extractCoflixStreams } from "./coflix";
@@ -26,16 +29,14 @@ import { extractFranimeStreams } from "./franime";
 import { extractMiawStreams } from "./miaw";
 import { bestDeclaredQuality, bestQualityPixels, orderStreams } from "./stream-order";
 import { extractPurstreamStreams } from "./purstream";
-import { extractVidzyStreams } from "./vidzy";
 import { extractWebflixStreams } from "./webflix";
 import { resolveProviderStream, type ResolvedStream } from "./resolvers";
 import { recordProviderAttempt } from "./stats";
-import { PROVIDER_LABELS } from "@/lib/providers/labels";
-import { providerHttpDiagnostics, slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
+import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 export const PROVIDER_TIMEOUT_MS = 30_000;
 /** Budget global : au-delà, on renvoie ce qui est déjà résolu. */
-export const TOTAL_BUDGET_MS = 50_000;
+export const TOTAL_BUDGET_MS = 75_000;
 const startedAt = Date.now();
 
 /**
@@ -48,15 +49,25 @@ const startedAt = Date.now();
  * (le lecteur reçoit leurs flux immédiatement en mode progressif), puis les
  * autres providers par petits groupes de trois.
  */
-const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream"]);
+const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream", "nebustream", "moviez"]);
+/**
+ * Providers lents (lancement de Chrome headless pour Turnstile) : démarrés dès
+ * le début, mais sans bloquer les vagues suivantes. Sinon un démarrage à froid
+ * de Nebulaflix (~20 s) retardait Anime-Sama TV et Franime au-delà du budget
+ * global, qui ne recevait plus leurs flux.
+ */
+const EAGER_PROVIDERS = new Set(["nebulaflix"]);
 const PROVIDER_PRIORITY = [
   "miaw",
   "purstream",
-  "cinestream",
-  "anime-sama",
+  "nebustream",
+  "moviez",
+  "nebulaflix",
+  "anime-sama-tv",
   "franime",
+  "anime-sama",
+  "cinestream",
   "coflix",
-  "lumixx",
   "anicloud",
   "webflix",
   "cineregal",
@@ -123,22 +134,21 @@ export const DISABLED_PROVIDERS = new Set<string>([
 ]);
 
 /**
- * Lumio / Lumixx avec leur configuration d'administration : domaine du site,
+ * Lumio avec sa configuration d'administration : domaine du site,
  * gabarits d'URL des lecteurs, et sources activées.
  *
  * Lecture à chaque appel (cache de 30 s dans `config.ts`) : un domaine mort se
  * corrige depuis `/admin/providers` sans redéployer.
  */
-async function withLumioConfig(providerId: "lumioo" | "lumixx", context: ProviderContext): Promise<ProviderStream[]> {
-  const config = await getProviderConfig(providerId);
-  const defaults = lumioSourceDefaults(providerId);
+async function withLumioConfig(context: ProviderContext): Promise<ProviderStream[]> {
+  const config = await getProviderConfig("lumioo");
+  const defaults = lumioSourceDefaults();
   // `enabledSources` fait foi dès qu'il existe (même vide : « tout éteint »).
   const enabled = new Set(
     config?.enabledSources
       ?? defaults.filter((source) => source.enabled).map((source) => source.id),
   );
   return extractLumioStreams(
-    providerId,
     context,
     { site: config?.site, templates: config?.templates, nebule: config?.nebule },
     enabled,
@@ -160,6 +170,57 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     category: "anime",
     timeoutMs: 28_000,
     extract: extractAnimeSamaStreams,
+  },
+  {
+    // Nouveau site Anime-Sama (`anime-sama.tv`, 2026) : recherche fetch.php,
+    // pages saison `epsN = ["lien:<id>"]`, résolution des liens par
+    // `/api/lien.php?j=<jeton>&l=<id>` puis embeds ansembed/vidmoly/voe…
+    id: "anime-sama-tv",
+    label: "Anime-Sama TV",
+    altHosts: ["https://anime-sama.tv"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "anime",
+    timeoutMs: 28_000,
+    extract: extractAnimeSamaTvStreams,
+  },
+  {
+    // Films et séries via l'API autonome `api.moviez.ac` (identifiant TMDB
+    // direct, jeton `t` échangé contre un master HLS uqload).
+    id: "moviez",
+    label: "MovieZ",
+    altHosts: ["https://api.moviez.ac"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 28_000,
+    extract: extractMoviezStreams,
+  },
+  {
+    // Films et séries par identifiant TMDB via les trois backends publics de
+    // Nebustream (MovieZ, Nebu HLS, Purstream).
+    id: "nebustream",
+    label: "Nebustream",
+    altHosts: ["https://nebustream.xyz"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    timeoutMs: 28_000,
+    extract: extractNebustreamStreams,
+  },
+  {
+    // Catalogue `catalog.php` + pages watch publiques, flux MP4 R2 résolus
+    // via une session Turnstile obtenue par Chrome headless (CDP).
+    id: "nebulaflix",
+    label: "Nebulaflix",
+    altHosts: ["https://nebulaflix.org"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr"],
+    category: "general",
+    // Démarrage à froid de Chrome headless + résolution Turnstile (~20-40 s) :
+    // budget large pour ne pas perdre le flux au premier appel.
+    timeoutMs: 70_000,
+    extract: extractNebulaflixStreams,
   },
   {
     // Films, séries et animés : playlists HLS et fichiers MP4 contrôlés par Miaw.
@@ -226,22 +287,9 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     languages: ["vf", "vostfr"],
     category: "general",
     timeoutMs: 20_000,
-    altHosts: [LUMIOO_HOST, LUMIOO_BACKUP_HOST, NEBULE_HOST],
-    sources: lumioSourceDefaults("lumioo"),
-    extract: (context) => withLumioConfig("lumioo", context),
-  },
-  {
-    // Même site que Lumio, sous son domaine de secours (`NEXT_DOMAIN` dans
-    // leur `config.js`). Même code, domaine par défaut différent.
-    id: "lumixx",
-    label: "Lumixx",
-    mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
-    category: "general",
-    timeoutMs: 24_000,
-    altHosts: [LUMIOO_BACKUP_HOST, LUMIOO_HOST, NEBULE_HOST],
-    sources: lumioSourceDefaults("lumixx"),
-    extract: (context) => withLumioConfig("lumixx", context),
+    altHosts: [LUMIOO_HOST, NEBULE_HOST],
+    sources: lumioSourceDefaults(),
+    extract: withLumioConfig,
   },
   {
     // Animés VF / VOSTFR. Chaîne Kitsu → saisons → lecteur encodé (base64 →
@@ -412,20 +460,6 @@ export type StreamsResponse = {
  */
 const GENERIC_HOSTS = /^(?:cdn|api|watch|free|stream|streaming|video|player|srv|edge|static|media)$/i;
 
-/**
- * Vrai quand un libellé « hébergeur » n'est en fait que le nom du site source
- * (ou un nom neutre sans contenu) : `moviez` pour Miaw, `vidzy` pour CineRegal,
- * `Source`. Ces valeurs sont remplacées par le code du provider.
- */
-function isSiteName(label: string, provider: string): boolean {
-  const value = label.trim().toLowerCase();
-  if (!value || value === "source") return true;
-  const providerName = provider.trim().toLowerCase();
-  if (!providerName) return false;
-  // Le nom du site apparaît dans le libellé, ou le libellé dans le nom du site.
-  return value.includes(providerName) || providerName.includes(value);
-}
-
 function neutralSource(host: string, url?: string | null): string {
   const value = host.trim();
   // Mot seul sans point = nom de site (`cinestream`, `moviez`, `vidzy`), pas un
@@ -460,6 +494,10 @@ function neutralSource(host: string, url?: string | null): string {
  */
 const PROVIDER_CODES: Record<string, string> = {
   "anime-sama": "kestrel",
+  "anime-sama-tv": "kestrel2",
+  moviez: "vega",
+  nebustream: "nova",
+  nebulaflix: "orion",
   miaw: "lumen",
   anicloud: "onyx",
   webflix: "vector",
@@ -469,7 +507,6 @@ const PROVIDER_CODES: Record<string, string> = {
   franime: "marlin",
   purstream: "pixel",
   lumioo: "zephyr",
-  lumixx: "zephyr2",
 };
 
 /** Nom de code d'une source (`miaw` → `lumen`). */
@@ -499,7 +536,6 @@ async function runProvider(
   provider: ProviderDefinition,
   context: Omit<ProviderContext, "signal">,
   onResolved: (pair: ResolvedPair) => Promise<void>,
-  lookupId: string,
 ): Promise<boolean> {
   const providerStartedAt = Date.now();
   const controller = new AbortController();
@@ -507,8 +543,6 @@ async function runProvider(
   let timedOut = false;
   let errored = false;
   let served = 0;
-  const httpOutcomes: Record<string, number> = Object.create(null);
-  let resolutionErrors = 0;
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -523,25 +557,20 @@ async function runProvider(
         served += 1;
         return onResolved({ stream, resolved: ready });
       }
-    }).catch(() => { resolutionErrors += 1; }));
+    }).catch(() => undefined));
   };
   try {
-    await providerHttpDiagnostics.run(httpOutcomes, async () => {
-      const streams = await provider.extract({ ...context, signal: controller.signal, onStream });
-      streams.forEach(onStream);
-      await Promise.allSettled(pending.values());
-    });
+    const streams = await provider.extract({ ...context, signal: controller.signal, onStream });
+    streams.forEach(onStream);
+    await Promise.allSettled(pending.values());
   } catch (error) {
     errored = true;
     if (!controller.signal.aborted) console.warn(`[providers:${provider.id}]`, error instanceof Error ? error.message : "indisponible");
   } finally {
     clearTimeout(timeout);
   }
-  if (process.env.PROVIDER_DEBUG === "1" || process.env.RENDER === "true") {
-    console.log(`[providers:${provider.id}] diagnostic`, JSON.stringify({
-      id: lookupId, season: context.season, episode: context.episode, ms: Date.now() - providerStartedAt,
-      candidates: pending.size, resolved: served, resolutionErrors, http: httpOutcomes, timedOut, errored,
-    }));
+  if (process.env.PROVIDER_DEBUG === "1") {
+    console.log(`[providers:${provider.id}] ${Date.now() - providerStartedAt} ms${timedOut ? " (budget dépassé)" : ""}${errored ? " (erreur)" : ""}`);
   }
   // Compteurs d'usage affichés dans le centre de contrôle : c'est ce qui
   // permet de repérer une source jamais utilisée ou qui ne répond plus.
@@ -584,17 +613,12 @@ function hostOf(url: string): string {
 export async function getStreams(query: StreamQuery, onReady?: (streams: ReadyStream[]) => void): Promise<StreamsResponse | null> {
   const parsed = await resolveCatalogId(query.id);
   if (!parsed) { console.log("[prov] parse null"); return null; }
-  // `isTmdbNotFound` ne s'applique qu'aux fiches lues par TMDB : une fiche
-  // locale (film Franime, `documentId`) n'a pas de tmdbId et n'est jamais
-  // « introuvable chez TMDB ».
-  if (!parsed.documentId && isTmdbNotFound(query.id)) { console.log("[prov] notfound"); return null; }
+  // La recherche de métadonnées ci-dessous vérifie l’existence du contenu.
+  // Une panne temporaire TMDB ne doit pas interdire définitivement sa lecture.
   const id = parsed.documentId ?? catalogId(parsed.mediaType, parsed.tmdbId);
 
-  const season = parsed.mediaType === "movie" ? null : Math.max(1, Number(query.season ?? 1));
-  const episode = parsed.mediaType === "movie" ? 1 : Math.max(1, Number(query.episode ?? 1));
-  const absoluteEpisode = Number.isFinite(Number(query.absoluteEpisode)) && Number(query.absoluteEpisode) > 0
-    ? Number(query.absoluteEpisode)
-    : null;
+  const mediaType = parsed.mediaType === "movie" ? "movie" : query.mediaType ?? parsed.mediaType;
+  const { season, episode, absoluteEpisode } = playbackPosition(mediaType, query);
   const cacheKey = availabilityKey(id, season, episode);
 
   const allowed = query.providers && query.providers.length > 0 ? new Set(query.providers) : null;
@@ -611,7 +635,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       void scheduleRecheck(query);
       return {
         id,
-        mediaType: parsed.mediaType,
+        mediaType,
         tmdbId: parsed.tmdbId,
         season,
         episode,
@@ -627,19 +651,6 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     getProviderConfigs(query.force),
   ]);
   if (!titles) { console.log("[prov] titles null pour", parsed.documentId ?? id); return null; }
-  // Le type vient de la FICHE, pas seulement de l'identifiant : une fiche sans
-  // tmdbId (`franime-…`) est toujours lue « tv » par `parseCatalogId`, même
-  // quand c'est un film. Sans ce correctif, les providers cherchaient une
-  // saison de série pour un film et ne trouvaient aucune source.
-  let mediaType = query.mediaType ?? parsed.mediaType;
-  if (parsed.documentId) {
-    const doc = await getCatalogueDocument(parsed.documentId, { format: 1 }).catch(() => null);
-    if (String((doc as { format?: unknown } | null)?.format ?? "").toLowerCase() === "film") {
-      mediaType = "movie";
-    }
-  }
-  if (process.env.PROVIDER_DEBUG === "1") console.log("[prov] type", mediaType, "| doc", parsed.documentId ?? id);
-
   // Un filtre de langue est une PRÉFÉRENCE, pas une exclusion : les sources de
   // l'autre langue sont demandées aussi (elles servent de repli et alimentent
   // le sélecteur de sources), simplement classées après.
@@ -657,8 +668,9 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     && switchedOn(provider)
     && (!allowed || allowed.has(provider.id))
   ));
-  if (process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1") {
-    console.info(`[providers] recherche ${id}: ${providers.length} fournisseurs actifs (${mediaType})`);
+
+  if (process.env.PROVIDER_DEBUG === "1") {
+    console.info(`[providers] ${id} type=${mediaType} saison=${season ?? "-"} épisode=${episode} fournisseurs actifs=${providers.length}`);
   }
 
   const context = {
@@ -694,13 +706,10 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     const streams: ReadyStream[] = [];
     const seen = new Set<string>();
     for (const { stream, resolved } of results) {
-      // Les providers qui exposent leur cible TMDB doivent confirmer la saison
-      // et l'épisode demandés. On écarte un fallback (souvent épisode 1 ou
-      // adaptation voisine) au lieu de proposer un flux connu comme différent.
-      if (mediaType === "tv") {
-        if (stream.tmdbSeason != null && stream.tmdbSeason !== season) continue;
-        if (stream.tmdbEpisode != null && stream.tmdbEpisode !== episode) continue;
-      }
+      // Chaque provider TV doit prouver qu'il cible la saison et l'épisode
+      // demandés : sans métadonnées TMDB, un lecteur de repli (autre anime ou
+      // autre épisode) ne doit pas être proposé.
+      if (mediaType === "tv" && (stream.tmdbSeason !== season || stream.tmdbEpisode !== episode)) continue;
       const tracks = resolved.tracks ?? stream.tracks;
       const codes = tracks?.audioLanguages ?? [];
       // La VOSTFR doit venir d'un lecteur annoncé comme tel sur le site.
@@ -728,7 +737,10 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       // forme exposée. Les clients lisent `proxyUrl` (même valeur) et
       // `masterUrl` (également proxifié), plus jamais l'adresse du CDN ni le
       // nom du site source.
-      const playUrl = proxyUrlFor({ url: resolved.url, headers }, { mp4: resolved.type === "mp4" && stream.provider === "miaw" });
+      const playUrl = proxyUrlFor(
+        { url: resolved.url, headers },
+        { mp4: resolved.type === "mp4" && (stream.provider === "miaw" || stream.provider === "nebulaflix") },
+      );
       streams.push({
         url: playUrl,
         // Pas de `raw` : Vidzy sert AUSSI une playlist de variantes nommée
@@ -844,11 +856,14 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     const rank = PROVIDER_PRIORITY.indexOf(provider.id);
     return rank < 0 ? PROVIDER_PRIORITY.length : rank;
   };
+  const eager = providers
+    .filter(provider => EAGER_PROVIDERS.has(provider.id))
+    .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
   const firstWave = providers
-    .filter(provider => FIRST_WAVE_PROVIDERS.has(provider.id))
+    .filter(provider => FIRST_WAVE_PROVIDERS.has(provider.id) && !EAGER_PROVIDERS.has(provider.id))
     .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
   const remaining = providers
-    .filter(provider => !FIRST_WAVE_PROVIDERS.has(provider.id))
+    .filter(provider => !FIRST_WAVE_PROVIDERS.has(provider.id) && !EAGER_PROVIDERS.has(provider.id))
     .sort((a, b) => rankOfProvider(a) - rankOfProvider(b));
   const runOne = (provider: ProviderDefinition) => runProvider(provider, {
     ...context, providerSite: configs.get(provider.id)?.site,
@@ -861,10 +876,13 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       audioLanguages: resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages,
     };
     append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
-  }, id);
+  });
   const wavesStartedAt = Date.now();
   const runWaves = async () => {
     const flags: boolean[] = [];
+    // Les providers « eager » (Nebulaflix) démarrent immédiatement et ne
+    // bloquent jamais le démarrage des vagues suivantes.
+    const eagerPromises = eager.map(runOne);
     if (firstWave.length > 0) {
       flags.push(...await Promise.all(firstWave.map(runOne)));
     }
@@ -876,6 +894,9 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       }
       const batch = remaining.slice(index, index + PROVIDER_WAVE_SIZE);
       flags.push(...await Promise.all(batch.map(runOne)));
+    }
+    if (eagerPromises.length > 0) {
+      flags.push(...await Promise.all(eagerPromises));
     }
     return { flags, ranAll };
   };
@@ -897,6 +918,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     const confirmed = candidates.filter(({ stream, resolved }) => audioIndex(
       resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages ?? [], "vf",
     ) >= 0).length;
+    console.info(`[providers] ${id} : ${streams.length} résultat(s), terminé=${complete}, fournisseursOK=${allProvidersHealthy}`);
     console.info(`[providers] ${id} VF : ${candidates.length} résolus, ${confirmed} avec preuve de langue, ${streams.filter(item => item.language === "vf").length} publiés`);
   }
 
@@ -907,9 +929,6 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   // de téléchargement sur Render).
   const coldStart = Date.now() - startedAt < 120_000;
   const cacheableEmpty = complete && allProvidersHealthy && !coldStart;
-  if (process.env.NODE_ENV === "production" || process.env.PROVIDER_DEBUG === "1") {
-    console.info(`[providers] résultat ${id}: ${streams.length} flux, terminé=${complete}, fournisseursOK=${allProvidersHealthy}, démarrage=${coldStart}`);
-  }
   if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || cacheableEmpty)) {
     const status = streams.length > 0 ? "available" : "empty";
     await Promise.all([
@@ -920,7 +939,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
 
   return {
     id,
-    mediaType: parsed.mediaType,
+    mediaType,
     tmdbId: parsed.tmdbId,
     season,
     episode,

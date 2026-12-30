@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { PendingPage } from "./pending-page";
-import { useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
 
 import { SearchSelect } from "@/components/search-select";
-import { CalendarIcon, GridIcon, StarIcon, CloseIcon, ChevronDownIcon, SearchIcon } from "@/components/icons";
+import { CalendarIcon, GridIcon, StarIcon, CloseIcon, SearchIcon } from "@/components/icons";
 import { TitlePoster } from "@/components/title-poster";
-import { detailHref, hasAnimationGenre, isAnimeType, isFilm, type AnimeSummary } from "@/lib/anime-types";
-import { titleMatcher } from "@/lib/title-search";
+import { detailHref, type AnimeSummary } from "@/lib/anime-types";
+import { PendingPage } from "./pending-page";
 import { useLibrary } from "@/lib/library";
 
 type Kind = "tout" | "film" | "serie" | "anime";
@@ -17,214 +17,221 @@ const KINDS: Array<{ value: Kind; label: string }> = [
   { value: "tout", label: "Tous" },
   { value: "film", label: "Films" },
   { value: "serie", label: "Séries" },
-  { value: "anime", label: "Animés" },
+  { value: "anime", label: "Animes" },
 ];
 
 const SORTS = [
   { value: "populaire", label: "Popularité" },
   { value: "note", label: "Les mieux notés" },
-  { value: "recent", label: "Les plus récents" },
+  { value: "recent", label: "Dernières mises à jour" },
   { value: "az", label: "De A à Z" },
 ] as const;
 
-const PAGE_SIZE = 30;
-
 export type CatalogueBrowserItem = Pick<
   AnimeSummary,
-  "id" | "titre" | "autresNoms" | "type" | "affiche" | "genres" | "date" | "score"
+  "id" | "titre" | "autresNoms" | "type" | "affiche" | "genres" | "date" | "score" | "sourceUpdatedAt" | "animeSource"
 >;
+
+export type CatalogueBrowserFilters = {
+  q: string;
+  kind: Kind;
+  genre: string;
+  year: string;
+  rating: string;
+  sort: string;
+};
 
 function yearOf(item: Pick<CatalogueBrowserItem, "date">): number | null {
   const match = /^(\d{4})/.exec(item.date ?? "");
   return match ? Number(match[1]) : null;
 }
 
-function isAnimated(item: Pick<CatalogueBrowserItem, "type" | "genres">): boolean {
-  return isAnimeType(item.type) || hasAnimationGenre(item.genres);
-}
-
 export function CatalogueBrowser({
   items,
-  initialRating,
-  initialQuery,
-  initialGenre,
-  initialYear = "",
-  initialKind,
-  initialSort,
+  total,
+  page,
+  pages,
+  filters,
+  genres,
+  years,
+  ratings,
 }: {
   items: CatalogueBrowserItem[];
-  initialRating: string;
-  initialQuery: string;
-  initialGenre: string;
-  initialYear?: string;
-  initialKind: Kind;
-  initialSort: string;
+  total: number;
+  page: number;
+  pages: number;
+  pageSize: number;
+  filters: CatalogueBrowserFilters;
+  genres: string[];
+  years: string[];
+  ratings: string[];
 }) {
-  const [query, setQuery] = useState(initialQuery);
-  const [kind, setKind] = useState<Kind>(initialKind);
-  const [genre, setGenre] = useState(initialGenre);
-  const [year, setYear] = useState(initialYear);
-  const [rating, setRating] = useState(initialRating);
-  const [sort, setSort] = useState(
-    SORTS.some((option) => option.value === initialSort) ? initialSort : "populaire",
-  );
-  const [visible, setVisible] = useState(PAGE_SIZE);
+  const router = useRouter();
+  const pathname = usePathname();
+  const [pending, startTransition] = useTransition();
+  const [queryInput, setQueryInput] = useState(filters.q);
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
-  const [searchPopularity, setSearchPopularity] = useState<Record<string, number>>({});
   const { progress } = useLibrary();
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/recherche/tendances?mode=counts", { cache: "no-store" })
-      .then((response) => (response.ok ? (response.json() as Promise<{ counts?: Record<string, number> }>) : null))
-      .then((payload) => {
-        if (active && payload?.counts) setSearchPopularity(payload.counts);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
+    setQueryInput(filters.q);
+  }, [filters.q]);
 
-  // Chaque menu tient compte des autres critères, sans exclure ses propres alternatives.
-  const { filtered, genres, years, ratings } = useMemo(() => {
-    const match = titleMatcher(query);
-    const genreCounts = new Map<string, number>();
-    const years = new Set<string>();
-    const ratings = new Set<string>();
-    const ids = new Set<string>();
-    const matches: { item: CatalogueBrowserItem; rank: number }[] = [];
-    for (const item of items) {
-      if (ids.has(item.id)) continue;
-      const type = isFilm(item.type) ? "film" : isAnimated(item) ? "anime" : "serie";
-      if (kind !== "tout" && kind !== type) continue;
-      const rank = query.trim() ? match(item) : 1;
-      if (!rank) continue;
-      ids.add(item.id);
-      const date = item.date?.slice(0, 4);
-      const hasYear = !year || date === year;
-      const hasGenre = !genre || item.genres.includes(genre);
-      const hasRating = !rating || item.score >= Number(rating);
-      if (hasYear && hasRating) {
-        for (const name of item.genres) genreCounts.set(name, (genreCounts.get(name) ?? 0) + 1);
-      }
-      if (hasGenre && hasRating && date) years.add(date);
-      if (hasGenre && hasYear) {
-        for (let n = 5; n <= 9 && n <= item.score; n++) ratings.add(String(n));
-      }
-      if (hasYear && hasGenre && hasRating) matches.push({ item, rank });
-    }
-    matches.sort(({ item: a, rank: ra }, { item: b, rank: rb }) => {
-      const byScore = (b.score || 0) - (a.score || 0);
-      const byDate = (b.date || "").localeCompare(a.date || "");
-      if (sort === "az") return a.titre.localeCompare(b.titre, "fr");
-      if (sort === "recent") return byDate || byScore;
-      if (sort === "note") return byScore || byDate;
-      return rb - ra || (searchPopularity[b.id] ?? 0) - (searchPopularity[a.id] ?? 0) || byScore || byDate;
+  function hrefFor(patch: Partial<CatalogueBrowserFilters & { page: number }>) {
+    const next = { ...filters, page, ...patch };
+    const params = new URLSearchParams();
+    const q = next.q.trim();
+    if (q) params.set("q", q);
+    if (next.kind !== "tout") params.set("type", next.kind);
+    if (next.genre) params.set("genre", next.genre);
+    if (next.year) params.set("year", next.year);
+    if (next.rating) params.set("rating", next.rating);
+    if (next.sort && next.sort !== "populaire") params.set("sort", next.sort);
+    if (next.page > 1) params.set("page", String(next.page));
+    const search = params.toString();
+    return `${pathname}${search ? `?${search}` : ""}`;
+  }
+
+  function navigate(patch: Partial<CatalogueBrowserFilters & { page: number }>, scroll = false) {
+    startTransition(() => {
+      router.push(hrefFor(patch), { scroll });
     });
-    return {
-      filtered: matches.map(({ item }) => item),
-      genres: [...genreCounts.keys()].sort((a, b) => genreCounts.get(b) - genreCounts.get(a)),
-      years: [...years].sort().reverse(),
-      ratings: [...ratings],
-    };
-  }, [items, kind, query, genre, year, rating, sort, searchPopularity]);
+  }
 
+  // Recherche automatique pendant la saisie, sans recharger toute la page.
   useEffect(() => {
-    setVisible(PAGE_SIZE);
-    const url = new URL(location.href);
-    const filters = {
-      q: query.trim(),
-      type: kind === "tout" ? "" : kind,
-      genre,
-      year,
-      rating,
-      sort: sort === "populaire" ? "" : sort,
-    };
-    for (const [key, value] of Object.entries(filters)) {
-      if (value) url.searchParams.set(key, value);
-      else url.searchParams.delete(key);
-    }
-    url.searchParams.delete("lang");
-    url.searchParams.delete("page");
-    if (url.href !== location.href) window.history.replaceState(null, "", url);
-  }, [query, kind, genre, year, rating, sort]);
+    if (queryInput.trim() === filters.q.trim()) return;
+    const timer = setTimeout(() => {
+      navigate({ q: queryInput, page: 1 });
+    }, 350);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    queryInput,
+    filters.q,
+    filters.kind,
+    filters.genre,
+    filters.year,
+    filters.rating,
+    filters.sort,
+    page,
+  ]);
+
+  const clearQuery = () => {
+    setQueryInput("");
+    navigate({ q: "", page: 1 });
+  };
 
   const reset = () => {
-    setQuery("");
-    setKind("tout");
-    setGenre("");
-    setYear("");
-    setRating("");
-    setSort("populaire");
+    setQueryInput("");
+    navigate({ q: "", kind: "tout", genre: "", year: "", rating: "", sort: "populaire", page: 1 });
   };
-  const advanced = [
+
+  const advanced: Array<{
+    key: "genre" | "year" | "rating";
+    short: string;
+    icon: ReactNode;
+    label: string;
+    value: string;
+    change: (value: string) => void;
+    options: string[];
+    format: (v: string) => string;
+  }> = [
     {
+      key: "genre",
       short: "Genre",
       icon: <GridIcon className="size-4" />,
       label: "Tous les genres",
-      value: genre,
-      change: setGenre,
+      value: filters.genre,
+      change: (value) => navigate({ genre: value, page: 1 }),
       options: genres,
       format: (v: string) => v,
     },
     {
+      key: "year",
       short: "Année",
       icon: <CalendarIcon className="size-4" />,
       label: "Toutes les années",
-      value: year,
-      change: setYear,
+      value: filters.year,
+      change: (value) => navigate({ year: value, page: 1 }),
       options: years,
       format: (v: string) => v,
     },
     {
+      key: "rating",
       short: "Note",
       icon: <StarIcon className="size-4" />,
       label: "Toutes les notes",
-      value: rating,
-      change: setRating,
+      value: filters.rating,
+      change: (value) => navigate({ rating: value, page: 1 }),
       options: ratings,
       format: (v: string) => `★ ${v}/10 et plus`,
     },
   ];
   const active = advanced.filter((f) => f.value);
-  const hasFilters = Boolean(active.length || query || kind !== "tout" || sort !== "populaire");
+  const hasFilters = Boolean(
+    active.length || filters.q || filters.kind !== "tout" || filters.sort !== "populaire",
+  );
   const currentYear = new Date().getFullYear();
+  const currentPage = Math.min(page, pages);
+  const goToPage = (next: number) => {
+    const target = Math.max(1, Math.min(pages, next));
+    if (target === currentPage) return;
+    navigate({ page: target }, true);
+  };
+
   return (
-    <div className="relative mx-auto max-w-[1480px] px-4 pb-24 pt-24 sm:px-6 lg:px-10 lg:pt-28">
+    <div
+      className={
+        "relative mx-auto max-w-[1480px] px-4 pb-24 pt-24 sm:px-6 lg:px-10 lg:pt-28" +
+        (pending ? " opacity-70 transition-opacity" : "")
+      }
+      aria-busy={pending}
+    >
       <h1 className="mb-6 font-display text-4xl font-bold tracking-tight text-ink sm:text-5xl">Catalogue</h1>
+      <div className="mb-6 flex items-center gap-3 text-sm font-semibold">
+        <span className="rounded-full bg-brand px-5 py-2.5 text-white">Catalogue CornFlix</span>
+      </div>
       <section
         aria-label="Recherche et filtres"
         className="rounded-3xl border border-line bg-bg-soft shadow-xl shadow-black/10"
       >
-        <div className="relative flex items-center gap-3 border-b border-line px-4 py-4 focus-within:border-brand/70 sm:px-7 sm:py-5">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            navigate({ q: queryInput, page: 1 });
+          }}
+          className="relative flex items-center gap-3 border-b border-line px-4 py-4 focus-within:border-brand/70 sm:px-7 sm:py-5"
+        >
           <SearchIcon className="size-6 shrink-0 text-brand-2" />
           <input
             type="search"
             aria-label="Rechercher dans le catalogue"
             placeholder="Rechercher un titre…"
             maxLength={120}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            value={queryInput}
+            onChange={(event) => setQueryInput(event.target.value)}
             className="h-10 min-w-0 flex-1 bg-transparent text-lg font-semibold text-ink outline-none placeholder:text-muted/70 sm:text-2xl [&::-webkit-search-cancel-button]:hidden"
           />
-          {query && (
+          {queryInput && (
             <button
+              type="button"
               aria-label="Effacer la recherche"
-              onClick={() => setQuery("")}
+              onClick={clearQuery}
               className="grid size-9 place-items-center rounded-full bg-panel text-muted hover:bg-panel-2"
             >
               <CloseIcon className="size-5" />
             </button>
           )}
-        </div>
+        </form>
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-7">
           <div className="flex max-w-full rounded-full bg-panel p-1">
             {KINDS.map((option) => (
               <button
                 key={option.value}
-                onClick={() => setKind(option.value)}
-                aria-pressed={kind === option.value}
+                type="button"
+                onClick={() => navigate({ kind: option.value, page: 1 })}
+                aria-pressed={filters.kind === option.value}
                 className="rounded-full px-3 py-2 text-sm font-semibold text-muted transition hover:text-ink aria-pressed:bg-brand aria-pressed:text-white sm:px-6 sm:py-2.5"
               >
                 {option.label}
@@ -233,6 +240,7 @@ export function CatalogueBrowser({
           </div>
           <div className="flex items-center gap-2 max-sm:w-full">
             <button
+              type="button"
               onClick={() => setMoreFiltersOpen(!moreFiltersOpen)}
               aria-controls="catalogue-filters"
               aria-expanded={moreFiltersOpen}
@@ -261,11 +269,11 @@ export function CatalogueBrowser({
                     <path d="M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4" />
                   </svg>
                 }
-                value={sort}
-                onChange={setSort}
+                value={filters.sort}
+                onChange={(value) => navigate({ sort: value, page: 1 })}
                 options={SORTS.map((o) => ({
                   value: o.value,
-                  label: query.trim() && o.value === "populaire" ? "Pertinence" : o.label,
+                  label: filters.q.trim() && o.value === "populaire" ? "Pertinence" : o.label,
                 }))}
               />
             </div>
@@ -295,6 +303,7 @@ export function CatalogueBrowser({
           {active.map((f) => (
             <button
               key={f.label}
+              type="button"
               onClick={() => f.change("")}
               className="flex shrink-0 items-center gap-2 rounded-full bg-brand px-3 py-2 text-xs font-semibold text-white"
             >
@@ -303,12 +312,13 @@ export function CatalogueBrowser({
             </button>
           ))}
           {genres
-            .filter((name) => name !== genre)
+            .filter((name) => name !== filters.genre)
             .slice(0, 8)
             .map((name) => (
               <button
                 key={name}
-                onClick={() => setGenre(name)}
+                type="button"
+                onClick={() => navigate({ genre: name, page: 1 })}
                 className="shrink-0 rounded-full border border-line px-3.5 py-2 text-xs font-medium text-muted hover:bg-panel hover:text-ink"
               >
                 {name}
@@ -318,18 +328,19 @@ export function CatalogueBrowser({
       </section>
       <div className="mt-8 flex items-baseline justify-between gap-3">
         <h2 aria-live="polite" className="font-display text-xl font-semibold tracking-tight sm:text-2xl">
-          {filtered.length.toLocaleString("fr-FR")} titre{filtered.length > 1 ? "s" : ""}
+          {total.toLocaleString("fr-FR")} titre{total > 1 ? "s" : ""}
         </h2>
         {hasFilters && (
-          <button onClick={reset} className="text-sm font-semibold text-brand-2 hover:underline">
+          <button type="button" onClick={reset} className="text-sm font-semibold text-brand-2 hover:underline">
             Tout effacer
           </button>
         )}
       </div>
-      {!filtered.length ? (
+      {!items.length ? (
         <div className="py-16 text-center">
           <p className="font-semibold">Aucun titre ne correspond à ces critères.</p>
           <button
+            type="button"
             onClick={reset}
             className="mt-4 rounded-full bg-brand px-5 py-3 text-sm font-semibold text-white"
           >
@@ -338,11 +349,12 @@ export function CatalogueBrowser({
         </div>
       ) : (
         <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
-          {filtered.slice(0, visible).map((item) => (
+          {items.map((item, index) => (
             <li key={item.id} className="min-w-0">
-              <Link href={detailHref(item.id)} prefetch={false} className="group block" aria-label={item.titre}>
-                <PendingPage href={detailHref(item.id)} />
+              <Link href={detailHref(item.id, item.type)} prefetch={false} className="group block" aria-label={item.titre}>
+                <PendingPage href={detailHref(item.id, item.type)} />
                 <TitlePoster
+                  priority={index < 6}
                   title={item.titre}
                   poster={item.affiche}
                   year={yearOf(item)}
@@ -356,17 +368,47 @@ export function CatalogueBrowser({
           ))}
         </ul>
       )}
-      {visible < filtered.length && (
-        <div className="mt-10 flex justify-center">
+      {pages > 1 && (
+        <nav aria-label="Pagination du catalogue" className="mt-10 flex flex-wrap items-center justify-center gap-2">
+          <span className="mr-2 text-sm font-semibold text-muted">
+            Page {currentPage} sur {pages}
+          </span>
           <button
-            onClick={() => setVisible((count) => count + PAGE_SIZE)}
-            aria-label="Afficher plus de titres"
-            title="Afficher plus"
-            className="grid size-12 place-items-center rounded-full bg-brand text-white hover:bg-white hover:text-brand"
+            type="button"
+            onClick={() => goToPage(currentPage - 1)}
+            disabled={currentPage <= 1}
+            className="h-10 rounded-full border border-line bg-panel px-4 text-sm font-semibold text-ink transition hover:border-brand disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <ChevronDownIcon className="size-6" />
+            Précédent
           </button>
-        </div>
+          {Array.from({ length: pages }, (_, index) => index + 1)
+            .filter((number) => number === 1 || number === pages || Math.abs(number - currentPage) <= 2)
+            .map((number, index, list) => {
+              const previous = list[index - 1];
+              return (
+                <span key={number} className="flex items-center gap-2">
+                  {previous && number - previous > 1 && <span className="px-1 text-sm text-muted">…</span>}
+                  <button
+                    type="button"
+                    onClick={() => goToPage(number)}
+                    aria-current={number === currentPage ? "page" : undefined}
+                    aria-label={`Page ${number}`}
+                    className="grid size-10 place-items-center rounded-full text-sm font-bold transition aria-[current=page]:bg-brand aria-[current=page]:text-white hover:bg-panel"
+                  >
+                    {number}
+                  </button>
+                </span>
+              );
+            })}
+          <button
+            type="button"
+            onClick={() => goToPage(currentPage + 1)}
+            disabled={currentPage >= pages}
+            className="h-10 rounded-full border border-line bg-panel px-4 text-sm font-semibold text-ink transition hover:border-brand disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Suivant
+          </button>
+        </nav>
       )}
     </div>
   );
@@ -389,9 +431,9 @@ function FilterSlidersIcon({ className }: { className?: string }) {
       <line x1="12" y1="8" x2="12" y2="3" />
       <line x1="20" y1="21" x2="20" y2="16" />
       <line x1="20" y1="12" x2="20" y2="3" />
-      <line x1="1" y1="14" x2="7" y2="14" />
-      <line x1="9" y1="8" x2="15" y2="8" />
-      <line x1="17" y1="16" x2="23" y2="16" />
+      <line x1="2" y1="14" x2="6" y2="14" />
+      <line x1="10" y1="8" x2="14" y2="8" />
+      <line x1="18" y1="16" x2="22" y2="16" />
     </svg>
   );
 }

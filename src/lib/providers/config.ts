@@ -18,7 +18,7 @@
  */
 
 import type { WithId } from "mongodb";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 
 /** Document `sources` : un par provider. */
 export type ProviderConfigDoc = {
@@ -84,7 +84,7 @@ export async function getProviderConfigs(force = false): Promise<Map<string, Pro
   if (!force && cache && Date.now() - cache.at < CACHE_MS) return cache.configs;
   try {
     const db = await getDb();
-    const docs = await db.collection<ProviderConfigDoc>(COLLECTIONS.sources).find({}).toArray();
+    const docs = await scopedCollection<ProviderConfigDoc>(db, COLLECTIONS.accueil, KINDS.source).find({}).toArray();
     const configs = new Map<string, ProviderConfig>();
     for (const doc of docs as Array<WithId<ProviderConfigDoc>>) {
       if (doc.provider) configs.set(doc.provider, toConfig(doc));
@@ -113,7 +113,7 @@ export async function saveProviderConfig(
 ): Promise<ProviderConfig> {
   const db = await getDb();
   const now = new Date();
-  const existing = await db.collection<ProviderConfigDoc>(COLLECTIONS.sources).findOne({ provider });
+  const existing = await scopedCollection<ProviderConfigDoc>(db, COLLECTIONS.accueil, KINDS.source).findOne({ provider });
   const next: ProviderConfigDoc = {
     provider,
     enabled: patch.enabled ?? existing?.enabled ?? true,
@@ -139,7 +139,7 @@ export async function saveProviderConfig(
     updatedAt: now,
     updatedBy,
   };
-  await db.collection<ProviderConfigDoc>(COLLECTIONS.sources).updateOne(
+  await scopedCollection<ProviderConfigDoc>(db, COLLECTIONS.accueil, KINDS.source).updateOne(
     { provider },
     { $set: next },
     { upsert: true },

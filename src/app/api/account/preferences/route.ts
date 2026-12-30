@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { normalizePreferences } from "@/lib/preferences";
 
 type Payload = { preferences?: unknown };
@@ -20,8 +20,7 @@ export async function PATCH(request: Request) {
   const preferences = normalizePreferences(body.preferences);
 
   const db = await getDb();
-  await db
-    .collection<UserDoc>(COLLECTIONS.users)
+  await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user)
     .updateOne(
       { _id: new ObjectId(session.id) },
       { $set: { preferences, updatedAt: new Date() } },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
 import {
   MAX_HOME_ITEMS,
   MAX_HOME_SHELVES,
@@ -177,18 +178,23 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
   }
 
   return (
-    <fieldset disabled={busy} className="min-w-0">
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <h2 className="mr-auto text-2xl font-bold">Personnaliser l’accueil</h2>
-        <span role="status" className="text-sm text-muted">
-          {message}
-        </span>
-        <button className={button} onClick={publish}>
-          Publier
-        </button>
+    <fieldset disabled={busy} className="min-w-0 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] border border-line bg-panel/55 px-5 py-4 sm:px-6">
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-brand-2">Édition</p>
+          <h2 className="mt-1 text-lg font-black text-white">Mise en page de l’accueil</h2>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <span role="status" className="text-xs text-muted">
+            {message}
+          </span>
+          <button className={cn(button, "inline-flex h-10 items-center shadow-lg shadow-brand/20 transition hover:brightness-110")} onClick={publish}>
+            Publier les modifications
+          </button>
+        </div>
       </div>
       <div className="grid items-start gap-5 lg:grid-cols-[300px_1fr]">
-        <div className="grid min-w-0 gap-2 rounded-2xl border border-line bg-panel p-4">
+        <div className="grid min-w-0 gap-2 rounded-[28px] border border-line bg-panel/70 p-4">
           <button
             onClick={() => select(-1)}
             aria-pressed={active === -1}
@@ -289,7 +295,7 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
             + Ajouter une sélection
           </button>
         </div>
-        <div className="min-w-0 space-y-4 rounded-2xl border border-line bg-panel p-5">
+        <div className="min-w-0 space-y-4 rounded-[28px] border border-line bg-panel/55 p-5 sm:p-6">
           {activeSection ? (
             <>
               {shelf ? (
@@ -384,7 +390,7 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
               <input
                 type="search"
                 className={input}
-                placeholder="Rechercher un film, une série ou un animé…"
+                placeholder="Rechercher un film, une série, un anime ou un manga…"
                 aria-label="Rechercher dans le catalogue"
                 value={query}
                 onChange={(e) => search(e.target.value)}

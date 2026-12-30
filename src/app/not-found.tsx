@@ -13,7 +13,7 @@ export default function NotFound() {
       </h1>
       <p className="mt-3 text-sm leading-relaxed text-muted">
         La page que vous cherchez a peut-être changé. Retournez a l'accueil pour
-        retrouver votre animé.
+        retrouver votre anime.
       </p>
       <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
         <Link

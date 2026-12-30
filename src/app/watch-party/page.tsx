@@ -21,7 +21,7 @@ export default async function WatchPartyPage({ searchParams }: {
     const anime = await getAnimeDetail(title);
     if (anime) {
       const first = firstPlayable(anime);
-      redirect(first ? `${watchHref(anime.id, first.season.slug, first.episode.number)}?partyCreate=1` : detailHref(anime.id));
+      redirect(first ? `${watchHref(anime.id, first.season.slug, first.episode.number, undefined, anime.type)}?partyCreate=1` : detailHref(anime.id, anime.type));
     }
   }
 
@@ -30,7 +30,7 @@ export default async function WatchPartyPage({ searchParams }: {
       <header className="mb-7 flex flex-wrap items-end justify-between gap-5">
         <div>
           <h1 className="page-title text-4xl text-ink sm:text-5xl lg:text-6xl">Watch Party</h1>
-          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-base">Regardez vos films, séries et animés avec vos amis. La lecture, les pauses et les épisodes sont synchronisés pour tout le salon.</p>
+          <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-base">Regardez vos films, séries et animes avec vos amis. La lecture, les pauses et les épisodes sont synchronisés pour tout le salon.</p>
         </div>
       </header>
 
@@ -77,7 +77,7 @@ async function PartyRecommendations({ signedIn }: { signedIn: boolean }) {
     <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
       {entries.map((item) => (
         <li key={item.id}>
-          <PartyStartLink animeId={item.id} href={signedIn ? `/watch-party?title=${encodeURIComponent(item.id)}` : detailHref(item.id)}
+          <PartyStartLink animeId={item.id} href={signedIn ? `/watch-party?title=${encodeURIComponent(item.id)}` : detailHref(item.id, item.type)}
             className="group block rounded-xl focus-visible:outline">
             <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel">
               <PosterImage src={item.affiche} alt="" className="size-full object-cover transition duration-300 group-hover:scale-105" />

@@ -196,7 +196,9 @@ export async function extractWebflixStreams(context: ProviderContext): Promise<P
   const candidates: Array<{ seasonNumber: number; episodeNumber: number }> = [];
   const directSeason = serie.seasons.find((entry) => Number(entry.season_number) === season);
   if (directSeason) candidates.push({ seasonNumber: season, episodeNumber: episode });
-  if (absolute !== null) candidates.push({ seasonNumber: 1, episodeNumber: absolute });
+  // Numérotation absolue uniquement quand la saison TMDB n'existe pas chez
+  // Webflix : sinon on risquait de servir un autre épisode via la saison 1.
+  if (!directSeason && absolute !== null) candidates.push({ seasonNumber: 1, episodeNumber: absolute });
 
   const streams: ProviderStream[] = [];
   const seen = new Set<string>();

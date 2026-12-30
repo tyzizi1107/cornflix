@@ -3,7 +3,7 @@ import { LibraryView } from "@/components/library-view";
 
 export const metadata: Metadata = {
   title: "Ma liste · CornFlix",
-  description: "Retrouvez vos films, séries et animés enregistrés sur CornFlix.",
+  description: "Retrouvez vos films, séries et animes enregistrés sur CornFlix.",
 };
 
 export default function MyListPage() {

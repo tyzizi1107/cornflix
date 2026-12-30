@@ -13,7 +13,7 @@ export async function GET() {
       calendrierVersApi(days, todayIndex, week),
       {
         headers: {
-          "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=600",
+          "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
         },
       },
     );

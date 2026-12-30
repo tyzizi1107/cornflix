@@ -1,6 +1,6 @@
 import type { WithId } from "mongodb";
 import type { Announcement, AnnouncementDoc, AnnouncementLevel } from "./db-types";
-import { COLLECTIONS, getDb } from "./mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 
 const LEVELS: AnnouncementLevel[] = ["info", "success", "warning", "critical"];
 
@@ -9,6 +9,7 @@ export function toAnnouncement(doc: WithId<AnnouncementDoc>): Announcement {
     id: doc._id.toString(),
     titre: doc.titre ?? (doc as typeof doc & { title?: string }).title ?? "",
     body: doc.body,
+    images: (doc.images ?? []).map(({id,name,width,height,size}) => ({id,name,width,height,size,url:`/api/annonces/${doc._id}/images/${id}`})),
     level: LEVELS.includes(doc.level) ? doc.level : "info",
     active: Boolean(doc.active),
     pinned: Boolean(doc.pinned),
@@ -24,15 +25,14 @@ export function toAnnouncement(doc: WithId<AnnouncementDoc>): Announcement {
 export async function getActiveAnnouncements(): Promise<Announcement[]> {
   const db = await getDb();
   const now = new Date();
-  const docs = await db
-    .collection<AnnouncementDoc>(COLLECTIONS.announcements)
+  const docs = await scopedCollection<AnnouncementDoc>(db, COLLECTIONS.accueil, KINDS.annonce)
     .find({
       active: true,
       $and: [
         { $or: [{ startsAt: null }, { startsAt: { $exists: false } }, { startsAt: { $lte: now } }] },
         { $or: [{ endsAt: null }, { endsAt: { $exists: false } }, { endsAt: { $gte: now } }] },
       ],
-    })
+    }, { projection: { "images.data": 0 } })
     .sort({ pinned: -1, createdAt: -1 })
     .limit(20)
     .toArray();
@@ -42,9 +42,8 @@ export async function getActiveAnnouncements(): Promise<Announcement[]> {
 
 export async function getAllAnnouncements(): Promise<Announcement[]> {
   const db = await getDb();
-  const docs = await db
-    .collection<AnnouncementDoc>(COLLECTIONS.announcements)
-    .find({})
+  const docs = await scopedCollection<AnnouncementDoc>(db, COLLECTIONS.accueil, KINDS.annonce)
+    .find({}, { projection: { "images.data": 0 } })
     .sort({ pinned: -1, createdAt: -1 })
     .toArray();
   return docs.map(toAnnouncement);

@@ -10,14 +10,14 @@ import { cn, padEpisode } from "@/lib/utils";
 
 type Props = {
   animeId: string;
+  animeType?: string;
   seasons: AnimeSeason[];
   activeSeasonSlug: string;
   activeEpisode: number;
   language: AnimeLanguage;
-  fallbackPoster: string | null;
 };
 
-export function WatchEpisodeStrip({ animeId, seasons, activeSeasonSlug, activeEpisode, language, fallbackPoster }: Props) {
+export function WatchEpisodeStrip({ animeId, animeType, seasons, activeSeasonSlug, activeEpisode, language }: Props) {
   const [seasonSlug, setSeasonSlug] = useState(activeSeasonSlug);
   const { user } = useAuth();
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
@@ -55,7 +55,7 @@ export function WatchEpisodeStrip({ animeId, seasons, activeSeasonSlug, activeEp
       <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 sm:mx-0 sm:gap-4 sm:px-0">
         {activeSeason.episodes.map((episode) => {
           const playable = language === "vf" ? episode.vf.length > 0 || episode.availableLanguages?.includes("vf") : episode.vo.length > 0 || episode.availableLanguages?.includes("vostfr");
-          const href = watchHref(animeId, activeSeason.slug, episode.number, playable ? language : (episode.vo.length > 0 ? "vostfr" : "vf"));
+          const href = watchHref(animeId, activeSeason.slug, episode.number, playable ? language : (episode.vo.length > 0 ? "vostfr" : "vf"), animeType);
           const image = episode.still;
           const isCurrent = activeSeason.slug === activeSeasonSlug && episode.number === activeEpisode;
           const card = (

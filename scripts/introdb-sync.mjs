@@ -1,106 +1,216 @@
 /**
- * Remplit la base locale des repères IntroDB pour TOUT le catalogue Miaw.
+ * Remplit les repères d'ouverture / générique (IntroDB) pour chaque épisode
+ * du catalogue, après l'import TMDB. Relançable : un titre déjà traité porte
+ * `introdbSyncedAt` dans la collection `catalogue` et n'est pas refait.
  *
- * Pour chaque fiche : tmdbId → IMDb (API TMDB), puis
- * `api.introdb.app/segments?imdb_id=…&season=1&episode=1` (une seule requête
- * par série : IntroDB mémorise des repères par épisode, le lecteur redemandera
- * l'épisode exact et le cache local gardera la réponse).
- *
- * Mesuré sur 40 fiches au hasard : 29 ont des repères (21 une ouverture,
- * 22 un générique de fin). Les autres n'ont simplement pas encore été annotés.
- *
- *   node scripts/introdb-sync.mjs [--limit 500] [--concurrency 6]
+ *   npm run introdb:sync
+ *   npm run introdb:sync -- --limit=5
+ *   npm run introdb:sync -- --id=tv-217512
  */
-
 import { MongoClient } from "mongodb";
+import { pathToFileURL } from "node:url";
 
-const UA = "CornFlix/1.0 (+introdb-sync)";
-const TMDB_KEY = process.env.TMDB_API_KEY;
-const MONGO = process.env.MONGODB_URI;
-const DB = process.env.MONGODB_DB || "animevision";
-const args = process.argv.slice(2);
-const limitAt = args.indexOf("--limit");
-const LIMIT = limitAt >= 0 ? Number(args[limitAt + 1]) : 0;
-const concAt = args.indexOf("--concurrency");
-const CONCURRENCY = concAt >= 0 ? Number(args[concAt + 1]) : 6;
+const DB_NAME = process.env.MONGODB_DB?.trim() || "animevision";
+const TMDB_KEY = process.env.TMDB_API_KEY?.trim();
+const ENDPOINTS = ["https://api.introdb.app/segments", "https://theintrodb.org/api/v1/segments"];
+const STATE_ID = "introdb-sync";
+const EPISODE_CONCURRENCY = 3;
+const TITLE_CONCURRENCY = 4;
+const TITLE_BATCH = 48;
+const EMPTY = { intro: null, outro: null, recap: null, noIntro: false, noOutro: false };
+const hasSegments = (s) => Boolean(s && (s.intro || s.outro || s.recap || s.noIntro || s.noOutro));
 
-if (!TMDB_KEY || !MONGO) {
-  console.error("TMDB_API_KEY et MONGODB_URI sont requis (voir .env.local).");
-  process.exit(1);
+function range(segment) {
+  const start = Number(segment?.start_sec);
+  const end = Number(segment?.end_sec);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+function normalize(raw) {
+  return {
+    intro: range(raw?.intro ?? null),
+    outro: range(raw?.outro ?? null),
+    recap: range(raw?.recap ?? null),
+    noIntro: Boolean(raw?.no_intro),
+    noOutro: Boolean(raw?.no_outro),
+  };
 }
 
-const client = new MongoClient(MONGO);
-await client.connect();
-const db = client.db(DB);
-// Source du catalogue : le sitemap Miaw (`miawCatalogue`, une ligne par fiche,
-// avec `kind` et `slug`). Le plan par tris n'a jamais été persisté ; le sitemap,
-// lui, couvre toutes les pages jouables (28 638 fiches mesurées).
-const plan = await db.collection("miawCatalogue").find({ slug: { $type: "string" } }).toArray();
-// Les fiches qui ont déjà des repères ne sont pas redemandées.
-const known = new Set((await db.collection("introdb").find({}).project({ _id: 1 }).toArray()).map((doc) => doc._id));
-// Une fiche déjà annotée n'est jamais redemandée : le script reprend où il
-// s'est arrêté, ce qui permet de le relancer (ou de le faire tourner par lots).
-const doneKeys = new Set(
-  (await db.collection("introdb").find({}).project({ tmdbId: 1 }).toArray())
-    .map((doc) => String(doc.tmdbId ?? "")),
-);
-const pending = plan.filter((entry) => {
-  const slug = String(entry.slug ?? "");
-  return !doneKeys.has(`slug:${slug}`);
-});
-const todo = LIMIT ? pending.slice(0, LIMIT) : pending;
-console.log(`sitemap: ${plan.length} fiches | reperes en base: ${known.size} | a traiter: ${todo.length}`);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-let done = 0, filled = 0, index = 0;
-async function worker() {
-  while (index < todo.length) {
-    const entry = todo[index++];
-    const mediaType = entry.kind === "movie" ? "movie" : "tv";
-    // Le slug Miaw n'est pas un id TMDB : on le résout par la recherche du site
-    // (`/api/search?q=<titre>`, dont l'`id` EST le tmdbId).
-    const query = decodeURIComponent(String(entry.slug).replace(/-/g, " "));
-    const search = await (await fetch(`https://miaw.tv/api/search?q=${encodeURIComponent(query)}`, { headers: { "User-Agent": UA } })).json();
-    const titles = search?.data?.titles ?? search?.results ?? (Array.isArray(search) ? search : []);
-    const hit = titles.find((item) => item.slug === entry.slug) ?? titles[0];
-    const tmdbId = Number(hit?.id);
-    if (!Number.isFinite(tmdbId) || tmdbId <= 0) { done += 1; continue; }
+async function tmdbGet(path, params = {}) {
+  if (!TMDB_KEY) throw new Error("TMDB_API_KEY manquant.");
+  const search = new URLSearchParams({ api_key: TMDB_KEY, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
     try {
-      const ext = await (await fetch(`https://api.themoviedb.org/3/${mediaType}/${tmdbId}/external_ids?api_key=${TMDB_KEY}`)).json();
-      if (ext?.imdb_id) {
-        const q = mediaType === "movie" ? `imdb_id=${ext.imdb_id}&is_movie=true` : `imdb_id=${ext.imdb_id}&season=1&episode=1`;
-        const r = await (await fetch(`https://api.introdb.app/segments?${q}`, { headers: { "User-Agent": UA } })).json();
-        const segments = {
-          intro: r.intro ? { start: r.intro.start_sec, end: r.intro.end_sec } : null,
-          outro: r.outro ? { start: r.outro.start_sec, end: r.outro.end_sec } : null,
-          recap: r.recap ? { start: r.recap.start_sec, end: r.recap.end_sec } : null,
-          noIntro: Boolean(r.no_intro),
-          noOutro: Boolean(r.no_outro),
-        };
-        if (segments.intro || segments.outro || segments.recap) filled += 1;
-        const key = mediaType === "movie" ? `m:${ext.imdb_id}` : `t:${ext.imdb_id}:1:1`;
-        await db.collection("introdb").updateOne(
-          { _id: key },
-          { $set: { segments, imdbId: ext.imdb_id, tmdbId, slug: entry.slug, updated: new Date() } },
-          { upsert: true },
-        );
-        // Une ligne par SÉRIE (`t:tt…`), celle que le lecteur consulte pour
-        // n'importe quel épisode : sans elle, chaque lecture d'épisode relançait
-        // une requête IntroDB.
-        if (mediaType !== "movie") {
-          await db.collection("introdb").updateOne(
-            { _id: `t:${ext.imdb_id}` },
-            { $set: { segments, imdbId: ext.imdb_id, tmdbId, slug: entry.slug, series: true, updated: new Date() } },
-            { upsert: true },
-          );
+      const response = await fetch(`https://api.themoviedb.org/3${path}?${search}`, { signal: AbortSignal.timeout(15000) });
+      if (response.status === 404) return null;
+      if (response.status === 429 || response.status >= 500) { await sleep(600 * attempt); continue; }
+      if (!response.ok) return null;
+      return await response.json();
+    } catch {
+      await sleep(400 * attempt);
+    }
+  }
+  throw new Error("TMDB indisponible");
+}
+
+/** `undefined` = erreur réseau (à ne pas mémoriser), sinon segments (vides si rien à sauter). */
+async function fetchSegments(imdbId, { isMovie, season, episode }) {
+  const query = isMovie
+    ? `imdb_id=${imdbId}&is_movie=true`
+    : `imdb_id=${imdbId}&season=${season}&episode=${episode}`;
+  for (const endpoint of ENDPOINTS) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const response = await fetch(`${endpoint}?${query}`, {
+          headers: { Accept: "application/json", "User-Agent": "CornFlix/1.0" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (response.status === 404) return EMPTY;
+        if (!response.ok) { if (response.status >= 500 || response.status === 429) { await sleep(300 * attempt); continue; } break; }
+        return normalize(await response.json());
+      } catch {
+        await sleep(300 * attempt);
+      }
+    }
+  }
+  return undefined;
+}
+
+async function mapLimit(items, limit, worker) {
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      await worker(items[index]);
+    }
+  });
+  await Promise.all(runners);
+}
+
+export async function syncIntrodb({ limitTitles = 0, onlyId = "", log = console.log } = {}) {
+  if (!process.env.MONGODB_URI) throw new Error("MONGODB_URI manquant.");
+  const client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
+  await client.connect();
+  const db = client.db(DB_NAME);
+  const catalogue = db.collection("catalogue");
+  const introdb = db.collection("catalogue");
+  const stateCol = db.collection("accueil");
+  const stats = { titles: 0, episodes: 0, stored: 0, empty: 0, errors: 0, noImdb: 0, movies: 0, series: 0 };
+  try {
+    await stateCol.updateOne(
+      { _id: STATE_ID },
+      { $set: { kind: "veille", running: true, startedAt: new Date(), updatedAt: new Date() }, $setOnInsert: { titlesDone: 0, episodesDone: 0 } },
+      { upsert: true },
+    );
+
+    async function processTitle(doc) {
+      const mediaType = doc.mediaType === "movie" || /^movie-/i.test(doc.id ?? "") || /^film$/i.test(String(doc.format ?? "")) ? "movie" : "tv";
+      let episodesForTitle = 0;
+      let titleErrors = 0;
+      try {
+        let imdbId = typeof doc.imdbId === "string" && /^tt\d+$/.test(doc.imdbId) ? doc.imdbId : null;
+        let seasons = [];
+        if (!imdbId || mediaType !== "movie") {
+          const detail = await tmdbGet(`/${mediaType}/${doc.tmdbId}`, { language: "fr-FR", append_to_response: "external_ids" });
+          imdbId = detail?.external_ids?.imdb_id ?? (typeof detail?.imdb_id === "string" ? detail.imdb_id : null);
+          if (mediaType !== "movie") seasons = (Array.isArray(detail?.seasons) ? detail.seasons : [])
+            .filter((season) => season && Number(season.season_number) > 0 && Number(season.episode_count) > 0)
+            .map((season) => ({ number: Number(season.season_number), count: Number(season.episode_count) }));
+        }
+        if (!imdbId || !/^tt\d+$/.test(imdbId)) {
+          stats.noImdb += 1;
+          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbStatus: "no-imdb" } });
+        } else {
+          if (mediaType === "movie") {
+            stats.movies += 1;
+            const segments = await fetchSegments(imdbId, { isMovie: true });
+            if (segments === undefined) { titleErrors += 1; stats.errors += 1; }
+            else if (hasSegments(segments)) {
+              await introdb.updateOne({ _id: `m:${imdbId}` }, { $set: { kind: "introdb", segments, updated: new Date(), tmdbId: doc.tmdbId, title: doc.title ?? null } }, { upsert: true });
+              stats.stored += 1;
+            } else stats.empty += 1;
+            episodesForTitle = 1;
+          } else {
+            stats.series += 1;
+            for (const season of seasons) {
+              const episodes = Array.from({ length: season.count }, (_, index) => index + 1);
+              await mapLimit(episodes, EPISODE_CONCURRENCY, async (episode) => {
+                const segments = await fetchSegments(imdbId, { isMovie: false, season: season.number, episode });
+                episodesForTitle += 1;
+                stats.episodes += 1;
+                if (segments === undefined) { titleErrors += 1; stats.errors += 1; return; }
+                if (!hasSegments(segments)) { stats.empty += 1; return; }
+                await introdb.updateOne(
+                  { _id: `t:${imdbId}:${season.number}:${episode}` },
+                  { $set: { kind: "introdb", segments, updated: new Date(), tmdbId: doc.tmdbId, title: doc.title ?? null, season: season.number, episode } },
+                  { upsert: true },
+                );
+                stats.stored += 1;
+              });
+            }
+          }
+          await catalogue.updateOne({ _id: doc._id }, {
+            $set: {
+              introdbSyncedAt: new Date(),
+              introdbStatus: titleErrors > 0 ? "done-with-errors" : "done",
+              introdbImdbId: imdbId,
+              introdbEpisodes: episodesForTitle,
+            },
+          });
+        }
+      } catch (error) {
+        stats.errors += 1;
+        const message = error instanceof Error ? error.message : String(error);
+        log(`erreur ${doc.id} (${doc.title}): ${message}`);
+        if (/indisponible|fetch|timeout|abort|network/i.test(message)) {
+          // Erreur réseau passagère : le titre sera retenté au prochain passage.
+          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbStatus: "retry-later" } });
+        } else {
+          await catalogue.updateOne({ _id: doc._id }, { $set: { introdbSyncedAt: new Date(), introdbStatus: "error" } });
         }
       }
-    } catch {
-      // On continue : une fiche en échec ne doit pas arrêter le lot.
+      stats.titles += 1;
+      await stateCol.updateOne({ _id: STATE_ID }, {
+        $set: { kind: "veille", running: true, updatedAt: new Date(), lastTitle: doc.title ?? doc.id, lastTitleId: doc.id },
+        $inc: { titlesDone: 1, episodesDone: episodesForTitle },
+      });
+      if (stats.titles <= 5 || stats.titles % 50 === 0) {
+        log(`[introdb] ${stats.titles} titre(s) · ${stats.episodes} épisode(s) · ${stats.stored} repère(s) en base · ${stats.errors} erreur(s) · dernier: ${doc.title ?? doc.id}`);
+      }
     }
-    done += 1;
-    if (done % 100 === 0) console.log(`${done}/${todo.length} · repères trouvés: ${filled}`);
+
+    // Les titres laissés en attente par une panne réseau redeviennent éligibles.
+    await catalogue.updateMany({ kind: "anime", introdbStatus: "retry-later" }, { $unset: { introdbStatus: 1 } });
+    for (;;) {
+      if (limitTitles && stats.titles >= limitTitles) break;
+      const size = limitTitles ? Math.min(TITLE_BATCH, limitTitles - stats.titles) : TITLE_BATCH;
+      const docs = await catalogue.find(
+        { kind: "anime", tmdbId: { $gt: 0 }, introdbSyncedAt: { $exists: false }, introdbStatus: { $ne: "retry-later" }, ...(onlyId ? { id: onlyId } : {}) },
+        { sort: { _id: 1 }, limit: size },
+      ).toArray();
+      if (!docs.length) break;
+      await mapLimit(docs, TITLE_CONCURRENCY, processTitle);
+    }
+    return stats;
+  } finally {
+    await stateCol.updateOne({ _id: STATE_ID }, { $set: { kind: "veille", running: false, updatedAt: new Date(), finishedAt: new Date(), lastStats: stats } }).catch(() => undefined);
+    await client.close();
   }
 }
-await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-console.log(`terminé : ${done} fiches vues, ${filled} avec des repères.`);
-await client.close();
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  const limitArg = process.argv.find((arg) => arg.startsWith("--limit="));
+  const limitTitles = limitArg ? Number.parseInt(limitArg.split("=")[1], 10) || 0 : 0;
+  const idArg = process.argv.find((arg) => arg.startsWith("--id="));
+  const onlyId = idArg ? idArg.slice("--id=".length) : "";
+  syncIntrodb({ limitTitles, onlyId }).then((stats) => {
+    console.log("[introdb] terminé:", JSON.stringify(stats));
+  }).catch((error) => {
+    console.error("[introdb] échec:", error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}

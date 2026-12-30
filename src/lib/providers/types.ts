@@ -163,16 +163,8 @@ export type ProviderResult = {
   durationMs: number;
 };
 
-import { BASE_HEADERS, BROWSER_UA } from "./constants";
+import { BASE_HEADERS } from "./constants";
 import { impersonateRequest } from "../impersonate";
-import { AsyncLocalStorage } from "node:async_hooks";
-
-/** Observations réseau de la recherche courante, isolées des autres recherches. */
-export const providerHttpDiagnostics = new AsyncLocalStorage<Record<string, number>>();
-function recordHttpOutcome(outcome: string) {
-  const counts = providerHttpDiagnostics.getStore();
-  if (counts) counts[outcome] = (counts[outcome] ?? 0) + 1;
-}
 
 export { BASE_HEADERS, BROWSER_UA } from "./constants";
 
@@ -329,10 +321,7 @@ export async function fetchText(
     };
     if (hostRequiresImpersonation(url)) {
       const relayed = await relay();
-      if (relayed) {
-        recordHttpOutcome(`HTTP_${relayed.status}`);
-        return relayed;
-      }
+      if (relayed) return relayed;
     }
     const response = await fetch(url, {
       ...rest,
@@ -348,12 +337,8 @@ export async function fetchText(
     const body = await response.text();
     if (IMPERSONATE_STATUSES.has(response.status)) {
       const relayed = await relay();
-      if (relayed) {
-        recordHttpOutcome(`HTTP_${relayed.status}`);
-        return relayed;
-      }
+      if (relayed) return relayed;
     }
-    recordHttpOutcome(`HTTP_${response.status}`);
     return {
       ok: response.ok,
       status: response.status,
@@ -361,11 +346,7 @@ export async function fetchText(
       url: response.url || url,
       location: response.headers.get("location"),
     };
-  } catch (error) {
-    const cause = error instanceof Error ? error.cause : undefined;
-    const code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";
-    const knownCodes = /^(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT)$/;
-    recordHttpOutcome(timeout.aborted ? "TIMEOUT" : signal.aborted ? "ABORTED" : knownCodes.test(code) ? code : "NETWORK_ERROR");
+  } catch {
     return null;
   }
 }

@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 
-import { CatalogueBrowser, type CatalogueBrowserItem } from "@/components/catalogue-browser";
-import { catalogueBrowserData } from "@/lib/animes";
+import { CatalogueBrowser } from "@/components/catalogue-browser";
+import {
+  queryCatalogueBrowser,
+  type CatalogueKindFilter,
+  type CatalogueSortParam,
+} from "@/lib/catalogue-query";
 
 export const metadata: Metadata = {
   title: "CornFlix",
@@ -11,6 +15,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 type SearchParams = {
+  source?: string;
   q?: string;
   genre?: string;
   year?: string;
@@ -20,42 +25,45 @@ type SearchParams = {
   type?: string;
 };
 
+const KINDS: CatalogueKindFilter[] = ["tout", "film", "serie", "anime"];
+const SORTS: CatalogueSortParam[] = ["populaire", "note", "recent", "az"];
+const RATINGS = ["5", "6", "7", "8", "9"];
+
 /**
  * Le catalogue.
  *
- * La page ne lit que la liste du plan Miaw (mémorisée côté serveur) et passe
- * tout au navigateur : tri, recherche par titre et filtre par genre s'y font
- * instantanément, et l'adresse garde les filtres (`?q=`, `?genre=`, `?sort=`,
- * `?page=`) sans rechargement.
+ * Chaque page demande seulement ses 30 titres à MongoDB. La recherche, les
+ * filtres, le tri et le numéro de page restent dans l'adresse (`?q=`, `?type=`,
+ * `?genre=`, `?year=`, `?rating=`, `?sort=`, `?page=`), comme sur Miaw.
  */
 export default async function CataloguePage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;
-  const { items } = await catalogueBrowserData(params.q ?? "");
-  // `?type=` garde le filtre de type dans l'adresse (liens partagés).
-  const initialKind = (["tout", "film", "serie", "anime"] as const).includes((params.type ?? "tout") as "tout")
-    ? ((params.type ?? "tout") as "tout" | "film" | "serie" | "anime")
+  const kind = KINDS.includes((params.type ?? "tout") as CatalogueKindFilter)
+    ? ((params.type ?? "tout") as CatalogueKindFilter)
     : "tout";
+  const sort = SORTS.includes((params.sort ?? "populaire") as CatalogueSortParam)
+    ? ((params.sort ?? "populaire") as CatalogueSortParam)
+    : "populaire";
+  const year = /^\d{4}$/.test(params.year ?? "") ? params.year! : "";
+  const rating = RATINGS.includes(params.rating ?? "") ? params.rating! : "";
+  const page = /^\d+$/.test(params.page ?? "") ? Math.max(1, Number(params.page)) : 1;
+  const q = (params.q ?? "").trim().slice(0, 120);
+  const genre = params.genre ?? "";
+
+  const data = await queryCatalogueBrowser({ q, kind, genre, year, rating, sort, page });
 
   return (
     <main className="relative isolate min-h-screen">
       <CatalogueBrowser
-        key={JSON.stringify([params.q, params.genre, params.year, params.type, params.sort, params.rating])}
-        initialYear={/^\d{4}$/.test(params.year ?? "") ? params.year : ""}
-        items={items.map((item): CatalogueBrowserItem => ({
-          id: item.id,
-          titre: item.titre,
-          autresNoms: item.autresNoms,
-          type: item.type,
-          affiche: item.affiche,
-          genres: item.genres,
-          date: item.date,
-          score: item.score,
-        }))}
-        initialRating={["5", "6", "7", "8", "9"].includes(params.rating ?? "") ? params.rating : ""}
-        initialQuery={params.q ?? ""}
-        initialGenre={params.genre ?? ""}
-        initialKind={initialKind}
-        initialSort={params.sort ?? "populaire"}
+        items={data.items}
+        total={data.total}
+        page={data.page}
+        pages={data.pages}
+        pageSize={data.pageSize}
+        filters={{ q, kind, genre, year, rating, sort }}
+        genres={data.genres}
+        years={data.years}
+        ratings={data.ratings}
       />
     </main>
   );

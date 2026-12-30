@@ -11,7 +11,7 @@ function shortCache<T>(load: (id: string) => Promise<T>) {
     const entry = { until: Date.now() + 90_000, work, ready: false };
     values.set(id, entry);
     const forget = () => { if (values.get(id)?.work === work) values.delete(id); };
-    work.then(value => { if (!value) return forget(); entry.ready = true; }, forget);
+    work.then(value => { if (!value) return forget(); entry.ready = true; entry.until = Date.now() + 90_000; }, forget);
     if (values.size > 24) values.delete(values.keys().next().value!);
     return work;
   };

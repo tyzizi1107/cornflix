@@ -16,12 +16,13 @@ import { PendingPage } from "./pending-page";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { HomeIcon, SearchIcon, GridIcon, BookOpenIcon, CalendarIcon } from "@/components/icons";
 
 const MOBILE_ITEMS = [
-  { href: "/", label: "Accueil" },
-  { href: "/catalogue", label: "Catalogue" },
-  { href: "/mangas", label: "Mangas" },
-  { href: "/calendrier", label: "Calendrier" },
+  { href: "/", label: "Accueil", icon: HomeIcon },
+  { href: "/catalogue", label: "Catalogue", icon: GridIcon },
+  { href: "/mangas", label: "Mangas", icon: BookOpenIcon },
+  { href: "/calendrier", label: "Calendrier", icon: CalendarIcon },
 ] as const;
 
 export function MobileNav() {
@@ -88,6 +89,7 @@ export function MobileNav() {
           >
             <ul className="divide-y divide-line">
               {MOBILE_ITEMS.map((item) => {
+                const Icon = item.icon;
                 const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
                 return (
                   <li key={item.href}>
@@ -100,7 +102,7 @@ export function MobileNav() {
                         active ? "font-semibold text-white" : "font-medium text-muted hover:text-white",
                       )}
                     >
-                      {item.label}
+                      <span className="flex items-center gap-3"><Icon aria-hidden="true" className="h-5 w-5 shrink-0" />{item.label}</span>
                       <PendingPage href={item.href} />
                       {active && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-brand" />}
                     </Link>
@@ -118,7 +120,7 @@ export function MobileNav() {
                   }}
                   className="flex w-full items-center justify-between py-3.5 text-left text-[15px] font-medium text-muted transition hover:text-white"
                 >
-                  Recherche
+                  <span className="flex items-center gap-3"><SearchIcon aria-hidden="true" className="h-5 w-5 shrink-0" />Recherche</span>
                 </button>
               </li>
             </ul>

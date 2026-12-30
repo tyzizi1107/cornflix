@@ -9,9 +9,10 @@ type Props = {
   score: number | null;
   started?: boolean;
   fresh?: boolean;
+  priority?: boolean;
 };
 
-export function TitlePoster({ title, poster, type, year, score, started, fresh }: Props) {
+export function TitlePoster({ title, poster, type, year, score, started, fresh, priority }: Props) {
   const src =
     poster?.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/original\//, "https://image.tmdb.org/t/p/w500/") ?? null;
   return (
@@ -20,6 +21,8 @@ export function TitlePoster({ title, poster, type, year, score, started, fresh }
         <PosterImage
           src={src}
           alt={title}
+          priority={priority}
+          sizes="(max-width: 640px) 46vw, (max-width: 900px) 30vw, (max-width: 1280px) 22vw, 240px"
           className="motion-safe:transition-transform motion-safe:duration-300 group-hover:scale-105"
         />
         {(started || fresh) && (

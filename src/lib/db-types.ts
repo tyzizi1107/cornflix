@@ -1,4 +1,4 @@
-import type { ObjectId } from "mongodb";
+import type { Binary, ObjectId } from "mongodb";
 import type { MangaProgressEntry } from "./manga-progress";
 import type { Preferences } from "./preferences";
 
@@ -58,6 +58,17 @@ export type IpBlockDoc = {
 
 export type AnnouncementLevel = "info" | "success" | "warning" | "critical";
 
+export type AnnouncementImageDoc = {
+  id: string;
+  name: string;
+  mime: "image/webp";
+  data: Binary;
+  width: number;
+  height: number;
+  size: number;
+};
+export type AnnouncementImage = Omit<AnnouncementImageDoc, "data" | "mime"> & { url: string };
+
 export type AnnouncementDoc = {
   _id?: ObjectId;
   titre: string;
@@ -72,6 +83,7 @@ export type AnnouncementDoc = {
   createdAt: Date;
   updatedAt: Date;
   createdBy?: string;
+  images?: AnnouncementImageDoc[];
 };
 
 export type SafeUser = {
@@ -88,6 +100,7 @@ export type Announcement = {
   id: string;
   titre: string;
   body: string;
+  images?: AnnouncementImage[];
   level: AnnouncementLevel;
   active: boolean;
   pinned: boolean;

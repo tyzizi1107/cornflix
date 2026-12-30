@@ -56,7 +56,8 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
     >
       <AnimeDetailHero
         animeId={anime.id}
-        featuredHref={detailHref(anime.id)}
+        animeType={anime.type}
+        featuredHref={detailHref(anime.id, anime.type)}
         titre={anime.titre}
         logo={anime.logo}
         synopsis={anime.synopsis}
@@ -66,8 +67,6 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
         genres={anime.genres}
         playHref={playHref ?? null}
         isMovie={isFilm(anime.type)}
-        hasVostfr={anime.languages?.includes("vostfr") ?? false}
-        hasVf={anime.languages?.includes("vf") ?? false}
         seasons={seasons ?? []}
         score={anime.score}
       />

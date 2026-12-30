@@ -19,9 +19,9 @@ export function Biography({ text, english }: { text: string; english: boolean })
 }
 
 type Title = { id: string; title: string; year: number | null; poster: string | null; type: string; role: string };
-const filters = ["Tout", "Films", "Séries", "Animés"] as const;
+const filters = ["Tout", "Films", "Séries", "Animes"] as const;
 function category(item: Title) {
-  return isFilm(item.type) ? "Films" : isAnimeType(item.type) ? "Animés" : "Séries";
+  return isFilm(item.type) ? "Films" : isAnimeType(item.type) ? "Animes" : "Séries";
 }
 
 export function Filmography({ items }: { items: Title[] }) {
@@ -42,8 +42,8 @@ export function Filmography({ items }: { items: Title[] }) {
       </div>
       {!shown.length && <p className="text-muted">Aucun titre disponible dans le catalogue pour le moment.</p>}
       <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
-        {shown.map(item => <Link className="group min-w-0" key={item.id} href={detailHref(item.id)} prefetch={false}>
-          <PendingPage href={detailHref(item.id)} />
+        {shown.map(item => <Link className="group min-w-0" key={item.id} href={detailHref(item.id, item.type)} prefetch={false}>
+          <PendingPage href={detailHref(item.id, item.type)} />
           <TitlePoster title={item.title} poster={item.poster} year={item.year} type={item.type} score={null} started={!!progress[item.id]} />
           {item.role && <p className="mt-1 truncate text-xs text-muted" title={item.role}>{item.role}</p>}
         </Link>)}

@@ -206,7 +206,6 @@ export async function extractAnicloudStreams(context: ProviderContext): Promise<
 
   // Les longueurs réelles des sections ne sont lues que jusqu'à celle qui
   // contient l'épisode : une requête par saga, pas plus.
-  const laid: Array<{ section: AcSection; offset: number; length: number }> = [];
   let offset = 0;
   let target: { section: AcSection; relative: number; listing: { episodes?: AcEpisode[] } | null } | null = null;
   for (const section of sections) {

@@ -7,3 +7,9 @@ out/
 dist/
 coverage/
 *.tsbuildinfo
+.cache/catalogue-entries.json
+.cache/catalogue-browser.json
+/data/media/
+/cornflix old/
+
+.next-benchmark/

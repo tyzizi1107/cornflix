@@ -110,10 +110,10 @@ export function AccountManager() {
         <Stat label="IPs bloquées" value={ipBlockedCount} detail="Associées aux comptes affichés" highlight={ipBlockedCount > 0} />
       </section>
 
-      <section className="overflow-hidden rounded-3xl border border-line bg-panel/55 shadow-[0_25px_80px_-55px_rgba(0,0,0,0.9)]">
-        <div className="flex flex-col gap-4 border-b border-line p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
+      <section className="overflow-hidden rounded-[28px] border border-line bg-panel/55 shadow-[0_25px_80px_-55px_rgba(0,0,0,0.9)]">
+        <div className="flex flex-col gap-4 border-b border-line bg-gradient-to-r from-panel-2/60 via-panel to-bg p-5 sm:flex-row sm:items-end sm:justify-between sm:p-6">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-brand-2">Utilisateurs</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-brand-2">Répertoire</p>
             <h2 className="mt-1 text-xl font-black text-white">Gestion des comptes</h2>
             <p className="mt-1 text-xs text-muted">Bloquez l’accès d’un membre ou réactivez son compte.</p>
           </div>
@@ -187,7 +187,7 @@ export function AccountManager() {
 
 function Stat({ label, value, detail, highlight = false }: { label: string; value: number; detail: string; highlight?: boolean }) {
   return (
-    <div className="rounded-2xl border border-line bg-gradient-to-br from-panel to-bg-soft p-4 sm:p-5">
+    <div className="rounded-[24px] border border-line bg-gradient-to-br from-panel to-bg-soft p-4 sm:p-5">
       <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-muted">{label}</p>
       <p className={cn("mt-2 text-3xl font-black tracking-tight", highlight ? "text-red-200" : "text-white")}>{value}</p>
       <p className="mt-1 text-[11px] text-muted/75">{detail}</p>

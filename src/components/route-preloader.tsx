@@ -5,75 +5,57 @@ import { PrefetchKind } from "next/dist/client/components/router-reducer/router-
 import { useEffect, useRef } from "react";
 import { useAuth } from "./auth/auth-provider";
 
-import { warmWatch } from "@/lib/warm-watch";
 import { loadCalendar } from "@/lib/load-calendar";
 import { PAGE_CACHE_MS, recentlyVisited, rememberPage } from "@/lib/visited-pages";
+import { warmWatch } from "@/lib/warm-watch";
 
-const PUBLIC = ["/calendrier", "/", "/catalogue", "/mangas", "/ma-liste", "/annonces", "/notifications"];
-const ACCOUNT = ["/compte", "/compte?tab=preferences", "/watch-party"];
+/** Routes déjà anticipées : partagé entre navigations pour ne pas relancer
+ *  les mêmes requêtes à chaque changement de page. */
+const warmed = new Map<string, number>();
 
 export function RoutePreloader() {
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
+  const userKey = user?.id ?? "guest";
+  const routeKey = pathname + (search.toString() ? `?${search.toString()}` : "");
+  const currentRef = useRef(routeKey);
+  currentRef.current = routeKey;
+  const routerRef = useRef(router);
+  routerRef.current = router;
+  const userKeyRef = useRef(userKey);
+  userKeyRef.current = userKey;
   useEffect(() => { rememberPage(location.pathname + location.search); }, [pathname, search]);
-  const warmed = useRef(new Map<string, number>());
-  const trends = useRef(false);
 
+  function warm(href: string) {
+    if (document.hidden || href === currentRef.current) return;
+    const watch = /^\/(watch|regarder)\//.test(href);
+    if (watch) warmWatch(href);
+    if (recentlyVisited(href)) return;
+    const key = userKeyRef.current + ":" + href;
+    const now = Date.now();
+    for (const [k, at] of warmed) if (now - at >= PAGE_CACHE_MS) warmed.delete(k);
+    if (warmed.has(key)) return;
+    warmed.set(key, now);
+    if (warmed.size > 200) warmed.delete(warmed.keys().next().value!);
+    // AUTO s'arrête à loading.tsx sur les routes dynamiques.
+    // En développement, Next désactive le préchargement des routes.
+    if (href === "/calendrier" && process.env.NODE_ENV === "development") {
+      void loadCalendar().catch(() => undefined);
+    } else {
+      routerRef.current.prefetch(href, { kind: watch ? PrefetchKind.FULL : PrefetchKind.AUTO });
+    }
+  }
+  const warmRef = useRef(warm);
+  warmRef.current = warm;
+
+  // Listeners posés une seule fois : les navigations ne les recréent plus.
   useEffect(() => {
     const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } })
       .connection;
     if (network?.saveData || network?.effectiveType?.includes("2g")) return;
-
-    function warm(href: string, position = 0) {
-      if (/^\/(watch|regarder)\//.test(href)) warmWatch(href, { prepareVideo: true, position, priority: 3 });
-      if (document.hidden || recentlyVisited(href) || href === location.pathname + location.search) return;
-      const key = (user?.id ?? "guest") + ":" + href;
-      const now = Date.now();
-      for (const [k, at] of warmed.current) if (now - at >= PAGE_CACHE_MS) warmed.current.delete(k);
-      if (warmed.current.has(key)) return;
-      warmed.current.set(key, now);
-      if (warmed.current.size > 200) warmed.current.delete(warmed.current.keys().next().value!);
-      // AUTO s'arrête à loading.tsx sur les routes dynamiques.
-      // En développement, Next désactive le préchargement des routes.
-      if (href === "/calendrier" && process.env.NODE_ENV === "development") {
-        void loadCalendar().catch(() => undefined);
-      } else {
-        router.prefetch(href, { kind: PrefetchKind.FULL });
-      }
-    }
-
-    const routes = [...PUBLIC, ...(user ? ACCOUNT : [])].filter((href) => href !== pathname);
-    let timer: number;
-    let idle: number;
-    function schedule() {
-      if (!routes.length || document.hidden) return;
-      timer = window.setTimeout(() => {
-        const run = () => {
-          if (document.hidden) return;
-          if (!trends.current) {
-            trends.current = true;
-            void fetch("/api/recherche/tendances?prewarm=1").catch(() => undefined);
-          }
-          const href = routes.shift();
-          if (href) warm(href);
-          schedule();
-        };
-        if (window.requestIdleCallback) idle = window.requestIdleCallback(run, { timeout: 1500 });
-        else run();
-      }, 320);
-    }
-    function stop() {
-      clearTimeout(timer);
-      if (idle !== undefined) window.cancelIdleCallback(idle);
-    }
-    function resume() {
-      stop();
-      if (!/^\/(watch|regarder)\//.test(pathname)) schedule();
-    }
-    resume();
-    let hover: number;
+    let hover = 0;
     function cancelHover() {
       window.clearTimeout(hover);
     }
@@ -86,27 +68,27 @@ export function RoutePreloader() {
       const url = new URL(target, location.href);
       if (url.origin !== location.origin || /^\/(api|_next|deconnexion)(\/|$)/.test(url.pathname)) return;
       const href = url.pathname + url.search;
-      const position = Number(link.dataset.watchPosition ?? 0);
       cancelHover();
       if (event.type === "pointerover") {
         if ((event as PointerEvent).pointerType === "touch") return;
-        hover = window.setTimeout(() => warm(href, position), 130);
-      } else warm(href, position);
+        hover = window.setTimeout(() => warmRef.current(href), 130);
+      } else warmRef.current(href);
     }
-    document.addEventListener("visibilitychange", resume);
     document.addEventListener("pointerover", intent);
     document.addEventListener("pointerout", cancelHover);
     document.addEventListener("focusin", intent);
     document.addEventListener("pointerdown", intent);
     return () => {
-      stop();
       cancelHover();
-      document.removeEventListener("visibilitychange", resume);
       document.removeEventListener("pointerover", intent);
       document.removeEventListener("pointerout", cancelHover);
       document.removeEventListener("focusin", intent);
       document.removeEventListener("pointerdown", intent);
     };
-  }, [router, pathname, user?.id, loading]);
+  }, []);
+
+  // Pas de cascade de chargements complets en arrière-plan : Next anticipe
+  // déjà les liens visibles, et les intentions de navigation sont traitées
+  // ci-dessus. Laisse la bande passante à la page réellement consultée.
   return null;
 }

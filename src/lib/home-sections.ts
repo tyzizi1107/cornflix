@@ -9,6 +9,7 @@ export type DiscoverHomeSectionId =
 export type StaticHomeSectionId =
   | "continueWatching"
   | "continueMangaReading"
+  | "mangaRecommendations"
   | "trending"
   | "recentAnime"
   | "promo"
@@ -61,8 +62,8 @@ export const DISCOVER_HOME_SECTION_OPTIONS: HomeSectionOption[] = [
   },
   {
     id: "discoverAnime",
-    label: "L’univers des animés",
-    description: "Une sélection d’animés du catalogue.",
+    label: "L’univers des animes",
+    description: "Une sélection d’animes du catalogue.",
     defaultEnabled: true,
   },
   {
@@ -99,15 +100,21 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
     defaultEnabled: true,
   },
   {
+    id: "mangaRecommendations",
+    label: "Recommandations mangas",
+    description: "Une sélection de scans et webtoons à découvrir.",
+    defaultEnabled: true,
+  },
+  {
     id: "trending",
     label: "Top 10",
-    description: "Les films, séries et animés les mieux notés.",
+    description: "Les films, séries et animes les mieux notés.",
     defaultEnabled: true,
   },
   {
     id: "recentAnime",
-    label: "Derniers ajouts",
-    description: "Les nouvelles fiches ajoutées sur CornFlix.",
+    label: "Ajouts récents",
+    description: "Les derniers films, séries, animes et mangas ajoutés au catalogue.",
     defaultEnabled: true,
   },
   {
@@ -126,7 +133,12 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
 ];
 
 const STATIC_SECTION_IDS = new Set<string>(HOME_SECTION_OPTIONS.map((option) => option.id));
-const LOCKED_CONTENT_SECTIONS = new Set<string>(["continueWatching", "continueMangaReading", "recentAnime"]);
+const LOCKED_CONTENT_SECTIONS = new Set<string>([
+  "continueWatching",
+  "continueMangaReading",
+  "mangaRecommendations",
+  "recentAnime",
+]);
 
 export function isHomeSectionId(value: unknown): value is HomeSectionId {
   return (
@@ -144,6 +156,7 @@ export function canCustomizeSectionContent(id: HomeSectionId): boolean {
 export const DEFAULT_HOME_SECTION_ORDER: Array<StaticHomeSectionId | typeof SHELVES_TOKEN> = [
   "continueWatching",
   "continueMangaReading",
+  "mangaRecommendations",
   "trending",
   SHELVES_TOKEN,
   "recentAnime",

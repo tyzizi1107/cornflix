@@ -14,7 +14,7 @@ import { audioCode, audioIndex, contradictsFrenchAudio, singleVersion } from "@/
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
-import { readStreams, recentStreams, rememberStreams, streamCacheKey, type StreamItem, type StreamsPayload } from "@/lib/player-stream-cache";
+import { readSharedStreams, recentStreams, rememberStreams, streamCacheKey, type StreamItem, type StreamsPayload } from "@/lib/player-stream-cache";
 import { preparedHlsLoader, prepareVideo } from "@/lib/prepared-video";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type Hls from "hls.js";
@@ -24,7 +24,7 @@ import { warmWatch } from "@/lib/warm-watch";
 import { episodeKey, resumeTarget } from "@/lib/resume";
 
 /** Nom affiché du provider d'origine, dans la liste des sources du lecteur. */
-import { PlayerSettings, type SettingsChoice } from "@/components/player-settings";
+import { PlayerSettings } from "@/components/player-settings";
 import { PlayerProgress } from "@/components/player-progress";
 import { capturePlayerFrame, PlayerGlass } from "@/components/player-glass";
 import { useLibrary } from "@/lib/library";
@@ -36,7 +36,6 @@ import { partyItemFromHref } from "@/lib/watch-party";
 import { useWatchParty } from "@/components/use-watch-party";
 import { WatchPartyPanel } from "@/components/watch-party-panel";
 import { cn } from "@/lib/utils";
-import { BROWSER_UA as BROWSER_UA_CLIENT } from "@/lib/providers/constants";
 
 
 
@@ -90,6 +89,7 @@ const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 /** Amplification du volume conservée localement pour les visiteurs non connectés. */
 const AUDIO_BOOST_STORAGE_KEY = "cornflix-player-audio-boost";
+const LANGUAGE_STORAGE_KEY = "cornflix-player-language";
 
 type AudioGraph = {
   context: AudioContext;
@@ -144,8 +144,9 @@ export function EmbedPlayer(props: Props) {
       new URL(item.href, window.location.origin).pathname === url.pathname);
     if (index < 0) return null;
     const item = props.episodes[index]!;
-    const requested = url.searchParams.get("lang");
-    const language = requested === "vf" || requested === "vostfr" ? requested : savedLanguage ?? current.current.language;
+    // La langue ne figure plus dans l'adresse : elle vient de l'état de
+    // navigation (épisode précédent) ou de la langue en cours.
+    const language = savedLanguage ?? current.current.language;
     return {
       ...props,
       openParty: false,
@@ -203,16 +204,12 @@ function EpisodePlayer({
   seasonName,
   episodeNumber,
   seasonEpisodeNumber = episodeNumber,
-  episodeRuntimeMinutes,
   seasonNumber,
   episodeTitle,
   language,
   explicitLanguage = false,
-  languageHrefs,
   previousHref,
   nextHref,
-  coverImage,
-  poster,
   seasons,
   activeSeasonSlug,
   episodes,
@@ -228,16 +225,45 @@ function EpisodePlayer({
    * source ne répond pas, le lecteur bascule sur l'autre langue et l'interface
    * doit suivre, sinon le panneau annonce une langue et joue l'autre.
    */
-  const authUser = useAuth().user;
+  const auth = useAuth();
+  const authUser = auth.user;
+  const authLoading = auth.loading;
+  /** Langue préférée du compte, quand elle est connue. */
+  const accountLanguage: AnimeLanguage | null =
+    authUser?.preferences?.preferredLanguage === "vf" ? "vf"
+    : authUser?.preferences?.preferredLanguage === "vostfr" ? "vostfr"
+    : null;
+  /** Une fois la vidéo lancée, sa langue ne change plus toute seule. */
+  const playingSourceRef = useRef(false);
   // Une séance partagée conserve la langue de son hôte.
-  const initialLanguage: AnimeLanguage = initialPartyId ? language
+  const [initialLanguage, setInitialLanguage] = useState<AnimeLanguage>(() => initialPartyId ? language
     : isMovie ? "vf"
     : explicitLanguage ? language
-    : authUser?.preferences?.preferredLanguage === "vf" ? "vf" : language;
+    : accountLanguage ?? language);
+  // Le compte arrive parfois après le premier rendu : sa langue préférée ne
+  // s'applique que tant que la vidéo n'a pas démarré. Changer la langue d'une
+  // vidéo en lecture relançait la recherche et basculait sur un autre flux
+  // alors que celui en cours fonctionnait.
+  if (!authLoading && accountLanguage && !initialPartyId && !isMovie && !explicitLanguage
+      && !playingSourceRef.current && initialLanguage !== accountLanguage) {
+    setInitialLanguage(accountLanguage);
+  }
   const [activeLanguage, setActiveLanguage] = useState<AnimeLanguage>(initialLanguage);
   /** Langue du flux réellement retenu : c'est elle qui décide audio + sous-titres. */
   const [playedLanguage, setPlayedLanguage] = useState<AnimeLanguage>(initialLanguage);
   const [status, setStatus] = useState<"loading" | "ready" | "empty" | "error">("loading");
+  /** Le navigateur sait-il décoder le H.264/AAC des flux du site ? */
+  const [canDecodeH264, setCanDecodeH264] = useState<boolean | null>(null);
+  useEffect(() => {
+    const probe = document.createElement("video");
+    const mse = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.640029,mp4a.40.2\"");
+    const native = Boolean(
+      probe.canPlayType("video/mp4; codecs=\"avc1.640029,mp4a.40.2\"") ||
+      probe.canPlayType("video/mp4; codecs=\"avc1.42E01E\"") ||
+      probe.canPlayType("application/vnd.apple.mpegurl"),
+    );
+    setCanDecodeH264(Boolean(mse) || native);
+  }, []);
   const [index, setIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -245,15 +271,52 @@ function EpisodePlayer({
   const [languageOverride, setLanguageOverride] = useState<AnimeLanguage | null>(null);
   const requestedLanguage = languageOverride ?? initialLanguage;
 
+  // Langue choisie par un visiteur sans compte : gardée dans le navigateur,
+  // jamais écrite dans l'adresse.
+  useEffect(() => {
+    if (authLoading) return;
+    if (explicitLanguage || initialPartyId || isMovie) return;
+    const preferred = authUser?.preferences?.preferredLanguage;
+    if (preferred === "vf" || preferred === "vostfr") return;
+    if (playingSourceRef.current) return;
+    try {
+      const stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+      if (stored === "vf" || stored === "vostfr") setLanguageOverride((value) => value ?? stored);
+    } catch {
+      // Stockage indisponible : la langue reste celle de la session.
+    }
+  }, [explicitLanguage, initialPartyId, isMovie, authUser?.preferences?.preferredLanguage, authLoading]);
+
   const recoveryLanguage = useRef<AnimeLanguage | null>(null);
   const retryUsed = useRef(false);
+  const fallbackTried = useRef(false);
   const resumePlaying = useRef<boolean | null>(null);
   useEffect(() => {
     recoveryLanguage.current = null;
     retryUsed.current = false;
+    fallbackTried.current = false;
   }, [animeId, seasonNumber, episodeNumber, requestedLanguage]);
 
   useEffect(() => {
+    if (!authLoading) return;
+    const controller = new AbortController();
+    const key = streamCacheKey(animeId, seasonNumber, seasonEpisodeNumber);
+    if (recentStreams.has(key)) return;
+    const params = new URLSearchParams({
+      id: animeId, season: String(seasonNumber), episode: String(seasonEpisodeNumber),
+      absoluteEpisode: String(episodeNumber), progressive: "1", prefer: requestedLanguage,
+    });
+    void readSharedStreams(key, `/api/streams?${params}`, controller.signal, payload => {
+      rememberStreams(key, payload);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [animeId, seasonNumber, seasonEpisodeNumber, episodeNumber, authLoading, requestedLanguage]);
+
+  useEffect(() => {
+    // Attendre de savoir si un compte est connecté : sa langue préférée
+    // décide de l'ordre des flux. Chercher avant provoquait une seconde
+    // recherche et un changement de flux en pleine lecture.
+    if (authLoading) return;
     const controller = new AbortController();
     // Charger le moteur en parallèle de la recherche des sources.
     void import("hls.js").catch(() => undefined);
@@ -262,15 +325,16 @@ function EpisodePlayer({
     setBuffering(false);
     setStreams([]);
     setIndex(0);
-    setNotice(null);
+    if (!recoveryLanguage.current) setNotice(null);
     const required = recoveryLanguage.current;
-    setActiveLanguage(required ?? requestedLanguage);
+    const wantedLanguage = required ?? requestedLanguage;
+    setActiveLanguage(wantedLanguage);
     const params = new URLSearchParams({ id: animeId, season: String(seasonNumber), episode: String(seasonEpisodeNumber), absoluteEpisode: String(episodeNumber) });
     // Après une première recherche vide, on redemande directement aux sources.
     if (attempt > 0) params.set("force", "1");
     // La langue voulue part avec la demande : l'ordre des flux en dépend.
     const key = streamCacheKey(animeId, seasonNumber, seasonEpisodeNumber);
-    params.set("prefer", required ?? requestedLanguage);
+    params.set("prefer", wantedLanguage);
     let started = false;
     let cachedHit = false;
     const accept = (payload: StreamsPayload & { partial?: boolean }) => {
@@ -284,7 +348,7 @@ function EpisodePlayer({
         const codec = item.tracks?.videoCodec;
         return !codec || !!probe.canPlayType(`video/mp4; codecs="${codec}"`);
       });
-      const ordered = orderStreams(supported, { preferLanguage: required ?? requestedLanguage });
+      const ordered = orderStreams(supported, { preferLanguage: wantedLanguage });
       if (ordered.length && !attempt && !cachedHit) {
         rememberStreams(key, { streams: ordered, partial: payload.partial });
       }
@@ -297,14 +361,15 @@ function EpisodePlayer({
         });
         return;
       }
-      const wanted = ordered.findIndex(item => item.language === (required ?? requestedLanguage));
+      const wanted = ordered.findIndex(item => item.language === wantedLanguage);
       if (payload.partial && wanted < 0) return;
-      if (required && wanted < 0) { setStatus("error"); return; }
+      if (required && wanted < 0) { setStatus("error"); setNotice(null); return; }
       // Seule la réponse finale de la recherche en cours peut confirmer un repli.
       if (!payload.partial && wanted < 0 && ordered.length) {
         setNotice(`Bascule en ${ordered[0].language.toUpperCase()} : aucun lien disponible en ${requestedLanguage.toUpperCase()}`);
       }
       started = ordered.length > 0;
+      if (started) performance.mark("cornflix:first-playable-source");
       setStreams(ordered);
       setStatus(started ? "ready" : "empty");
       setIndex(wanted >= 0 ? wanted : 0);
@@ -312,18 +377,18 @@ function EpisodePlayer({
     const cached = recentStreams.get(key);
     if (!attempt && cached && Date.now() - cached.at < 60_000 && cached.streams.some(item => item.language === requestedLanguage)) {
       cachedHit = true;
+      // Le préchargement a pu recevoir beaucoup de secours entre-temps :
+      // garder le premier flux de la langue au lieu de changer de provider
+      // uniquement parce que la réponse complète est déjà disponible.
+      if (cached.startup?.length) accept({ streams: cached.startup, partial: true });
       accept({ streams: cached.streams, partial: cached.partial });
       cachedHit = false;
-      if (!cached.partial) return () => controller.abort();
+      if (!cached.partial && started) return () => controller.abort();
     }
-    void readStreams(`/api/streams?${params.toString()}&progressive=1`, controller.signal, accept)
-      .catch(error => {
-        if (controller.signal.aborted) return;
-        console.warn("[CornFlix lecteur] recherche interrompue", error instanceof Error && /^API sources : HTTP \d{3}$/.test(error.message) ? error.message : error instanceof Error ? error.name : typeof error);
-        if (!started) setStatus("error");
-      });
+    void readSharedStreams(key, `/api/streams?${params.toString()}&progressive=1`, controller.signal, accept, attempt > 0)
+      .catch(() => { if (!controller.signal.aborted && !started) setStatus("error"); });
     return () => controller.abort();
-  }, [animeId, seasonNumber, seasonEpisodeNumber, episodeNumber, requestedLanguage, attempt]);
+  }, [animeId, seasonNumber, seasonEpisodeNumber, episodeNumber, requestedLanguage, attempt, authLoading]);
 
   const source = streams[index] ?? streams[0] ?? null;
   const [mediaReload, setMediaReload] = useState(0);
@@ -363,6 +428,11 @@ function EpisodePlayer({
     const played: AnimeLanguage = source.language === "vf" ? "vf" : "vostfr";
     setActiveLanguage(played);
     setPlayedLanguage(played);
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, played);
+    } catch {
+      // Stockage plein ou bloqué : la langue reste celle de la session.
+    }
     // La langue n'est plus dans l'URL (les adresses sont celles de Vidzy) :
     // on nettoie seulement un ancien `?lang=` pour que le partage ne réimpose
     // pas une langue à quelqu'un d'autre.
@@ -383,9 +453,9 @@ function EpisodePlayer({
    */
   const withLanguage = useCallback((href: string) => {
     const url = new URL(href, "http://local");
-    url.searchParams.set("lang", displayLanguage);
+    url.searchParams.delete("lang");
     return `${url.pathname}${url.search}`;
-  }, [displayLanguage]);
+  }, []);
 
 
   /* ------------------------------ lecteur ------------------------------ */
@@ -445,6 +515,7 @@ function EpisodePlayer({
     liveTime.current = 0;
     carryPosition.current = null;
     resumePlaying.current = null;
+    playingSourceRef.current = false;
   }, [animeId, seasonNumber, episodeNumber]);
   const [duration, setDuration] = useState(0);
   const nearEnd = duration > 0 && currentTime > 0 && duration - currentTime <= 50;
@@ -455,8 +526,6 @@ function EpisodePlayer({
     warmWatch(href, { prepareVideo: true, maxAge: 10_000 });
   }, [nearEnd, nextHref, withLanguage, router]);
   const [volume, setVolume] = useState(1);
-  /** Panneau de volume : ouvert au survol de l'icône du son. */
-  const [volumeOpen, setVolumeOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   /** Vitesse de lecture : part de la préférence du compte, modifiable ici. */
   const [speed, setSpeed] = useState(1);
@@ -469,7 +538,6 @@ function EpisodePlayer({
   const [autoplayOn, setAutoplayOn] = useState(true);
   const [autoNextOn, setAutoNextOn] = useState(true);
   const [startMutedOn, setStartMutedOn] = useState(true);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const speedRef = useRef(1);
   const speedChanged = useRef(false);
   const outputRef = useRef({ volume: 1, muted: false });
@@ -784,7 +852,6 @@ function EpisodePlayer({
   const selectedSubtitle = source?.language === "vostfr" ? subtitleOptions[0] : undefined;
   const subtitlesOn = !!selectedSubtitle;
   const [finishing, setFinishing] = useState(false);
-  const audioOptions = hlsAudio.length ? hlsAudio.map((track) => track.name) : source?.tracks?.audio ?? [];
   const audioLanguageCodes = hlsAudio.length
     ? hlsAudio.map((track) => track.lang)
     : source?.tracks?.audioLanguages ?? [];
@@ -813,6 +880,29 @@ function EpisodePlayer({
       setNotice("Source indisponible, passage à la suivante…");
       return;
     }
+    // Toutes les sources de la langue en cours ont échoué : essayer l'autre
+    // langue si elle est déjà dans la liste (VF → VOSTFR, ou l'inverse).
+    const otherLanguage: AnimeLanguage = language === "vf" ? "vostfr" : "vf";
+    if (!fallbackTried.current) {
+      const otherIndex = streams.findIndex((item) => item.language === otherLanguage);
+      if (otherIndex >= 0) {
+        fallbackTried.current = true;
+        const target = wrongAudio && otherIndex > index ? otherIndex - 1 : otherIndex;
+        if (wrongAudio) setStreams(list => list.filter((_, i) => i !== index));
+        setIndex(target);
+        setNotice(`Aucune source ${language.toUpperCase()} ne fonctionne, passage en ${otherLanguage.toUpperCase()}…`);
+        return;
+      }
+      // L'autre langue n'est pas encore connue : relancer la recherche dans
+      // cette langue, une seule fois, pour ne pas boucler sur une source morte.
+      if (language === requestedLanguage) {
+        fallbackTried.current = true;
+        recoveryLanguage.current = otherLanguage;
+        setNotice(`Aucune source ${language.toUpperCase()} ne fonctionne, recherche en ${otherLanguage.toUpperCase()}…`);
+        setAttempt(current => current + 1);
+        return;
+      }
+    }
     recoveryLanguage.current = language;
     if (!retryUsed.current) {
       retryUsed.current = true;
@@ -824,7 +914,7 @@ function EpisodePlayer({
     setStatus("error");
     setBuffering(false);
     setNotice(null);
-  }, [index, streams, source, rememberPlayback]);
+  }, [index, streams, source, rememberPlayback, requestedLanguage]);
   const failCurrent = useRef(handleStreamError);
   useEffect(() => { failCurrent.current = handleStreamError; }, [handleStreamError]);
 
@@ -851,12 +941,7 @@ function EpisodePlayer({
     video.addEventListener("playing", verifyPicture);
     const onPlay = () => { wantsPlay = true; lastProgress = Date.now(); };
     const onPause = () => { if (!video.error && !failed) wantsPlay = false; };
-    const onError = () => {
-      if (video.error) {
-        console.warn("[CornFlix lecteur] erreur vidéo", { code: video.error.code });
-        fail();
-      }
-    };
+    const onError = () => { if (video.error) fail(); };
     video.addEventListener("play", onPlay);
     video.addEventListener("pause", onPause);
     video.addEventListener("error", onError);
@@ -1026,10 +1111,7 @@ function EpisodePlayer({
             play();
           });
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
-            if (data.fatal) {
-              console.warn("[CornFlix lecteur] erreur HLS", { type: data.type, details: data.details, status: data.response?.code });
-              fail();
-            }
+            if (data.fatal) fail();
           });
         })
         .catch(() => {
@@ -1241,7 +1323,7 @@ function EpisodePlayer({
         savePosition(animeId, video.currentTime, video.duration, seasonSlug, episodeNumber, playedLanguage);
       }
     };
-    const onPlay = () => setPlaying(true);
+    const onPlay = () => { playingSourceRef.current = true; setPlaying(true); };
     const onPause = () => {
       setPlaying(false);
       // Quitter en pause est le cas le plus fréquent : on enregistre la
@@ -1262,7 +1344,11 @@ function EpisodePlayer({
       }
     };
     const onWaiting = () => { setFinishing(video.readyState >= 1); setBuffering(true); };
-    const onPlaying = () => setBuffering(false);
+    const onCanPlay = () => setBuffering(false);
+    const onPlaying = () => {
+      setBuffering(false);
+      performance.mark("cornflix:playing");
+    };
     const onVolume = () => {
       // Ne pas mémoriser les valeurs temporaires d'un média en train d'être démonté.
       if (carryPosition.current !== null) return;
@@ -1323,7 +1409,7 @@ function EpisodePlayer({
     window.addEventListener("pagehide", onHide);
     window.addEventListener("popstate", onHistoryNavigation);
     video.addEventListener("waiting", onWaiting);
-    video.addEventListener("canplay", onPlaying);
+    video.addEventListener("canplay", onCanPlay);
     video.addEventListener("playing", onPlaying);
     video.addEventListener("volumechange", onVolume);
     video.addEventListener("ended", onEnded);
@@ -1339,7 +1425,7 @@ function EpisodePlayer({
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("popstate", onHistoryNavigation);
-      video.removeEventListener("canplay", onPlaying);
+      video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("playing", onPlaying);
       video.removeEventListener("volumechange", onVolume);
       video.removeEventListener("ended", onEnded);
@@ -1372,15 +1458,6 @@ function EpisodePlayer({
     }
   }, [markerKey]);
 
-  const saveMarkers = useCallback((next: { opening: number; ending: number }) => {
-    setMarkers(next);
-    try {
-      window.localStorage.setItem(markerKey, JSON.stringify(next));
-    } catch {
-      // Stockage plein ou bloqué : le repère vaut pour la séance en cours.
-    }
-  }, [markerKey]);
-
   /* ----------------------------- commandes ----------------------------- */
   const togglePlay = useCallback(() => {
     if (partyFollowing) { syncParty(true); return; }
@@ -1407,7 +1484,6 @@ function EpisodePlayer({
     volumeOpenRef.current = false;
     setMenu(null);
     setEpisodePanel(false);
-    setVolumeOpen(false);
     return true;
   }, []);
 
@@ -1507,19 +1583,16 @@ function EpisodePlayer({
    */
   const persistPreference = useCallback(async (patch: Partial<typeof playerPrefs>) => {
     if (!user) return;
-    setSaveState("saving");
     try {
       const next = { ...prefsRef.current, ...patch };
       prefsRef.current = next;
-      const response = await fetch("/api/compte/preferences", {
+      await fetch("/api/compte/preferences", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ preferences: next }),
       });
-      setSaveState(response.ok ? "saved" : "idle");
-      if (response.ok) window.setTimeout(() => setSaveState("idle"), 1500);
     } catch {
-      setSaveState("idle");
+      // Réglage non enregistré : le lecteur garde le choix pour cette session.
     }
   }, [user]);
 
@@ -1826,6 +1899,7 @@ function EpisodePlayer({
     const inPlace = sameMedia && source.language !== next.language && hls && track >= 0 && video && video.readyState >= 2 && !buffering;
     recoveryLanguage.current = null;
     retryUsed.current = false;
+    fallbackTried.current = false;
     setError(null);
     setNotice(null);
     if (inPlace) {
@@ -1924,9 +1998,6 @@ function EpisodePlayer({
     && playerPrefs.playerAutoHide
     && !menu
     && !episodePanel;
-
-  /** Taille des commandes choisie dans les préférences. */
-  const controlsSize = playerPrefs.playerControlsSize;
 
   /** Options d'affichage des épisodes (mêmes réglages que la fiche). */
   const showEpisodeDetails = playerPrefs.showEpisodeDetails;
@@ -2037,7 +2108,11 @@ function EpisodePlayer({
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 7.5v5.5M12 16.4v.2" />
               </svg>
-              {status === "error" ? "Sources indisponibles" : isMovie ? "Aucune source pour ce film" : "Aucune source pour cet épisode"}
+              {status === "error"
+                ? canDecodeH264 === false
+                  ? "Lecture impossible : ce navigateur ne décode pas le format H.264. Installe les codecs vidéo (ffmpeg) ou utilise Chrome."
+                  : "Sources indisponibles"
+                : isMovie ? "Aucune source pour ce film" : "Aucune source pour cet épisode"}
             </p>
             <button
               type="button"
@@ -2235,7 +2310,6 @@ function EpisodePlayer({
                     episodePanelRef.current = false;
                     volumeOpenRef.current = false;
                     setEpisodePanel(false);
-                    setVolumeOpen(false);
                   }
                   setMenu(next ? "settings" : null);
                 }}
@@ -2529,48 +2603,6 @@ function RoundButton({
         dimensions,
         active && "bg-black/70 text-white",
       )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function IconButton({
-  label,
-  onClick,
-  children,
-  disabled = false,
-  active = false,
-}: {
-  label: string;
-  onClick: () => void;
-  children: React.ReactNode;
-  disabled?: boolean;
-  active?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-      className={cn(
-        "grid h-9 w-9 place-items-center rounded-md text-white/85 transition hover:bg-white/15 hover:text-white disabled:cursor-not-allowed disabled:opacity-35",
-        active && "bg-white/15 text-white",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn("rounded-md px-2 py-1 font-bold transition", active ? "bg-brand text-white" : "bg-white/10 text-white/75 hover:bg-white/20")}
     >
       {children}
     </button>

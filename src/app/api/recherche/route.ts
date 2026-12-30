@@ -24,7 +24,8 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const query = (params.get("q") ?? "").trim().slice(0, 120);
   const limit = Math.max(1, Math.min(40, Number.parseInt(params.get("limit") ?? "8", 10) || 8));
-  if (query.length < 2) return NextResponse.json({ query, total: 0, hits: [], genres: [], years: [] });
+  const headers = { "Cache-Control": "public, max-age=30, stale-while-revalidate=120" };
+  if (query.length < 2) return NextResponse.json({ query, total: 0, hits: [], genres: [], years: [] }, { headers });
   const kind = params.get("type") || "tout";
   const genre = params.get("genre");
   const year = params.get("year");
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
     ids.add(item.id);
     const type = classifyMediaType(isFilm(item.type) ? "movie" : "tv", item.genres);
     const date = item.date?.slice(0, 4);
-    if (kind !== "tout" && type !== kind) return [];
+    if (kind !== "tout" && type !== kind && !(kind === "anime" && item.animeSource)) return [];
     const matchesGenre = !genre || item.genres.includes(genre);
     const matchesYear = !year || year === date;
     if (matchesGenre && date) years.add(date);
@@ -74,5 +75,5 @@ export async function GET(request: Request) {
     total: results.length,
     genres: [...genres].sort((a, b) => a.localeCompare(b, "fr")),
     years: [...years].sort().reverse(),
-  });
+  }, { headers });
 }

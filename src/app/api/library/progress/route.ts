@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { isSameOrigin, readJson } from "@/lib/api";
 import type { UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { progressionVersApi } from "@/lib/api-localization";
 
 export const dynamic = "force-dynamic";
@@ -76,7 +76,7 @@ export async function GET() {
   if (!session) return apiError(401, "Vous devez être connecté.");
 
   const db = await getDb();
-  const user = await db.collection<UserDoc>(COLLECTIONS.users).findOne(
+  const user = await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).findOne(
     { _id: new ObjectId(session.id) },
     { projection: { watchProgress: 1, watchProgressClearedAt: 1 } },
   );
@@ -103,7 +103,7 @@ export async function POST(request: Request) {
 
   const body = await readJson<Payload>(request);
   const animeId = body?.identifiantAnime ?? body?.animeId;
-  if (!body || !validAnimeId(animeId)) return apiError(400, "Animé invalide.");
+  if (!body || !validAnimeId(animeId)) return apiError(400, "Anime invalide.");
   const entry = parseEntry(body.progression ?? body.entry);
   if (!entry) return apiError(422, "Progression invalide.");
   // La position est envoyée soit à plat, soit dans `progression.position`/`duree`.
@@ -117,7 +117,7 @@ export async function POST(request: Request) {
   const path = `watchProgress.${animeId}`;
   const clearedPath = `watchProgressClearedAt.${animeId}`;
   const db = await getDb();
-  await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+  await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
     {
       _id: userId,
       $and: [
@@ -138,7 +138,7 @@ export async function POST(request: Request) {
     const playbackSet: Record<string, number> = {};
     if (playback.position !== undefined) playbackSet[`${path}.position`] = playback.position;
     if (playback.duration !== undefined) playbackSet[`${path}.duration`] = playback.duration;
-    await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+    await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
       { _id: userId, [`${path}.updatedAt`]: { $gte: entry.updatedAt } },
       { $set: playbackSet },
     );
@@ -154,11 +154,11 @@ export async function DELETE(request: Request) {
 
   const body = await readJson<Payload>(request);
   const animeId = body?.identifiantAnime ?? body?.animeId;
-  if (!body || !validAnimeId(animeId)) return apiError(400, "Animé invalide.");
+  if (!body || !validAnimeId(animeId)) return apiError(400, "Anime invalide.");
 
   const db = await getDb();
   const clearedAt = Date.now();
-  await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+  await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
     { _id: new ObjectId(session.id) },
     {
       $unset: { [`watchProgress.${animeId}`]: "" },

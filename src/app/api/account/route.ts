@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { clearSessionCookie, getSessionUser } from "@/lib/auth";
 import type { SessionDoc, UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { verifyPassword } from "@/lib/password";
 
 type Payload = { password?: unknown; confirmation?: unknown };
@@ -28,7 +28,7 @@ export async function DELETE(request: Request) {
 
   const db = await getDb();
   const userId = new ObjectId(session.id);
-  const user = await db.collection<UserDoc>(COLLECTIONS.users).findOne({ _id: userId });
+  const user = await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).findOne({ _id: userId });
   if (!user) return jsonError(401, "Compte introuvable.");
 
   if (!(await verifyPassword(password, user.passwordHash))) {
@@ -36,8 +36,8 @@ export async function DELETE(request: Request) {
   }
 
   await Promise.all([
-    db.collection<SessionDoc>(COLLECTIONS.sessions).deleteMany({ userId }),
-    db.collection<UserDoc>(COLLECTIONS.users).deleteOne({ _id: userId }),
+    scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session).deleteMany({ userId }),
+    scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).deleteOne({ _id: userId }),
   ]);
 
   const response = NextResponse.json({ ok: true });

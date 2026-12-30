@@ -107,7 +107,7 @@ export function AccountMenu() {
           </MenuLink>
           {user.role === "admin" && (
             <MenuLink
-              href="/administration/animes"
+              href="/administration"
               onSelect={() => setOpen(false)}
               icon={<GridIcon className="h-4 w-4" />}
             >

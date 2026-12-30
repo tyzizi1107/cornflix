@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AnnouncementLinkArrow } from "@/components/announcements/announcement-link-arrow";
+import { AnnouncementImages } from "@/components/announcements/announcement-images";
 import { LEVEL_META } from "@/components/announcements/level";
-import { BellIcon, ChevronRightIcon } from "@/components/icons";
+import { BellIcon } from "@/components/icons";
 import { getActiveAnnouncements } from "@/lib/announcements";
 import { cn, formatDate } from "@/lib/utils";
 
@@ -77,14 +79,15 @@ export default async function AnnouncementsPage() {
                 <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-muted">
                   {announcement.body}
                 </p>
+                <AnnouncementImages images={announcement.images}/>
 
                 {announcement.linkHref && (
                   <Link
                     href={announcement.linkHref}
-                    className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-white underline underline-offset-2 hover:text-brand-2"
+                    className="group mt-4 inline-flex items-center gap-2 text-xs font-semibold text-white hover:text-brand-2"
                   >
                     {announcement.linkLabel ?? "En savoir plus"}
-                    <ChevronRightIcon className="h-3 w-3" />
+                    <AnnouncementLinkArrow />
                   </Link>
                 )}
               </li>

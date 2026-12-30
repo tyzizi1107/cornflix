@@ -92,21 +92,6 @@ const GENERATIONS: Record<string, { year: number; from: number; to: number }> = 
  * Franime, sinon ses épisodes renvoient les flux de 2011.
  */
 /**
- * Remakes condensés dont le numéro d'épisode ne correspond PAS à celui de la
- * série d'origine : ils portent sur un arc précis, pas sur la totalité.
- *
- * One Piece Log: Fish-Man Island Saga (2024, 21 ép.) est une rediffusion de
- * l'arc Île des Hommes-Poissons. Son épisode 1 ne doit pas pointer sur
- * l'épisode 1 d'Anime-Sama ni de Franime, mais sur le premier épisode de
- * l'arc dans la série d'origine (source map `episode` → saga, épisode).
- */
-const REMAKE_ABSOLUTES: Record<string, number> = {
-  // Le remake commence à l'épisode 523 de la série d'origine (= l'arc Île des
-  // Hommes-Poissons, 21 épisodes jusqu'à 543 inclus).
-  "one-piece-log-fish-man-island-saga": 523,
-};
-
-/**
  * Saison du site qui porte RÉELLEMENT le remake, quand elle ne s'appelle pas
  * `saison<N>` : sur la fiche One Piece, le Log Fish-Man est la saison
  * `saison1hs` (« One Piece Log: Fish-Man Island Saga », 21 épisodes). Sans
@@ -131,25 +116,6 @@ function shortSlugs(ctx: ProviderContext): string[] {
     .filter(Boolean);
   return [...new Set(slugs)].sort((a, b) => a.length - b.length).slice(0, 3);
 }
-
-/** Nombre total d'épisodes des fiches « remake » (21 pour le Log Fish-Man). */
-function isRemakeFiche(ctx: ProviderContext): boolean {
-  return (ctx.totalEpisodes ?? 0) > 0 && (ctx.totalEpisodes ?? 0) <= 30
-    && (ctx.seasonLengths ?? []).length <= 2;
-}
-
-/**
- * Les sites ne publient que les films : quand un titre de film apparaît deux
- * fois, il faut choisir le bon par la table ci-dessous, indexée par titre.
- */
-const FILM_MOVIE_PAGES: Record<string, { slug: string; index: number; count: number }> = {
-  // One Piece — ordre de la saison « film » d'Anime-Sama (17 films).
-  "one-piece": { slug: "one-piece", index: 1, count: 17 },
-  naruto: { slug: "naruto", index: 1, count: 3 },
-  "naruto-shippuden": { slug: "naruto-shippuden", index: 1, count: 7 },
-  "hunter-x-hunter": { slug: "hunter-x-hunter", index: 1, count: 2 },
-  "my-hero-academia": { slug: "my-hero-academia", index: 1, count: 4 },
-};
 
 /**
  * Page « film » du site pour un film précis : la page ne donne pas les titres,
@@ -216,13 +182,6 @@ const UNAVAILABLE_ON_SITE: Record<string, { from: string; to: string }[]> = {
 };
 
 /**
- * Fiches dont l'adaptation n'existe sur AUCUNE source : le slug du site porte
- * une autre série. On ne sert rien plutôt qu'un flux de la mauvaise version.
- * (Vide pour l'instant : Berserk 1997 est bien publié par Franime.)
- */
-const UNAVAILABLE_EVERYWHERE: Record<string, { from: string; to: string }[]> = {};
-
-/**
  * Quelle saison du site porte une adaptation précise, d'après sa date de
  * première diffusion : sur la page Berserk, `saison1` est la série de 1997,
  * `saison2` celle de 2016 et `saison3` l'édition Memorial. La correspondance
@@ -230,11 +189,6 @@ const UNAVAILABLE_EVERYWHERE: Record<string, { from: string; to: string }[]> = {
  */
 /** Position d'affichage de la saison du site (0 = première de la page). */
 const editionSeasonCache = new Map<string, number | null>();
-/**
- * Slugs dont la saison n'existe QUE sur le domaine de secours : le drapeau
- * évite de re-sonder le domaine principal (404) à chaque saison.
- */
-const alternateOnly = new Set<string>();
 const debugEdition = process.env.PROVIDER_DEBUG === "1";
 
 async function editionZone(slug: string, ctx: ProviderContext, signal: AbortSignal): Promise<number | null> {
@@ -261,7 +215,6 @@ async function editionZone(slug: string, ctx: ProviderContext, signal: AbortSign
   // On choisit donc l'arc qui porte le numéro de la saison demandée.
   // Chaque saison de la fiche doit atterrir sur un arc DIFFÉRENT : la saison 1
   // prend le premier arc qui a cette longueur, la saison 2 le suivant.
-  const seasonIndex = Math.max(0, (ctx.season ?? 1) - 1);
   // Les arcs du site sont PLUS GROSSIERS que les saisons TMDB : Berserk 2016
   // (24 ép.) est découpé en 2 saisons TMDB mais en UN SEUL arc de 24 sur le
   // site. On choisit donc d'abord l'arc qui correspond à l'ENSEMBLE de
@@ -369,7 +322,7 @@ async function searchSlugs(query: string, signal: AbortSignal, site = BASE_URL):
  * épisodes de la première. Si la fiche TMDB est la seconde génération et n'a
  * qu'une saison, on décale de la longueur de la première.
  */
-function generationShift(slug: string, ctx: ProviderContext, wantedEpisode: number): number {
+function generationShift(slug: string, ctx: ProviderContext): number {
   const info = GENERATIONS[slug];
   if (!info || !info.year) return 0;
   const tmdbYear = Number.parseInt(ctx.year ?? "", 10);
@@ -779,7 +732,8 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
     const remakeSeason = remakeTarget ? REMAKE_SITE_SEASONS[slug] : undefined;
     if (debug) console.log("[anime-sama] candidat", JSON.stringify(slug), "| saison remake:", remakeSeason ? remakeSeason.page : "aucune");
     if (remakeSeason) {
-      episodeOverride.set(slug, Math.min(Math.max(1, wantedEpisode), remakeSeason.episodes));
+      if (wantedEpisode < 1 || wantedEpisode > remakeSeason.episodes) continue;
+      episodeOverride.set(slug, wantedEpisode);
       seasonOverride.set(slug, 1);
       for (const language of LANG_ORDER) {
         targets.push({ path: `${remakeSeason.page}/${language}`, language });
@@ -851,7 +805,7 @@ export async function extractAnimeSamaStreams(ctx: ProviderContext): Promise<Pro
     // EPISODE_OFFSETS). Aucune fiche n'en a besoin aujourd'hui : Naruto
     // renvoyait l'épisode 2 sur l'épisode 1 à cause d'un « +1 » historique.
     const offset = EPISODE_OFFSETS[slug] ?? 0;
-    const generation = generationShift(slug, ctx, wantedEpisode);
+    const generation = generationShift(slug, ctx);
     // Priorité au numéro recalculé depuis le numéro absolu : `ctx.episode` peut
     // être un numéro de série (196) et non la position dans la saga.
     // Position dans la saga : le numéro absolu (196) n'existe pas sur la page

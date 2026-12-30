@@ -46,15 +46,53 @@ let storageBound = false;
 let cloudSyncEnabled = false;
 let cloudSyncInFlight = false;
 
-function pushProgress(animeId: string, entry: ProgressEntry) {
-  if (!cloudSyncEnabled || lastScope === ANON_SCOPE) return;
+/** Les mises à jour rapprochées sont regroupées : une seule requête par
+ *  animé part au prochain vidage, avec la dernière position connue. */
+const pendingPushes = new Map<string, ProgressEntry>();
+let pushTimer: number | null = null;
+const PUSH_DELAY_MS = 1200;
+
+function sendProgress(animeId: string, entry: ProgressEntry, keepalive = false) {
   void fetch("/api/bibliotheque/progress", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ identifiantAnime: animeId, progression: progressionVersApi(entry), duree: entry.duration ?? null, position: entry.position ?? null }),
+    keepalive,
   }).then((response) => {
-    if (response.status === 401) cloudSyncEnabled = false;
+    if (response.status === 401) {
+      cloudSyncEnabled = false;
+      pendingPushes.clear();
+    }
   }).catch(() => undefined);
+}
+
+function flushProgressPushes(keepalive = false) {
+  if (pushTimer !== null) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  if (!pendingPushes.size) return;
+  if (!cloudSyncEnabled || lastScope === ANON_SCOPE) {
+    pendingPushes.clear();
+    return;
+  }
+  const batch = [...pendingPushes.entries()];
+  pendingPushes.clear();
+  for (const [animeId, entry] of batch) sendProgress(animeId, entry, keepalive);
+}
+
+function cancelProgressPush(animeId: string) {
+  pendingPushes.delete(animeId);
+}
+
+function pushProgress(animeId: string, entry: ProgressEntry) {
+  if (!cloudSyncEnabled || lastScope === ANON_SCOPE) return;
+  pendingPushes.set(animeId, entry);
+  if (pushTimer !== null) return;
+  pushTimer = window.setTimeout(() => {
+    pushTimer = null;
+    flushProgressPushes(false);
+  }, PUSH_DELAY_MS);
 }
 
 /** Un seul démarrage de sync par portée, même sans montage React préalable. */
@@ -233,15 +271,23 @@ export function subscribe(listener: () => void): () => void {
       }
       // Déconnexion : le store devient celui du visiteur anonyme, sinon les
       // reprises du compte restent visibles et s'effacent mutuellement.
+      pendingPushes.clear();
+      if (pushTimer !== null) {
+        window.clearTimeout(pushTimer);
+        pushTimer = null;
+      }
       cache = readStorage(ANON_SCOPE);
       snapshot = JSON.stringify(cache);
       lastScope = ANON_SCOPE;
       cloudSyncEnabled = false;
       emit();
     });
+    window.addEventListener("pagehide", () => flushProgressPushes(true));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushProgressPushes(true);
+    });
     window.addEventListener("focus", () => syncForScope(lastScope));
     window.addEventListener("online", () => syncForScope(lastScope));
-    window.setInterval(() => syncForScope(lastScope), 30_000);
     window.setTimeout(() => syncForScope(lastScope), 0);
   }
   return () => {
@@ -374,6 +420,7 @@ export function getEpisodePosition(animeId: string, season: string, episode: num
 export function removeProgress(animeId: string): void {
   const library = current();
   if (!library.progress[animeId]) return;
+  cancelProgressPush(animeId);
   const progress = { ...library.progress };
   delete progress[animeId];
   commit({ ...library, progress });

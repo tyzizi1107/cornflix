@@ -103,11 +103,15 @@ export async function getAvailability(key: string): Promise<AvailabilityStatus |
   return entry.status;
 }
 
-export async function getAvailabilityEntry(key: string): Promise<AvailabilityEntry | null> {
-  await loadFromDisk();
+function availabilityEntrySync(key: string): AvailabilityEntry | null {
   const entry = store.get(key);
   if (!entry) return null;
   return Date.now() - entry.at > ttlFor(entry.status) ? null : entry;
+}
+
+export async function getAvailabilityEntry(key: string): Promise<AvailabilityEntry | null> {
+  await loadFromDisk();
+  return availabilityEntrySync(key);
 }
 
 /**
@@ -180,7 +184,9 @@ export async function hiddenIds(ids: string[]): Promise<Set<string>> {
     const alias = aliases?.get(id);
     if (alias && alias !== id) keys.push(alias);
     for (const key of keys) {
-      const entry = await getAvailabilityEntry(key);
+      // Lecture synchrone : des milliers d'`await` à la suite formaient une
+      // chaîne trop profonde pour le suivi de développement de Next.
+      const entry = availabilityEntrySync(key);
       // Un épisode sans flux (ex. un épisode spécial) ne doit pas faire
       // disparaître l'anime de la recherche : seule la fiche elle-même compte.
       if (entry?.status === "empty") {

@@ -21,8 +21,8 @@
 
 import { NextResponse } from "next/server";
 
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
-import { miawCataloguePage } from "@/lib/miaw-plan";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
+import { cataloguePage } from "@/lib/catalogue-plan";
 import { hiddenIds } from "@/lib/availability";
 import { classifyMediaType } from "@/lib/anime-types";
 import { cachedOverview, primeOverviews } from "@/lib/tmdb-overview";
@@ -75,10 +75,7 @@ async function availableHits(hits: TrendHit[]): Promise<TrendHit[]> {
 
 /** Les candidates (plan Miaw), sans TMDB : rapide. */
 async function candidates() {
-  const page = await miawCataloguePage({ sort: "note", pageSize: CANDIDATES, page: 1 });
-  void import("@/lib/availability-check")
-    .then(({ scheduleAvailabilityChecks }) => scheduleAvailabilityChecks(page.items.map((item) => item.id), { limit: 8 }))
-    .catch(() => undefined);
+  const page = await cataloguePage({ sort: "note", pageSize: CANDIDATES, page: 1 });
   return page.items;
 }
 
@@ -142,19 +139,22 @@ async function fastTrends(): Promise<TrendHit[]> {
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const cacheHeaders = url.searchParams.get("prewarm") === "1" || url.searchParams.get("mode") === "counts"
+    ? { "Cache-Control": "no-store" }
+    : { "Cache-Control": "public, max-age=30, stale-while-revalidate=120" };
 
   // Le catalogue peut récupérer les compteurs afin que son tri « Popularité »
   // reflète les fiches réellement ouvertes depuis une recherche.
   if (url.searchParams.get("mode") === "counts") {
     try {
-      const docs = await (await getDb()).collection(COLLECTIONS.searchPopularity)
+      const docs = await scopedCollection(await getDb(), COLLECTIONS.catalogue, KINDS.searchPopularity)
         .find({}, { projection: { _id: 0, id: 1, count: 1 } })
         .sort({ count: -1 })
         .limit(500)
         .toArray();
-      return NextResponse.json({ counts: Object.fromEntries(docs.map((doc) => [String(doc.id), Number(doc.count) || 0])) });
+      return NextResponse.json({ counts: Object.fromEntries(docs.map((doc) => [String(doc.id), Number(doc.count) || 0])) }, { headers: cacheHeaders });
     } catch {
-      return NextResponse.json({ counts: {} });
+      return NextResponse.json({ counts: {} }, { headers: cacheHeaders });
     }
   }
 
@@ -162,7 +162,7 @@ export async function GET(request: Request) {
   // Au premier lancement, on conserve le remplissage éditorial de secours.
   if (url.searchParams.get("prewarm") !== "1") {
     try {
-      const docs = await (await getDb()).collection(COLLECTIONS.searchPopularity)
+      const docs = await scopedCollection(await getDb(), COLLECTIONS.catalogue, KINDS.searchPopularity)
         .find({}, { projection: { _id: 0, id: 1, title: 1, poster: 1, type: 1, year: 1, genres: 1, count: 1 } })
         .sort({ count: -1, updatedAt: -1 })
         .limit(TRENDING)
@@ -182,7 +182,7 @@ export async function GET(request: Request) {
           episodes: null,
         }];
       });
-      if (tracked.length > 0) return NextResponse.json({ hits: await availableHits(tracked), tracked: true });
+      if (tracked.length > 0) return NextResponse.json({ hits: await availableHits(tracked), tracked: true }, { headers: cacheHeaders });
     } catch {
       // La base peut être indisponible en développement : repli sur le catalogue.
     }
@@ -202,23 +202,23 @@ export async function GET(request: Request) {
           pendingNow = null;
         });
     }
-    return NextResponse.json({ warming: true, hits: await availableHits(cached?.hits ?? []) });
+    return NextResponse.json({ warming: true, hits: await availableHits(cached?.hits ?? []) }, { headers: cacheHeaders });
   }
 
   if (cached && Date.now() - cached.at < CACHE_MS) {
-    return NextResponse.json({ hits: await availableHits(cached.hits), cached: true });
+    return NextResponse.json({ hits: await availableHits(cached.hits), cached: true }, { headers: cacheHeaders });
   }
 
   // Premier appel à froid : on répond vite avec ce qui est connu.
   const quick = await fastTrends();
   if (quick.length >= TRENDING) {
     cached = { at: Date.now(), hits: quick };
-    return NextResponse.json({ hits: await availableHits(quick), fast: true });
+    return NextResponse.json({ hits: await availableHits(quick), fast: true }, { headers: cacheHeaders });
   }
 
   if (pendingNow) {
     const hits = await pendingNow;
-    return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) });
+    return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) }, { headers: cacheHeaders });
   }
   pendingNow = buildTrends()
     .then((hits) => {
@@ -229,7 +229,7 @@ export async function GET(request: Request) {
       pendingNow = null;
     });
   const hits = await pendingNow;
-  return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) });
+  return NextResponse.json({ hits: await availableHits(hits.length > 0 ? hits : quick) }, { headers: cacheHeaders });
 }
 
 export async function POST(request: Request) {
@@ -238,7 +238,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Résultat de recherche invalide." }, { status: 400 });
   }
   try {
-    await (await getDb()).collection(COLLECTIONS.searchPopularity).updateOne(
+    await scopedCollection(await getDb(), COLLECTIONS.catalogue, KINDS.searchPopularity).updateOne(
       { id: body.id },
       {
         $set: {

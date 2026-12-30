@@ -28,8 +28,8 @@ function entryLanguages(entry: MangaEntry): string[] {
   return [...codes].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((code) => code.toUpperCase());
 }
 
-export function MangaBrowser({ entries, initialQuery = "", initialLang = "", initialSort = "recent" }: {
-  entries: MangaEntry[]; initialQuery?: string; initialLang?: string; initialSort?: string;
+export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialLang = "", initialSort = "recent" }: {
+  entries: MangaEntry[]; covers?: Record<string, string>; initialQuery?: string; initialLang?: string; initialSort?: string;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [lang, setLang] = useState(initialLang);
@@ -200,15 +200,16 @@ export function MangaBrowser({ entries, initialQuery = "", initialLang = "", ini
             </div>
           ) : (
             <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
-              {filtered.slice(0, visible).map((entry) => {
+              {filtered.slice(0, visible).map((entry, index) => {
                 const langs = entryLanguages(entry);
                 const format = entry.variants.some((variant) => /webtoon/i.test(variant.label)) ? "Webtoon" : "Manga";
                 return (
                   <li key={entry.slug} className="min-w-0">
                     <Link href={`/mangas/${entry.slug}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`} prefetch={false} className="group block" aria-label={entry.titre}>
                       <TitlePoster
+                        priority={index < 6}
                         title={entry.titre}
-                        poster={entry.affiche}
+                        poster={covers[entry.slug] ?? entry.affiche}
                         type={[format, ...langs.slice(0, 2)].join(" · ")}
                         year={entry.info?.year ?? null}
                         score={entry.info?.score ?? null}

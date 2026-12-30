@@ -13,7 +13,7 @@ export const TERMS_SECTIONS = [
   },
   {
     title: "3. Utilisation du service",
-    body: "CornFlix propose un catalogue d’animés, des informations associées, ainsi que des fonctions de liste personnelle, de suivi de progression et de préférences. Vous vous engagez à respecter la loi et les droits des tiers, à ne pas perturber le service et à ne pas tenter d’accéder sans autorisation à ses systèmes ou aux comptes d’autrui.",
+    body: "CornFlix propose un catalogue d’animes, des informations associées, ainsi que des fonctions de liste personnelle, de suivi de progression et de préférences. Vous vous engagez à respecter la loi et les droits des tiers, à ne pas perturber le service et à ne pas tenter d’accéder sans autorisation à ses systèmes ou aux comptes d’autrui.",
   },
   {
     title: "4. Catalogue et services tiers",
@@ -44,7 +44,7 @@ export const PRIVACY_SECTIONS = [
   },
   {
     title: "Catalogue et tiers",
-    body: "Les recherches et consultations du catalogue utilisent les informations d’animés fournies par le service CornFlix, notamment des données TMDB. L’ouverture d’un lecteur ou d’un lien externe peut transmettre des informations directement au service tiers concerné, selon ses propres règles de confidentialité.",
+    body: "Les recherches et consultations du catalogue utilisent les informations d’animes fournies par le service CornFlix, notamment des données TMDB. L’ouverture d’un lecteur ou d’un lien externe peut transmettre des informations directement au service tiers concerné, selon ses propres règles de confidentialité.",
   },
   {
     title: "Vos demandes",

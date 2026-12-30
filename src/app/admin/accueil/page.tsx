@@ -1,7 +1,10 @@
-import { readHomeLayout } from "@/lib/home-layout";
-import { catalogueBrowserData } from "@/lib/animes";
+import type { Metadata } from "next";
+import { AdminPageHeader } from "@/components/admin/page-header";
 import { HomeEditor } from "@/components/admin/home-editor";
+import { catalogueBrowserData } from "@/lib/animes";
+import { readHomeLayout } from "@/lib/home-layout";
 
+export const metadata: Metadata = { title: "Accueil — Administration" };
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
@@ -18,5 +21,14 @@ export default async function Page() {
       title: item.titre,
       poster: item.affiche,
     }));
-  return <HomeEditor initial={layout} titles={titles} />;
+  return (
+    <div className="space-y-6">
+      <AdminPageHeader
+        eyebrow="Contenus"
+        title="Page d’accueil"
+        description="Composez la bannière à la une, créez des sélections et choisissez l’ordre des rubriques visibles par les visiteurs."
+      />
+      <HomeEditor initial={layout} titles={titles} />
+    </div>
+  );
 }

@@ -12,7 +12,7 @@ import { useLibrary } from "@/lib/library";
 import { detailHref, isFilm, isAnimeType, hasAnimationGenre, type AnimeSummary } from "@/lib/anime-types";
 import { normalizeTitle } from "@/lib/title-search";
 
-const kinds = ["Tous", "Films", "Séries", "Animés"] as const;
+const kinds = ["Tous", "Films", "Séries", "Animes"] as const;
 const sorts = [
   { value: "saved", label: "Derniers ajouts" },
   { value: "played", label: "Dernières lectures" },
@@ -76,7 +76,7 @@ export function LibraryView() {
   const search = normalizeTitle(query);
   const saved = watchlist.flatMap(id => items[id] ? [items[id]] : []);
   const results = saved.filter(item => {
-    const category = isFilm(item.type) ? "Films" : isAnimeType(item.type) || hasAnimationGenre(item.genres) ? "Animés" : "Séries";
+    const category = isFilm(item.type) ? "Films" : isAnimeType(item.type) || hasAnimationGenre(item.genres) ? "Animes" : "Séries";
     return (kind === "Tous" || category === kind) && (!search || [item.titre, ...item.autresNoms].some(name => normalizeTitle(name).includes(search)));
   });
   if (sort === "title") results.sort((a,b) => a.titre.localeCompare(b.titre, "fr"));
@@ -97,7 +97,7 @@ export function LibraryView() {
         <div className="flex flex-col items-center rounded-3xl border border-line bg-panel/60 px-6 py-20 text-center">
           <FigListPlusIcon className="mb-5 size-12 text-brand-2" />
           <h2 className="font-display text-2xl font-semibold">Votre liste est vide</h2>
-          <p className="mb-6 mt-2 max-w-md text-sm text-muted">Sur la fiche d’un film, d’une série ou d’un animé, cliquez sur l’icône de liste avec un « + » pour le retrouver ici.</p>
+          <p className="mb-6 mt-2 max-w-md text-sm text-muted">Sur la fiche d’un film, d’une série ou d’un anime, cliquez sur l’icône de liste avec un « + » pour le retrouver ici.</p>
           <Link href="/catalogue" className={action}>Explorer le catalogue</Link>
         </div>
       ) : (
@@ -122,8 +122,8 @@ export function LibraryView() {
           <div className={grid}>
             {results.map(item => (
               <article key={item.id} className="relative min-w-0">
-                <Link href={detailHref(item.id)} prefetch={false} className="group block">
-                  <PendingPage href={detailHref(item.id)} />
+                <Link href={detailHref(item.id, item.type)} prefetch={false} className="group block">
+                  <PendingPage href={detailHref(item.id, item.type)} />
                 <TitlePoster title={item.titre} poster={item.affiche} type={item.type} year={Number(item.date?.slice(0,4)) || null} score={item.score} started={!!progress[item.id]} />
                 </Link>
                 <button aria-label={"Retirer " + item.titre + " de ma liste"} title="Retirer de ma liste"

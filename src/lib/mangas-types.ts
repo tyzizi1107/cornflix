@@ -103,6 +103,20 @@ export function selectMangaVariant(
   return { variant, lang };
 }
 
+/** File d'une vérification complète, enregistrée entre chaque lot. */
+export type MangaSweepState = {
+  pending: string[];
+  total: number;
+  checked: number;
+  cached: number;
+  failed: number;
+  newChapters: number;
+  startedAt: number;
+  nextBatchAt: number;
+  pausedReason?: string;
+  catalogueWarning?: string;
+};
+
 export type MangaWatchResult = {
   catalogueRefreshed: boolean;
   catalogueCount: number;
@@ -112,5 +126,9 @@ export type MangaWatchResult = {
   failed: number;
   newChapters: number;
   nextCursor: number;
+  totalVersions: number;
+  knownVersions?: number;
+  knownMangas?: number;
+  sweep?: MangaSweepState;
   error?: string;
 };

@@ -5,7 +5,19 @@ const pageCache = require("./src/lib/page-cache.json");
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Permet de tester un build réel sans écraser les fichiers de next dev.
+  distDir: process.env.CORNFLIX_BUILD_DIR || ".next",
   allowedDevOrigins: ["192.168.1.24"],
+  poweredByHeader: false,
+  compress: true,
+  async headers() {
+    return [
+      {
+        source: "/images/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=604800, stale-while-revalidate=86400" }],
+      },
+    ];
+  },
   /**
    * `mongodb` est un paquet Node (net, crypto, os…) : il ne doit jamais être
    * embarqué par le bundler. Sans ça, `next dev` échoue au chargement de
@@ -15,17 +27,19 @@ const nextConfig = {
   serverExternalPackages: ["mongodb"],
   async redirects() {
     return [
-      { source: "/watch/:path*", destination: "/regarder/:path*", permanent: true },
+      { source: "/administration/animes/:path*", destination: "/administration/catalogue/:path*", permanent: true },
+      { source: "/admin/animes/:path*", destination: "/administration/catalogue/:path*", permanent: true },
       { source: "/admin/:path*", destination: "/administration/:path*", permanent: true },
       { source: "/api/announcements/:path*", destination: "/api/annonces/:path*", permanent: true },
       { source: "/api/calendar", destination: "/api/calendrier", permanent: true },
       { source: "/api/account/:path*", destination: "/api/compte/:path*", permanent: true },
+      { source: "/api/administration/animes/:path*", destination: "/api/administration/catalogue/:path*", permanent: true },
+      { source: "/api/admin/animes/:path*", destination: "/api/administration/catalogue/:path*", permanent: true },
       { source: "/api/admin/:path*", destination: "/api/administration/:path*", permanent: true },
       { source: "/api/auth/:path*", destination: "/api/authentification/:path*", permanent: true },
       { source: "/api/library/:path*", destination: "/api/bibliotheque/:path*", permanent: true },
-      // Adresses historiques : une fiche s'ouvre désormais `/serie/<id>` ou
-      // `/movie/<id>`, comme chez Vidzy.
-      { source: "/anime/:id", destination: "/serie/:id", permanent: true },
+      // L’ancienne adresse anglaise reste compatible. /anime est une vraie fiche.
+      { source: "/movie/:id", destination: "/film/:id", permanent: true },
     ];
   },
   async rewrites() {

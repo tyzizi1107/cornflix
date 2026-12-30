@@ -55,6 +55,15 @@ function appendMissingSection(sections: HomeSectionSetting[], id: HomeSectionId,
       return;
     }
   }
+  if (id === "mangaRecommendations") {
+    const mangaAnchor = sections.findIndex((section) => section.id === "continueMangaReading");
+    const videoAnchor = sections.findIndex((section) => section.id === "continueWatching");
+    const anchor = mangaAnchor >= 0 ? mangaAnchor : videoAnchor;
+    if (anchor >= 0) {
+      sections.splice(anchor + 1, 0, { id, enabled });
+      return;
+    }
+  }
   sections.push({ id, enabled });
 }
 

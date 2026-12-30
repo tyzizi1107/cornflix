@@ -15,29 +15,31 @@ type Props = {
   episode?: number;
   blurImage?: boolean;
   watchPosition?: number;
+  portrait?: boolean;
 };
 
 /** Présentation commune aux reprises de visionnage et de lecture. */
 export function ResumeCard({
   href, title, subtitle, image, overlayText, progress, onRemove,
-  episode, blurImage, watchPosition,
+  episode, blurImage, watchPosition, portrait = false,
 }: Props) {
   return (
-    <div className="group group/cw relative w-[300px] shrink-0 snap-start lg:w-[calc((100%-40px)/3)]">
+    <div className={`group group/cw relative shrink-0 snap-start ${portrait ? "w-[148px] sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]" : "w-[300px] lg:w-[calc((100%-40px)/3)]"}`}>
       <Link href={href} data-watch-position={watchPosition} className="block">
-        <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
+        <div className={`relative overflow-hidden rounded-lg bg-panel ${portrait ? "aspect-[2/3]" : "aspect-[424/167]"}`}>
           <PosterImage
             src={image}
             alt=""
             episode={episode}
-            className={`h-full w-full object-cover transition duration-500 group-hover/cw:scale-[1.03] ${blurImage ? "scale-110 blur-xl" : ""}`}
+            fit={portrait ? "contain" : "cover"}
+            className={`h-full w-full transition duration-500 group-hover/cw:scale-[1.03] ${blurImage ? "scale-110 blur-xl" : ""}`}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-bg/0 via-bg/5 to-bg/95" />
-          <div className="absolute bottom-[25px] left-4 right-4 flex items-center gap-3.5">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">
+          <div className={`absolute flex items-center ${portrait ? "bottom-4 left-3 right-3 gap-2" : "bottom-[25px] left-4 right-4 gap-3.5"}`}>
+            <span className={`grid shrink-0 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand ${portrait ? "size-8 sm:size-10" : "size-10"}`}>
               <FigPlayIcon className="h-5 w-5" />
             </span>
-            {overlayText && <span className="truncate text-xs font-medium text-white">{overlayText}</span>}
+            {overlayText && <span className={`${portrait ? "min-w-0" : "truncate"} text-xs font-medium text-white`}>{overlayText}</span>}
           </div>
           {progress !== null && (
             <div className="absolute inset-x-4 bottom-[5px] h-[3px] rounded-sm bg-[#59564d]">

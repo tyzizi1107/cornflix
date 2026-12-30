@@ -11,13 +11,18 @@ type Props = {
   className?: string;
   fallbackClassName?: string;
   episode?: number;
+  fit?: "cover" | "contain";
+  /** Première rangée : charge tout de suite, sans attendre le défilement. */
+  priority?: boolean;
+  /** Largeur réellement affichée, pour les tailles d’affiche TMDB. */
+  sizes?: string;
 };
 
 export function PosterImage(props: Props) {
   return <Thumbnail key={props.src} {...props} />;
 }
 
-function Thumbnail({ src, alt, className, fallbackClassName, episode }: Props) {
+function Thumbnail({ src, alt, className, fallbackClassName, episode, fit = "cover", priority = false, sizes }: Props) {
   const [state, setState] = useState<"pending" | "ready" | "failed">("pending");
   const [cached] = useState(() => !!src && displayed.has(src));
   function ready() {
@@ -31,7 +36,7 @@ function Thumbnail({ src, alt, className, fallbackClassName, episode }: Props) {
         <img
           src={episode == null ? "/images/affiche-indisponible.png" : "/images/apercu-indisponible.png"}
           alt={episode == null ? "Affiche non disponible" : "Aperçu de l’épisode non disponible"}
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
           decoding="async"
           className="size-full object-contain"
         />
@@ -46,8 +51,13 @@ function Thumbnail({ src, alt, className, fallbackClassName, episode }: Props) {
   return (
     <img
       src={src}
+      srcSet={sizes && /^https:\/\/image\.tmdb\.org\/t\/p\/(?:original|w\d+)\//.test(src)
+        ? [185, 342, 500, 780].map(width => `${src.replace(/\/t\/p\/(?:original|w\d+)\//, `/t/p/w${width}/`)} ${width}w`).join(", ")
+        : undefined}
+      sizes={sizes}
       alt={alt}
-      loading="lazy"
+      loading={priority ? "eager" : "lazy"}
+      fetchPriority={priority ? "high" : "auto"}
       decoding="async"
       referrerPolicy="no-referrer"
       data-thumbnail={cached ? "cached" : state}
@@ -56,7 +66,7 @@ function Thumbnail({ src, alt, className, fallbackClassName, episode }: Props) {
       }}
       onLoad={ready}
       onError={() => setState("failed")}
-      className={cn("h-full w-full object-cover", className)}
+      className={cn("h-full w-full", fit === "contain" ? "object-contain" : "object-cover", className)}
     />
   );
 }

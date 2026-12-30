@@ -11,11 +11,9 @@
  */
 
 import { classifyMediaType, type AnimeSummary } from "./anime-types";
-import { tmdbLogo } from "./miaw-plan";
+import { tmdbLogo } from "./catalogue-plan";
 import { isFrenchSynopsis, tmdbOverviews } from "./tmdb-overview";
 import {
-  ANIMATION_GENRE_ID,
-  JAPAN_COUNTRY,
   imageUrl,
   localeParams,
   tmdbCached,
@@ -392,4 +390,35 @@ export async function getTmdbDetail<T>(id: string, append = ""): Promise<T | nul
   const params: Record<string, string> = { ...localeParams() };
   if (append) params.append_to_response = append;
   return tmdbCached<T>(`/${mediaType}/${Number(match[2])}`, params, DETAIL_TTL);
+}
+
+/** Exploration directe, un type par page : conserve les 20 résultats TMDB sans tronquer. */
+export async function browseTmdbCatalogue(options: {
+  mediaType: MediaType;
+  q: string;
+  page: number;
+  sort: string;
+  genreId?: number;
+}): Promise<{ items: AnimeSummary[]; total: number; pages: number } | null> {
+  const { mediaType, q, page, sort, genreId } = options;
+  const dateField = mediaType === "movie" ? "primary_release_date" : "first_air_date";
+  const sortBy = sort === "recent" ? `${dateField}.desc` : sort === "note" ? "vote_average.desc" : "popularity.desc";
+  const data = await tmdbCached<RawList>(q ? `/search/${mediaType}` : `/discover/${mediaType}`, {
+    ...localeParams(),
+    page: Math.max(1, Math.min(MAX_PAGE, page)),
+    ...(q ? { query: q } : {
+      sort_by: sortBy,
+      ...(genreId ? { with_genres: genreId } : {}),
+      ...(sort === "note" ? { "vote_count.gte": 50 } : {}),
+    }),
+  }, LIST_TTL);
+  if (!data || !Array.isArray(data.results)) return null;
+  const genres = new Map((await tmdbGenres()).map(genre => [genre.id, genre.name]));
+  const items = data.results.flatMap(raw => {
+    const item = summaryOf(raw, mediaType);
+    if (!item) return [];
+    item.genres = [...new Set([...(item.genres ?? []), ...(raw.genre_ids ?? []).map(id => genres.get(id)).filter((name): name is string => Boolean(name))])];
+    return [item];
+  });
+  return { items, total: Number(data.total_results) || 0, pages: Math.min(MAX_PAGE, Number(data.total_pages) || 0) };
 }

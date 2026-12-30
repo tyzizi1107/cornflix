@@ -263,7 +263,15 @@ function toLanguage(value: string | undefined): ProviderLanguage | null {
 
 async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
   const response = await fetchText(url, {
-    headers: { ...BASE_HEADERS, Accept: "application/json" },
+    headers: {
+      ...BASE_HEADERS,
+      Accept: "application/json",
+      Referer: `${SITE}/`,
+      Origin: SITE,
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty",
+    },
     signal,
     timeoutMs: 6_000,
   });
@@ -277,7 +285,15 @@ async function getJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
 
 async function getHtml(url: string, signal: AbortSignal): Promise<string | null> {
   const response = await fetchText(url, {
-    headers: { ...BASE_HEADERS, Accept: "text/html" },
+    headers: {
+      ...BASE_HEADERS,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      Referer: `${SITE}/`,
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Dest": "document",
+      "Upgrade-Insecure-Requests": "1",
+    },
     signal,
     timeoutMs: 10_000,
   });
@@ -397,6 +413,11 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
   const site = new URL(context.providerSite || SITE).origin;
   const query = titles[0];
   if (!query) return [];
+  const wantedSeason = season ?? 1;
+  const wantedEpisode = episode ?? 1;
+  const tmdbMeta = mediaType === "tv"
+    ? { tmdbSeason: wantedSeason, tmdbEpisode: wantedEpisode }
+    : {};
 
   // 1. Recherche. `id` est le tmdbId : on garde la fiche EXACTE, rien d'autre.
   const wantedKind = mediaType === "tv" ? "series" : "movie";
@@ -416,18 +437,14 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
 
   // 2. Page de lecture. La numérotation de Miaw suit TMDB, mais `episode`
   //    peut arriver en absolu : on tente la valeur telle quelle puis l'absolu.
-  const pageUrls: string[] = [];
-  if (mediaType === "tv") {
-    const candidates = new Set<number>([Number(episode ?? 1)]);
-    if (context.absoluteEpisode) candidates.add(context.absoluteEpisode);
-    for (const number of candidates) {
-      pageUrls.push(`${site}/series/${exact.slug}/episode/${number}/saison/${season ?? 1}`);
-    }
-  } else {
-    // Les films ont leur page de lecture à part (`/film/<slug>/regarder`),
-    // la fiche `/film/<slug>` ne contient aucun lecteur.
-    pageUrls.push(`${site}/film/${exact.slug}/regarder`);
-  }
+  const pageEpisodes = mediaType === "tv"
+    ? [...new Set([wantedEpisode, ...(context.absoluteEpisode ? [Number(context.absoluteEpisode)] : [])])]
+    : [];
+  // Les films ont leur page de lecture à part (`/film/<slug>/regarder`), la
+  // fiche `/film/<slug>` ne contient aucun lecteur.
+  const pageUrls = mediaType === "tv"
+    ? pageEpisodes.map((number) => `${site}/series/${exact.slug}/episode/${number}/saison/${wantedSeason}`)
+    : [`${site}/film/${exact.slug}/regarder`];
 
   for (const [candidateIndex, pageUrl] of pageUrls.entries()) {
     const html = await getHtml(pageUrl, signal);
@@ -435,11 +452,9 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
     const target = parseTarget(html);
     // Garde-fou : la page doit parler du même tmdbId et du même épisode.
     if (target.tmdbId && target.tmdbId !== tmdbId) continue;
-    if (mediaType === "tv" && target.season != null && target.season !== (season ?? 1)) continue;
-    // Certains résultats Miaw affichent un lecteur de repli. Si la page déclare
-    // un épisode, il doit correspondre au numéro de l'URL qui vient d'être testée.
-    const expectedPageEpisode = [...new Set([Number(episode ?? 1), ...(context.absoluteEpisode ? [context.absoluteEpisode] : [])])][candidateIndex];
-    if (mediaType === "tv" && target.episode != null && expectedPageEpisode != null && target.episode !== expectedPageEpisode) continue;
+    // La page doit déclarer la saison et l'épisode demandés : sans preuve, un
+    // lecteur de repli pouvait servir un autre épisode du même anime.
+    if (mediaType === "tv" && (target.season !== wantedSeason || target.episode !== pageEpisodes[candidateIndex])) continue;
 
     const uniquePlayers = new Map<string, MiawPlayer>();
     for (const player of parsePlayers(html)) {
@@ -495,6 +510,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
             host: extra.host ?? player.host,
             qualities: extra.qualities,
             headers: extra.headers ?? {},
+            ...tmdbMeta,
           };
           if (publish(stream)) streams.push(stream);
         }
@@ -603,6 +619,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         episodeNumber: target.episode ?? episode,
         host: player.host,
         qualities,
+        ...tmdbMeta,
         // Le CDN uqload vérifie le Referer ; Miaw envoie le sien.
         headers: { Referer: `${site}/`, Origin: site },
       };

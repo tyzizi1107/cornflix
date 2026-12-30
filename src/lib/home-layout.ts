@@ -1,9 +1,9 @@
 import { unstable_cache } from "next/cache";
-import { getDb } from "./mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
 import { normalizeHomeLayout, type HomeLayout } from "./home-editor";
 
 export async function homeLayouts() {
-  return (await getDb()).collection<HomeLayout & { _id: string }>("homeLayouts");
+  return scopedCollection<HomeLayout & { _id: string }>(await getDb(), COLLECTIONS.accueil, KINDS.homeLayout);
 }
 
 export async function readHomeLayout(): Promise<HomeLayout> {
@@ -11,4 +11,4 @@ export async function readHomeLayout(): Promise<HomeLayout> {
   return normalizeHomeLayout(doc);
 }
 
-export const cachedHomeLayout = unstable_cache(readHomeLayout, ["home-layout"], { revalidate: 300, tags: ["home-layout"] });
+export const cachedHomeLayout = unstable_cache(readHomeLayout, ["home-layout-v2"], { revalidate: 300, tags: ["home-layout"] });

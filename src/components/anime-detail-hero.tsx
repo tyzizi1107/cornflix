@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PrefetchKind } from "next/dist/client/components/router-reducer/router-reducer-types";
 import { episodeKey, resumeTarget } from "@/lib/resume";
+import { warmWatch } from "@/lib/warm-watch";
 import { PartyIcon } from "./party-icon";
 import { PartyStartLink } from "@/components/party-start-link";
 import { useEffect, useState } from "react";
-import { warmWatch } from "@/lib/warm-watch";
 import { HeroBackdrop } from "@/components/hero-backdrop";
 import { FigInfoIcon, FigPlayIcon } from "@/components/figma-icons";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 
 type Props = {
   animeId: string;
+  animeType?: string;
   titre: string;
   logo: string | null;
   synopsis: string;
@@ -28,8 +29,6 @@ type Props = {
   genres: string[];
   playHref: string | null;
   isMovie: boolean;
-  hasVostfr: boolean;
-  hasVf: boolean;
   seasons: SeasonIndex[];
   score: number;
   featuredHref?: string;
@@ -37,6 +36,7 @@ type Props = {
 
 export function AnimeDetailHero({
   animeId,
+  animeType,
   titre,
   logo,
   synopsis,
@@ -46,8 +46,6 @@ export function AnimeDetailHero({
   genres,
   playHref,
   isMovie,
-  hasVostfr,
-  hasVf,
   seasons,
   score,
   featuredHref,
@@ -61,23 +59,25 @@ export function AnimeDetailHero({
   const [shareStatus, setShareStatus] = useState("");
   const season = user && entry ? seasons.find((item) => item.slug === entry.season) : null;
   const resume = season?.episodes.find((item) => item.number === entry.episode);
-  const preferred = isMovie ? "vf" : (resume && entry.language) ?? user?.preferences.preferredLanguage;
-  const language = hasVf && (!hasVostfr || preferred === "vf") ? "vf" : "vostfr";
-  const path = resume ? watchHref(animeId, season.slug, resume.number) : playHref;
-  const target = path && `${path}?lang=${isMovie ? "vf" : language}`;
+  const path = resume ? watchHref(animeId, season.slug, resume.number, undefined, animeType) : playHref;
+  const target = path;
   const position = user?.preferences.playerResume && resume
     ? resumeTarget(positions[episodeKey(animeId, entry.season, entry.episode)])
     : 0;
   const count = seasons.reduce((sum, item) => sum + item.episodes.length, 0);
   useEffect(() => {
     if (!target || loading) return;
-    let active = true;
+    const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (network?.saveData || network?.effectiveType?.includes("2g")) return;
     const timer = window.setTimeout(() => {
+      if (document.hidden) return;
       router.prefetch(target, { kind: PrefetchKind.FULL });
-      warmWatch(target, { prepareVideo: true, position, priority: 1, shouldContinue: () => active });
-    }, 200);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [target, position, loading, router]);
+      // Une seule cible évidente sur une fiche. Le hero de l'accueil défile :
+      // ne pas déclencher une recherche provider à chaque changement de slide.
+      if (!featuredHref) warmWatch(target, { priority: 3, preferLanguage: user?.preferences.preferredLanguage });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [target, loading, router, featuredHref, user?.preferences.preferredLanguage]);
 
   const heading = logo ? (
     <img
@@ -195,6 +195,10 @@ export function AnimeDetailHero({
                 <Link
                   href={target}
                   data-watch-position={position}
+                  onClick={() => {
+                    performance.mark("cornflix:watch-click");
+                    warmWatch(target, { priority: 5, preferLanguage: user?.preferences.preferredLanguage });
+                  }}
                   className={cn(
                     "inline-flex h-13 items-center justify-center gap-2 rounded-2xl bg-brand px-5 text-sm font-bold text-white transition",
                     featuredHref && "w-56",
@@ -264,7 +268,7 @@ export function AnimeDetailHero({
       </section>
       {!featuredHref && !isMovie && (
         <div className="relative mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-10">
-          <EpisodeCarousel animeId={animeId} seasons={seasons} language={language} />
+          <EpisodeCarousel animeId={animeId} animeType={animeType} seasons={seasons} />
         </div>
       )}
     </>

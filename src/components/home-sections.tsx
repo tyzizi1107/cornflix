@@ -53,7 +53,7 @@ export function HomeSections({
       className="relative mx-auto mt-8 max-w-[1480px] space-y-12 px-4 sm:mt-10 sm:px-6 lg:px-10"
     >
       {ids.map((id) => (
-        <div key={id}>{sections[id]}</div>
+        <div key={id} className="empty:hidden">{sections[id]}</div>
       ))}
     </div>
   );

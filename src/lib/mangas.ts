@@ -19,15 +19,16 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { AnimeSummary } from "./anime-types";
 import { fetchTmdbDetails } from "./anime-sama-tmdb";
 import { summaryFromDocument, type CatalogueDocument } from "./catalogue-db";
-import { COLLECTIONS, getDb } from "./mongodb";
-import { fetchText } from "./providers/types";
-import { selectMangaVariant, isColorMangaVariant, isMonochromeMangaVariant, type MangaLanguage, type MangaEntry, type MangaInfo, type MangaScanMeta, type MangaVariant, type MangaWatchResult } from "./mangas-types";
-import { mergeMangaCatalogue, mangaWatchBatch, parseMangaChapterCounts, parseMangaChapterNumber } from "./manga-source-data";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
+import { fetchText } from "./http";
+import { selectMangaVariant, isColorMangaVariant, isMonochromeMangaVariant, type MangaLanguage, type MangaEntry, type MangaInfo, type MangaScanMeta, type MangaVariant, type MangaWatchResult, type MangaSweepState } from "./mangas-types";
+import { newlyDetectedChapters, mergeMangaCatalogue, mangaWatchBatch, mangaWatchTargets, collectMangaSitemaps, mangaCataloguePageCount, createMangaSweep, advanceMangaSweep, parseMangaChapterCounts, parseMangaChapterNumber } from "./manga-source-data";
 import { MANGA_SCAN_ORIGIN } from "./manga-pages";
 export { selectMangaVariant } from "./mangas-types";
 import { imageUrl, localeParams, tmdbCached, type MediaType } from "./tmdb";
 import { TMDB_OVERVIEW_FALLBACK, tmdbOverview } from "./tmdb-overview";
 import { normalizeTitle } from "./title-search";
+import { logSyncTitles, syncEvent, syncStep } from "./sync-progress";
 
 export type { MangaLanguage, MangaEntry, MangaInfo, MangaScanMeta, MangaVariant } from "./mangas-types";
 
@@ -48,12 +49,17 @@ type CardMeta = { titre: string; affiche: string | null; scanLike: boolean };
 type CacheEntry<T> = { at: number; value: T };
 
 let listCache: CacheEntry<MangaEntry[]> | null = null;
-let listInflight: Promise<MangaEntry[]> | null = null;
-type MangaCatalogueRefresh = { refreshed: boolean; count: number; added: number; addedSlugs?: string[]; error?: string };
+type MangaCatalogueRefresh = {
+  refreshed: boolean;
+  count: number;
+  added: number;
+  addedSlugs?: string[];
+  addedEntries?: Array<{ slug: string; titre: string }>;
+  error?: string;
+};
 let listRefreshInflight: Promise<MangaCatalogueRefresh> | null = null;
 let listLastAttempt = 0;
 let listLastStoreCheck = 0;
-let listStoreCheckInflight: Promise<void> | null = null;
 const scanLastFailure = new Map<string, number>();
 let mangaWatchInflight: Promise<MangaWatchResult> | null = null;
 const scanMetaCache = new Map<string, CacheEntry<MangaScanMeta>>();
@@ -89,6 +95,7 @@ type StoredScanMeta = {
   variant: string;
   lang: string;
   meta: MangaScanMeta;
+  lastChapterAddedAt?: Date;
   updatedAt: Date;
   checkedAt: Date;
 };
@@ -207,27 +214,24 @@ function parseSitemap(xml: string): Map<string, Map<string, Set<string>>> {
 // Une limitation explicite de la source suspend les nouvelles requêtes manga
 // pendant un court délai; les copies déjà disponibles restent lisibles.
 let mangaRateLimitedUntil = 0;
+let mangaAccessStatus: number | null = null;
 async function fetchMangaSource(url: string, options: Parameters<typeof fetchText>[1]) {
   if (Date.now() < mangaRateLimitedUntil) return null;
   const response = await fetchText(url, options);
-  if (response?.status === 429) mangaRateLimitedUntil = Date.now() + 120_000;
+  if (response?.status === 429 || response?.status === 403) {
+    mangaRateLimitedUntil = Date.now() + 120_000;
+    mangaAccessStatus = response.status;
+  }
   return response;
 }
 
-async function fetchSitemap(): Promise<string | null> {
+async function fetchSitemap() {
   const options = { timeoutMs: 20_000, headers: { Accept: "application/xml,text/xml,*/*" }, redirect: "follow" as const };
-  const response = await fetchMangaSource(`${SITE}/sitemap.xml`, options);
-  if (!response?.ok) return null;
-  if (!/<sitemapindex\b/i.test(response.text)) return response.text;
-  const origin = new URL(response.url).origin;
-  const children = [...response.text.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].flatMap((match) => {
-    try {
-      const url = new URL(decodeHtml(match[1]!.trim()), origin);
-      return url.origin === origin && url.protocol === "https:" ? [url.href] : [];
-    } catch { return []; }
-  }).slice(0, 12);
-  const documents = await mapLimit([...new Set(children)], 3, (url) => fetchMangaSource(url, options));
-  return documents.filter((item) => item?.ok).map((item) => item!.text).join("\n") || null;
+  return collectMangaSitemaps(`${SITE}/sitemap.xml`, async (url) => {
+    const response = await fetchMangaSource(url, options);
+    return response?.ok ? response : null;
+  }, (xml) => [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]+?))\s*<\/loc>/gi)]
+    .map((match) => decodeHtml((match[1] ?? match[2] ?? "").trim())));
 }
 
 function readHtmlAttribute(tag: string, name: string): string | undefined {
@@ -236,11 +240,12 @@ function readHtmlAttribute(tag: string, name: string): string | undefined {
   return value == null ? undefined : decodeHtml(value);
 }
 
-function parseCards(html: string, cards: Map<string, CardMeta>) {
+function parseCards(html: string, cards: Map<string, CardMeta>, filteredScans = false) {
   const matches = [...html.matchAll(/<div\b[^>]*>/gi)].filter((match) => {
     const classes = readHtmlAttribute(match[0], "class")?.split(/\s+/) ?? [];
     return classes.includes("as-carte") && classes.includes("as-carte-oeuvre");
   });
+  let parsed = 0;
   for (let i = 0; i < matches.length; i++) {
     const current = matches[i]!;
     const chunk = html.slice(current.index, matches[i + 1]?.index ?? html.length);
@@ -250,9 +255,11 @@ function parseCards(html: string, cards: Map<string, CardMeta>) {
     if (!slug) continue;
     const titre = (readHtmlAttribute(current[0], "data-nom") ?? readHtmlAttribute(chunk, "data-nom") ?? "").replace(/\s+/g, " ").trim() || prettifySlug(slug);
     const rawImage = readHtmlAttribute(current[0], "data-img") ?? readHtmlAttribute(chunk, "data-img");
-    const scanLike = /as-badge-(?:scan|webtoon)\b/i.test(chunk);
+    const scanLike = filteredScans || /as-badge-(?:scan|webtoon)\b/i.test(chunk);
+    parsed++;
     cards.set(slug, { titre, affiche: thumbUrl(rawImage, slug), scanLike });
   }
+  return parsed;
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
@@ -271,7 +278,7 @@ async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Prom
 
 async function fetchFragmentPage(page: number): Promise<{ liste?: string; total?: number } | null> {
   // `type[]=Scans` renvoie les œuvres qui ont au moins un scan ou un webtoon
-  // (1219 œuvres, 26 pages) : inutile de parcourir les 55 pages du catalogue complet.
+  // La taille et le nombre de pages sont déterminés par la réponse de la source.
   const response = await fetchMangaSource(`${SITE}/catalogue/fragment.php?type%5B%5D=Scans&page=${page}`, {
     timeoutMs: 12_000,
     headers: { Accept: "application/json" },
@@ -285,20 +292,23 @@ async function fetchFragmentPage(page: number): Promise<{ liste?: string; total?
   }
 }
 
-async function fetchCatalogueCards(): Promise<Map<string, CardMeta>> {
+async function fetchCatalogueCards() {
   const cards = new Map<string, CardMeta>();
   const first = await fetchFragmentPage(1).catch(() => null);
-  if (!first?.liste) return cards;
-  parseCards(first.liste, cards);
-  const total = Number(first.total) || 0;
-  const pages = Math.min(90, Math.max(1, Math.ceil(total / 48)));
-  if (pages <= 1) return cards;
-  const pageNumbers = Array.from({ length: pages - 1 }, (_, index) => index + 2);
-  const results = await mapLimit(pageNumbers, 4, (page) => fetchFragmentPage(page).catch(() => null));
+  if (typeof first?.liste !== "string") return { cards, pages: 0, expectedPages: null, failed: 1 };
+  const pageSize = parseCards(first.liste, cards, true);
+  const expectedPages = mangaCataloguePageCount(first.total, pageSize);
+  if (expectedPages === null) return { cards, pages: 1, expectedPages, failed: 1 };
+  let pages = 1;
+  let failed = 0;
+  const pageNumbers = Array.from({ length: expectedPages - 1 }, (_, index) => index + 2);
+  const results = await mapLimit(pageNumbers, 3, (page) => fetchFragmentPage(page).catch(() => null));
   for (const result of results) {
-    if (result?.liste) parseCards(result.liste, cards);
+    if (typeof result?.liste === "string" && parseCards(result.liste, cards, true) > 0) pages++;
+    else failed++;
   }
-  return cards;
+  if (cards.size < Number(first.total) && !failed) failed++;
+  return { cards, pages, expectedPages, failed };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -385,9 +395,9 @@ async function findCatalogueRecordBySlugOrTitle(
 ): Promise<CatalogueIndexRecord | null> {
   try {
     const db = await getDb();
-    const collection = db.collection<CatalogueDocument>(COLLECTIONS.catalogue);
+    const collection = scopedCollection<CatalogueDocument>(db, COLLECTIONS.catalogue, KINDS.anime);
     const direct = await collection.findOne(
-      { animeSamaSlug: slug.trim().toLowerCase() },
+      { animeSamaSlug: slug.trim().toLowerCase(), adminRemoved: { $ne: true } },
       { projection: CATALOGUE_PROJECTION },
     );
     const directRecord = direct ? catalogueRecordFromDocument(direct) : null;
@@ -397,7 +407,7 @@ async function findCatalogueRecordBySlugOrTitle(
     if (!uniqueTitles.length) return null;
     for (const field of ["title", "originalTitle", "titles.fr"] as const) {
       const docs = await collection
-        .find({ [field]: { $in: uniqueTitles } }, { projection: CATALOGUE_PROJECTION })
+        .find({ [field]: { $in: uniqueTitles }, adminRemoved: { $ne: true } }, { projection: CATALOGUE_PROJECTION })
         .limit(8)
         .toArray();
       const record = bestCatalogueRecord(docs);
@@ -415,9 +425,8 @@ async function findCatalogueRecordByTmdb(
 ): Promise<CatalogueIndexRecord | null> {
   try {
     const db = await getDb();
-    const docs = await db
-      .collection<CatalogueDocument>(COLLECTIONS.catalogue)
-      .find({ tmdbId }, { projection: CATALOGUE_PROJECTION })
+    const docs = await scopedCollection<CatalogueDocument>(db, COLLECTIONS.catalogue, KINDS.anime)
+      .find({ tmdbId, adminRemoved: { $ne: true } }, { projection: CATALOGUE_PROJECTION })
       .limit(5)
       .toArray();
     const records = docs
@@ -507,7 +516,7 @@ function applyInfoToCachedEntry(slug: string, info: MangaInfo): void {
 async function readStoredMangaInfo(slug: string): Promise<CacheEntry<MangaInfo> | null> {
   try {
     const db = await getDb();
-    const doc = await db.collection<StoredMangaInfo>(COLLECTIONS.mangas).findOne({ _id: slug });
+    const doc = await scopedCollection<StoredMangaInfo>(db, COLLECTIONS.mangas, KINDS.manga).findOne({ _id: slug });
     if (!doc?.info) return null;
     const at = new Date(doc.checkedAt ?? doc.updatedAt ?? 0).getTime();
     if (!Number.isFinite(at) || at <= 0) return null;
@@ -521,8 +530,7 @@ async function readStoredMangaInfoMap(): Promise<Map<string, StoredMangaInfoReco
   const map = new Map<string, StoredMangaInfoRecord>();
   try {
     const db = await getDb();
-    const docs = await db
-      .collection<StoredMangaInfo>(COLLECTIONS.mangas)
+    const docs = await scopedCollection<StoredMangaInfo>(db, COLLECTIONS.mangas, KINDS.manga)
       .find({}, { projection: { _id: 1, info: 1, checkedAt: 1, updatedAt: 1 } })
       .toArray();
     for (const doc of docs) {
@@ -541,7 +549,7 @@ async function persistMangaInfo(slug: string, info: MangaInfo): Promise<void> {
   try {
     const db = await getDb();
     const now = new Date();
-    await db.collection<StoredMangaInfo>(COLLECTIONS.mangas).updateOne(
+    await scopedCollection<StoredMangaInfo>(db, COLLECTIONS.mangas, KINDS.manga).updateOne(
       { _id: slug },
       { $set: { slug, info, updatedAt: now, checkedAt: now } },
       { upsert: true },
@@ -791,12 +799,19 @@ export async function resolveMangaDisplayInfo(entry: MangaEntry, meta?: MangaSca
   return Promise.race([resolveMangaInfo(entry, meta).catch(() => fallback), deadline]).finally(() => clearTimeout(timer));
 }
 
-async function buildMangas(): Promise<MangaEntry[]> {
-  const [sitemapXml, cards] = await Promise.all([
-    fetchSitemap().catch(() => null),
-    fetchCatalogueCards().catch(() => new Map<string, CardMeta>()),
+async function buildMangas() {
+  const [sitemap, catalogue] = await Promise.all([
+    fetchSitemap().catch(() => ({ xml: "", documents: 0, failed: 1 })),
+    fetchCatalogueCards().catch(() => ({ cards: new Map<string, CardMeta>(), pages: 0, expectedPages: null, failed: 1 })),
   ]);
-  const works = sitemapXml ? parseSitemap(sitemapXml) : new Map<string, Map<string, Set<string>>>();
+  const { cards } = catalogue;
+  const works = parseSitemap(sitemap.xml);
+  const error = sitemap.failed || catalogue.failed
+    ? "Inventaire Anime-Sama partiel : certaines pages ou sous-sitemaps sont indisponibles. Titres connus conservés."
+    : undefined;
+  syncEvent({ source: "mangas", action: error ? "warning" : "info", title: "Inventaire Anime-Sama", detail:
+    `${catalogue.pages}/${catalogue.expectedPages ?? "?"} pages du catalogue · ${cards.size} titres filtrés · ${sitemap.documents} sitemap(s) · ${works.size} titres depuis le sitemap` });
+
   const slugs = new Set<string>(works.keys());
   for (const [slug, card] of cards) {
     if (card.scanLike) slugs.add(slug);
@@ -839,7 +854,7 @@ async function buildMangas(): Promise<MangaEntry[]> {
     });
   }
   entries.sort((a, b) => a.titre.localeCompare(b.titre, "fr", { sensitivity: "base", numeric: true }));
-  return entries;
+  return { entries, error };
 }
 
 /** Applique les métadonnées déjà persistées et retourne les fiches encore à résoudre. */
@@ -999,11 +1014,15 @@ function decodeStoredList(data: unknown): MangaEntry[] | null {
 async function readStoredList(): Promise<CacheEntry<MangaEntry[]> | null> {
   try {
     const db = await getDb();
-    const doc = await db.collection<StoredListDoc>(COLLECTIONS.freshness).findOne({ _id: LIST_DOC_ID });
+    const doc = await scopedCollection<StoredListDoc>(db, COLLECTIONS.accueil, KINDS.veille).findOne({ _id: LIST_DOC_ID });
     if (!doc || doc.encoding !== LIST_ENCODING || !doc.data) return null;
     const value = decodeStoredList(doc.data);
     if (!value) return null;
-    return { at: Number(doc.at) || 0, value };
+    const at = Number(doc.at) || 0;
+    // Anciens caches sans date d'ajout : considérer la date du cache comme date d'entrée.
+    const fallback = at > 0 && at <= Date.now() ? at : Date.now();
+    for (const entry of value) if (!entry.addedAt) entry.addedAt = fallback;
+    return { at, value };
   } catch {
     return null;
   }
@@ -1018,8 +1037,7 @@ function writeStoredList(items: MangaEntry[], at: number): Promise<void> {
     .then(async () => {
       try {
         const db = await getDb();
-        await db
-          .collection<StoredListDoc>(COLLECTIONS.freshness)
+        await scopedCollection<StoredListDoc>(db, COLLECTIONS.accueil, KINDS.veille)
           .updateOne({ _id: LIST_DOC_ID, $or: [{ at: { $lte: at } }, { at: { $exists: false } }] }, { $set: payload }, { upsert: true });
       } catch {
         // Le cache Mongo est facultatif : la liste reste en mémoire.
@@ -1040,7 +1058,7 @@ function scheduleStoredListWrite(): void {
 }
 
 /** Synchronisation sans destruction des données : un catalogue incomplet reste exploitable. */
-async function refreshMangaCatalogue(): Promise<MangaCatalogueRefresh> {
+async function refreshMangaCatalogue(force = false): Promise<MangaCatalogueRefresh> {
   if (listRefreshInflight) return listRefreshInflight;
   listRefreshInflight = (async () => {
     const stored = await readStoredList();
@@ -1049,15 +1067,19 @@ async function refreshMangaCatalogue(): Promise<MangaCatalogueRefresh> {
     const previous = listCache?.value ?? [];
     const count = previous.length;
     const now = Date.now();
-    if (listCache && now - listCache.at < LIST_REFRESH_TTL) return { refreshed: false, count, added: 0 };
-    if (listLastAttempt && now - listLastAttempt < LIST_RETRY_AFTER) return { refreshed: false, count, added: 0 };
+    if (!force && listCache && now - listCache.at < LIST_REFRESH_TTL) return { refreshed: false, count, added: 0 };
+    if (!force && listLastAttempt && now - listLastAttempt < LIST_RETRY_AFTER) return { refreshed: false, count, added: 0 };
     listLastAttempt = now;
-    const built = await buildMangas().catch(() => [] as MangaEntry[]);
+    syncStep("mangas", "Mangas : lecture du catalogue Anime-Sama");
+    const inventory = await buildMangas().catch(() => ({ entries: [] as MangaEntry[], error: "Inventaire Anime-Sama indisponible." }));
+    const built = inventory.entries;
     if (!built.length) {
       return { refreshed: false, count, added: 0, error: "Catalogue manga indisponible : dernière copie conservée." };
     }
     const known = new Set(previous.map((entry) => entry.slug));
-    const addedSlugs = previous.length ? built.filter((entry) => !known.has(entry.slug)).map((entry) => entry.slug) : [];
+    const newEntries = previous.length ? built.filter((entry) => !known.has(entry.slug)) : [];
+    const addedSlugs = newEntries.map((entry) => entry.slug);
+    const addedEntries = newEntries.map((entry) => ({ slug: entry.slug, titre: entry.titre }));
     const merged = mergeMangaCatalogue(previous, built, Date.now());
     for (const entry of merged) {
       if (entry.info) hydratedEntries.add(entry);
@@ -1067,44 +1089,22 @@ async function refreshMangaCatalogue(): Promise<MangaCatalogueRefresh> {
     listCache = { at, value: merged };
     await writeStoredList(merged, at);
     if (pending.length) scheduleMangaInfoEnrichment(merged, pending);
-    return { refreshed: true, count: merged.length, added: Math.max(0, merged.length - count), addedSlugs };
+    return { refreshed: true, count: merged.length, added: Math.max(0, merged.length - count), addedSlugs, addedEntries, error: inventory.error };
   })().finally(() => { listRefreshInflight = null; });
   return listRefreshInflight;
 }
 
-function scheduleListRefresh(): void {
-  if (!listRefreshInflight && Date.now() - listLastAttempt >= LIST_RETRY_AFTER) void refreshMangaCatalogue().catch((error) => console.warn("[mangas] catalogue :", error instanceof Error ? error.message : String(error)));
-}
-
+/** Lecture publique locale uniquement : la synchronisation admin importe les mangas. */
 export async function listMangas(): Promise<MangaEntry[]> {
-  if (listCache) {
-    if (Date.now() - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
-    else if (!listStoreCheckInflight && Date.now() - listLastStoreCheck >= 60_000) {
-      listLastStoreCheck = Date.now();
-      listStoreCheckInflight = readStoredList().then((stored) => {
-        if (stored && (!listCache || stored.at > listCache.at)) {
-          listCache = stored;
-          scheduleMangaInfoEnrichment(stored.value);
-        }
-      }).finally(() => { listStoreCheckInflight = null; });
-    }
+  const stored = await readStoredList();
+  listLastStoreCheck = Date.now();
+  if (stored) {
+    if (!listCache || stored.at >= listCache.at) listCache = stored;
     return listCache.value;
   }
-  if (listInflight) return listInflight;
-  listInflight = (async () => {
-    const stored = await readStoredList();
-    listLastStoreCheck = Date.now();
-    if (stored?.value.length) {
-      // Ne pas remplacer une liste plus récente publiée par la veille.
-      if (!listCache || stored.at > listCache.at) listCache = stored;
-      scheduleMangaInfoEnrichment(listCache.value);
-      if (Date.now() - listCache.at >= LIST_REFRESH_TTL) scheduleListRefresh();
-      return listCache.value;
-    }
-    await refreshMangaCatalogue();
-    return listCache?.value ?? [];
-  })().finally(() => { listInflight = null; });
-  return listInflight;
+  // Catalogue vierge : ne pas lancer de scraper à l'ouverture de la page.
+  listCache = null;
+  return [];
 }
 
 export async function getMangaEntry(slug: string): Promise<MangaEntry | null> {
@@ -1175,8 +1175,7 @@ function parseVariantDisplay(html: string, variant: string, lang: string): strin
 async function readStoredScanMeta(key: string): Promise<CacheEntry<MangaScanMeta> | null> {
   try {
     const db = await getDb();
-    const doc = await db
-      .collection<StoredScanMeta>(COLLECTIONS.mangaScans)
+    const doc = await scopedCollection<StoredScanMeta>(db, COLLECTIONS.mangas, KINDS.mangaScan)
       .findOne({ _id: key });
     if (!doc?.meta || !doc.meta.oeuvre?.trim()) return null;
     const parsed = parseMangaChapterCounts(doc.meta.counts);
@@ -1193,11 +1192,11 @@ async function readStoredScanMeta(key: string): Promise<CacheEntry<MangaScanMeta
   }
 }
 
-async function persistScanMeta(key: string, meta: MangaScanMeta): Promise<void> {
+async function persistScanMeta(key: string, meta: MangaScanMeta, previous?: MangaScanMeta): Promise<void> {
   try {
     const db = await getDb();
     const now = new Date();
-    await db.collection<StoredScanMeta>(COLLECTIONS.mangaScans).updateOne(
+    await scopedCollection<StoredScanMeta>(db, COLLECTIONS.mangas, KINDS.mangaScan).updateOne(
       { _id: key },
       {
         $set: {
@@ -1208,6 +1207,7 @@ async function persistScanMeta(key: string, meta: MangaScanMeta): Promise<void> 
           updatedAt: now,
           checkedAt: now,
         },
+        ...(newlyDetectedChapters(previous, meta).length ? { $max: { lastChapterAddedAt: now } } : {}),
       },
       { upsert: true },
     );
@@ -1295,7 +1295,7 @@ function refreshMangaScanMeta(
     }
     scanLastFailure.delete(key);
     scanMetaCache.set(key, { at: Date.now(), value });
-    await persistScanMeta(key, value);
+    await persistScanMeta(key, value, previous);
     return value;
   })().catch(() => {
     scanLastFailure.set(key, Date.now());
@@ -1351,32 +1351,144 @@ export async function resolveMangaSelection(
 }
 
 /** Une passe de veille récupère les nouveaux titres puis contrôle un lot tournant de versions. */
-export function refreshMangaWatch(cursor = 0, limit = 12): Promise<MangaWatchResult> {
+export function refreshMangaWatch(cursor = 0, limit = 24, sweep?: MangaSweepState | null): Promise<MangaWatchResult> {
   if (mangaWatchInflight) return mangaWatchInflight;
   mangaWatchInflight = (async () => {
-    const catalogue = await refreshMangaCatalogue();
+    const continuing = sweep !== undefined && sweep !== null;
+    // Un seul inventaire par vérification complète. Les autres lots utilisent la copie locale.
+    let catalogue: MangaCatalogueRefresh;
+    if (continuing) {
+      const stored = await readStoredList();
+      if (stored && (!listCache || stored.at > listCache.at)) listCache = stored;
+      catalogue = { refreshed: false, count: listCache?.value.length ?? 0, added: 0 };
+      if (!catalogue.count) catalogue.error = "Catalogue local indisponible : vérification suspendue.";
+    } else {
+      catalogue = await refreshMangaCatalogue(true);
+    }
     const entries = listCache?.value ?? [];
+    if (catalogue.error) {
+      syncEvent({ source: "mangas", action: "warning", title: "Catalogue manga incomplet", detail: catalogue.error });
+    } else if (catalogue.refreshed) {
+      syncEvent({
+        source: "mangas",
+        action: "info",
+        detail: `Catalogue mangas actualisé : ${catalogue.count} titres${catalogue.added ? ` · ${catalogue.added} ajout${catalogue.added > 1 ? "s" : ""}` : ""}`,
+      });
+    } else if (!continuing) {
+      syncEvent({ source: "mangas", action: "info", detail: `Catalogue mangas déjà à jour (${catalogue.count} titres).` });
+    }
+    if (catalogue.addedEntries?.length) {
+      logSyncTitles("mangas", "add", catalogue.addedEntries.map((entry) => ({
+        title: entry.titre,
+        detail: `Nouveau manga au catalogue (${entry.slug})`,
+      })), { limit: 80, moreLabel: "mangas ajoutés" });
+    }
+    const titleBySlug = new Map(entries.map((entry) => [entry.slug, entry.titre]));
     const recent = new Set(catalogue.addedSlugs ?? []);
     const priority = entries.filter((entry) => recent.has(entry.slug)).slice(0, Math.min(4, limit)).flatMap((entry) => {
       const selection = selectMangaVariant(entry);
       return selection ? [{ slug: entry.slug, variant: selection.variant.key, lang: selection.lang.code }] : [];
     });
     const batch = mangaWatchBatch(entries, cursor, Math.max(0, limit - priority.length));
-    const targets = [...new Map([...priority, ...batch.targets].map((target) => [`${target.slug}/${target.variant}/${target.lang}`, target])).values()];
+    const allTargets = mangaWatchTargets(entries);
+    const targetKey = (target: typeof allTargets[number]) => `${target.slug}/${target.variant}/${target.lang}`;
+    const targetsByKey = new Map(allTargets.map(target => [targetKey(target), target]));
+    const outcomes = new Map<string, "checked" | "cached" | "failed">();
+    let queue = sweep;
+    if (sweep === null) {
+      const db = await getDb();
+      const known = new Set(await scopedCollection<StoredScanMeta>(db, COLLECTIONS.mangas, KINDS.mangaScan).distinct("_id", { "meta.chapters.0": { $exists: true } }));
+      queue = createMangaSweep([...targetsByKey.keys()], known, Date.now());
+      queue.catalogueWarning = catalogue.error;
+    }
+    const batchKeys = queue?.pending.slice(0, limit) ?? [];
+    const targets = queue
+      ? batchKeys.flatMap(key => targetsByKey.has(key) ? [targetsByKey.get(key)!] : [])
+      : [...new Map([...priority, ...batch.targets].map(target => [targetKey(target), target])).values()];
+    const canRun = !queue || (Date.now() >= queue.nextBatchAt && entries.length > 0);
+    if (queue && canRun) {
+      for (const key of batchKeys) if (!targetsByKey.has(key)) outcomes.set(key, "failed");
+    }
     const result: MangaWatchResult = {
       catalogueRefreshed: catalogue.refreshed, catalogueCount: catalogue.count, catalogueAdded: catalogue.added,
       checked: 0, available: 0, failed: 0, newChapters: 0, nextCursor: batch.nextCursor, error: catalogue.error,
+      totalVersions: allTargets.length,
     };
-    await mapLimit(targets, 3, async (target) => {
+    if (targets.length && canRun) {
+      syncStep("mangas", `Mangas : vérification de ${targets.length} version${targets.length > 1 ? "s" : ""} de scans`);
+    } else {
+      syncEvent({ source: "mangas", action: "info", detail: "Aucune version de scan à vérifier pour ce lot." });
+    }
+    // Limite la durée d'un appel HTTP; le reliquat est traité dans le prochain lot.
+    const batchDeadline = queue ? Date.now() + 75_000 : Number.POSITIVE_INFINITY;
+    await mapLimit(canRun ? targets : [], queue ? 2 : 3, async (target) => {
+      if (Date.now() < mangaRateLimitedUntil || Date.now() >= batchDeadline) return;
       const key = `${target.slug}/${target.variant}/${target.lang}`;
+      const label = titleBySlug.get(target.slug) ?? target.slug;
       const previous = await readCachedScanMeta(key);
-      if (previous && Date.now() - previous.at < SCAN_META_REFRESH_AFTER) return;
+      if (previous && Date.now() - previous.at < SCAN_META_REFRESH_AFTER) {
+        outcomes.set(key, "cached");
+        return;
+      }
+      if (Date.now() < mangaRateLimitedUntil || Date.now() >= batchDeadline) return;
+      syncStep("mangas", `Vérification des chapitres : ${label} (${target.variant}/${target.lang})`);
       result.checked++;
       const fresh = await refreshMangaScanMeta(target.slug, target.variant, target.lang, key, previous?.value);
-      if (!fresh) { result.failed++; return; }
+      if (!fresh) {
+        result.failed++;
+        if (Date.now() >= mangaRateLimitedUntil) outcomes.set(key, "failed");
+        syncEvent({ source: "mangas", action: "warning", title: label, detail: `Chapitres indisponibles (${target.variant}/${target.lang}).` });
+        return;
+      }
       result.available++;
-      if (previous) result.newChapters += fresh.chapters.filter((chapter) => !previous.value.counts[chapter]).length;
+      outcomes.set(key, "checked");
+      if (previous) {
+        const newChapters = newlyDetectedChapters(previous.value, fresh);
+        result.newChapters += newChapters.length;
+        for (const chapter of newChapters) {
+          syncEvent({
+            source: "mangas",
+            action: "add",
+            title: `${label} — chapitre ${chapter}`,
+            detail: `Nouveau chapitre détecté (${target.variant}/${target.lang})`,
+          });
+        }
+      }
     });
+    if (Date.now() < mangaRateLimitedUntil) {
+      result.nextCursor = cursor;
+      result.error = `Anime-Sama refuse ou limite les requêtes (HTTP ${mangaAccessStatus ?? 429}) : vérification suspendue.`;
+      syncEvent({ source: "mangas", action: "warning", detail: result.error });
+    }
+    if (queue) {
+      const blocked = Date.now() < mangaRateLimitedUntil;
+      const allFailed = result.checked > 0 && result.available === 0 && result.failed === result.checked;
+      const pause = blocked
+        ? { reason: result.error!, until: mangaRateLimitedUntil }
+        : !entries.length
+          ? { reason: catalogue.error ?? "Catalogue local indisponible.", until: Date.now() + 120_000 }
+          : allFailed
+            ? { reason: "Aucune version n’a répondu correctement dans ce lot. Vérification suspendue.", until: Date.now() + 120_000 }
+            : undefined;
+      // Un lot totalement indisponible est gardé pour la reprise, au lieu de déclarer ces versions traitées.
+      if (allFailed) for (const [key, outcome] of outcomes) if (outcome === "failed") outcomes.delete(key);
+      result.sweep = canRun || pause
+        ? advanceMangaSweep(queue, outcomes, result.newChapters, Date.now(), pause)
+        : queue;
+      if (pause) result.error = pause.reason;
+      if (result.sweep.pausedReason) syncEvent({ source: "mangas", action: "warning", detail: result.sweep.pausedReason });
+      syncEvent({ source: "mangas", action: "info", detail: `Vérification complète : ${result.sweep.total - result.sweep.pending.length}/${result.sweep.total} versions traitées · ${result.sweep.failed} échecs.` });
+      // La vérification complète a sa propre file persistante; elle ne modifie pas le curseur de la veille classique.
+      result.nextCursor = cursor;
+    }
+    try {
+      const db = await getDb();
+      const stored = new Set(await scopedCollection<StoredScanMeta>(db, COLLECTIONS.mangas, KINDS.mangaScan).distinct("_id", { "meta.chapters.0": { $exists: true } }));
+      const knownTargets = allTargets.filter((target) => stored.has(`${target.slug}/${target.variant}/${target.lang}`));
+      result.knownVersions = knownTargets.length;
+      result.knownMangas = new Set(knownTargets.map((target) => target.slug)).size;
+      syncEvent({ source: "mangas", action: "info", detail: `${result.knownMangas}/${entries.length} mangas avec chapitres enregistrés · ${result.knownVersions}/${result.totalVersions} versions · ${result.checked} vérifications durant cette passe.` });
+    } catch { /* Ne pas afficher un faux compteur si Mongo est indisponible. */ }
     return result;
   })().finally(() => { mangaWatchInflight = null; });
   return mangaWatchInflight;
@@ -1392,7 +1504,7 @@ export function clearMangaCache(): void {
   scanLastFailure.clear();
   listLastAttempt = 0;
   listLastStoreCheck = 0;
-  mangaRateLimitedUntil = 0;
+  // Ne pas effacer un délai imposé par la source lors d’une invalidation du cache.
   mangaInfoCache.clear();
 }
 

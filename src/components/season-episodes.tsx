@@ -11,20 +11,20 @@ import { cn, padEpisode } from "@/lib/utils";
 
 type Props = {
   animeId: string;
+  animeType?: string;
   seasons: SeasonIndex[];
   activeSeasonSlug?: string;
   activeEpisode?: number;
   compact?: boolean;
-  fallbackPoster?: string | null;
 };
 
 export function SeasonEpisodes({
   animeId,
+  animeType,
   seasons,
   activeSeasonSlug,
   activeEpisode,
   compact = false,
-  fallbackPoster = null,
 }: Props) {
   const { user } = useAuth();
   // « auto » = VOSTFR en priorité (comportement historique), « vf » = VF en priorité.
@@ -248,7 +248,7 @@ export function SeasonEpisodes({
                   <article key={episode.number}>
                     {playable ? (
                       <Link
-                        href={watchHref(animeId, season.slug, episode.number, language)}
+                        href={watchHref(animeId, season.slug, episode.number, language, animeType)}
                         className={className}
                       >
                         {card}
@@ -319,7 +319,7 @@ export function SeasonEpisodes({
             <li key={episode.number}>
               {playable ? (
                 <Link
-                  href={watchHref(animeId, season.slug, episode.number, language)}
+                  href={watchHref(animeId, season.slug, episode.number, language, animeType)}
                   className={rowClassName}
                 >
                   {rowContent}

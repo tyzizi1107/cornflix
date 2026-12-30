@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import type { IpBlockDoc, SessionDoc, UserDoc } from "@/lib/db-types";
-import { COLLECTIONS, getDb } from "@/lib/mongodb";
+import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { normalizeIp } from "@/lib/ip-blocks";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
       ] }
     : {};
   const db = await getDb();
-  const users = await db.collection<UserDoc>(COLLECTIONS.users)
+  const users = await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user)
     .find(filter, { projection: { name: 1, email: 1, role: 1, avatar: 1, createdAt: 1, lastLoginAt: 1, lastLoginIp: 1, blockedAt: 1 } })
     .sort({ createdAt: -1 })
     .limit(200)
@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 
   const userIds = users.map((user) => user._id!);
   const sessions = userIds.length
-    ? await db.collection<SessionDoc>(COLLECTIONS.sessions)
+    ? await scopedCollection<SessionDoc>(db, COLLECTIONS.comptes, KINDS.session)
         .find({ userId: { $in: userIds }, ip: { $type: "string" } }, { projection: { userId: 1, ip: 1 } })
         .sort({ lastSeenAt: -1 })
         .toArray()
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
     if (ip && !latestIpByUser.has(userId)) latestIpByUser.set(userId, ip);
   }
   const linkedBlocks = userIds.length
-    ? await db.collection<IpBlockDoc>(COLLECTIONS.ipBlocks)
+    ? await scopedCollection<IpBlockDoc>(db, COLLECTIONS.accueil, KINDS.ipBlock)
         .find({ linkedUserId: { $in: userIds } })
         .sort({ blockedAt: -1 })
         .toArray()
@@ -59,7 +59,7 @@ export async function GET(request: Request) {
   }
   const knownIps = [...new Set([...latestIpByUser.values(), ...linkedBlocks.map((block) => block.ip)])];
   const blockedIps = knownIps.length
-    ? new Set((await db.collection<IpBlockDoc>(COLLECTIONS.ipBlocks).find({ _id: { $in: knownIps } }, { projection: { _id: 1 } }).toArray()).map((entry) => entry._id))
+    ? new Set((await scopedCollection<IpBlockDoc>(db, COLLECTIONS.accueil, KINDS.ipBlock).find({ _id: { $in: knownIps } }, { projection: { _id: 1 } }).toArray()).map((entry) => entry._id))
     : new Set<string>();
 
   return NextResponse.json({ users: users.map((user) => ({
@@ -90,17 +90,17 @@ export async function PATCH(request: Request) {
   const db = await getDb();
   const userId = new ObjectId(body.id);
   const result = body.blocked
-    ? await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+    ? await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
         { _id: userId, role: "user" },
         { $set: { blockedAt: new Date(), updatedAt: new Date() } },
       )
-    : await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+    : await scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user).updateOne(
         { _id: userId, role: "user" },
         { $unset: { blockedAt: "" }, $set: { updatedAt: new Date() } },
       );
 
   if (!result.matchedCount) return jsonError(404, "Compte utilisateur introuvable.");
-  if (body.blocked) await db.collection(COLLECTIONS.sessions).deleteMany({ userId });
+  if (body.blocked) await scopedCollection(db, COLLECTIONS.comptes, KINDS.session).deleteMany({ userId });
 
   return NextResponse.json({ ok: true, blocked: body.blocked });
 }
