@@ -38,8 +38,10 @@ export const DESSINANIME_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
 let cachedSession: DessinAnimeSession | null = null;
+let cachedClearance: { cf: string; expiresAt: number } | null = null;
 let knownClearance = "";
 let inflight: Promise<DessinAnimeSession | null> | null = null;
+let clearanceInflight: Promise<string | null> | null = null;
 
 function cookieValue(name: string): string {
   const raw = (process.env.DESSINANIME_COOKIE ?? "").replace(/^cookie:\s*/i, "");
@@ -62,6 +64,9 @@ export function envDessinAnimeCookies(): { cf: string; pass: string } {
 export function peekDessinAnimeCookies(): { cf: string; pass: string } {
   if (cachedSession && cachedSession.expiresAt > Date.now()) {
     return { cf: cachedSession.cf, pass: cachedSession.pass };
+  }
+  if (cachedClearance && cachedClearance.expiresAt > Date.now()) {
+    return { cf: cachedClearance.cf, pass: "" };
   }
   return envDessinAnimeCookies();
 }
@@ -107,6 +112,48 @@ export async function getDessinAnimeSession(
       if (inflight === task) inflight = null;
     });
   inflight = task;
+  return task;
+}
+
+/**
+ * Renouvelle uniquement `cf_clearance` (pages publiques, sitemap, listes).
+ * Le Turnstile de `player_pass` n'est pas nécessaire pour ces requêtes : on
+ * s'arrête dès que Cloudflare a posé le cookie de clearance.
+ */
+export async function refreshDessinAnimeClearance(pageUrl = `${SITE}/`): Promise<string | null> {
+  if (clearanceInflight) return clearanceInflight;
+  const acquire = async (): Promise<DessinAnimeSession> => {
+    const deadline = Date.now() + 40_000;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining < 8_000) break;
+      try {
+        return await acquireOnce(pageUrl, true, Math.min(remaining, 24_000), false);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("clearance DessinAnime indisponible");
+  };
+  const task = acquire()
+    .then((session) => {
+      cachedClearance = { cf: session.cf, expiresAt: Date.now() + 25 * 60_000 };
+      knownClearance = session.cf;
+      // La session complète contient l'ancien cf_clearance : elle n'est plus valable.
+      cachedSession = null;
+      return session.cf;
+    })
+    .catch((error) => {
+      if (process.env.PROVIDER_DEBUG === "1") {
+        console.warn("[dessinanime] clearance impossible:", error instanceof Error ? error.message : String(error));
+      }
+      return null;
+    })
+    .finally(() => {
+      if (clearanceInflight === task) clearanceInflight = null;
+    });
+  clearanceInflight = task;
   return task;
 }
 
@@ -218,7 +265,7 @@ async function clickAt(cdp: CdpConnection, x: number, y: number): Promise<void> 
 
 type BrowserCookie = { name?: string; value?: string; domain?: string; expires?: number };
 
-async function acquireOnce(pageUrl: string, freshClearance: boolean, budgetMs = 34_000): Promise<DessinAnimeSession> {
+async function acquireOnce(pageUrl: string, freshClearance: boolean, budgetMs = 34_000, requirePass = true): Promise<DessinAnimeSession> {
   const chrome = findChrome();
   if (!chrome) throw new Error("Chrome introuvable");
   const profileDir = await mkdtemp(path.join(os.tmpdir(), "cornflix-da-"));
@@ -361,16 +408,32 @@ async function acquireOnce(pageUrl: string, freshClearance: boolean, budgetMs = 
       if (debug && (tick % 5 === 0 || pass?.value)) {
         console.warn(`[dessinanime] t+${tick * 0.55 | 0}s title=${JSON.stringify(title.slice(0, 60))} links=${info.links ?? 0} cookies=${cookies.map((cookie) => cookie.name).join(",")}`);
       }
-      if (cf?.value && pass?.value) {
+      if (cf?.value && (pass?.value || !requirePass)) {
+        const cfCookie = `cf_clearance=${cf.value}`;
+        if (!requirePass) {
+          const cfExpires = Number(cf.expires) * 1000;
+          const fallback = Date.now() + 45 * 60_000;
+          const expiresAt = Number.isFinite(cfExpires) && cfExpires > Date.now()
+            ? Math.min(cfExpires - 120_000, fallback)
+            : fallback;
+          const passCookie = pass?.value ? `player_pass=${pass.value}` : "";
+          return {
+            cf: cfCookie,
+            pass: passCookie,
+            cookie: [cfCookie, passCookie].filter(Boolean).join("; "),
+            expiresAt,
+          };
+        }
+        const passCookie = `player_pass=${pass.value}`;
         const passExpires = Number(pass.expires) * 1000;
         const fallback = Date.now() + 45 * 60_000;
         const expiresAt = Number.isFinite(passExpires) && passExpires > Date.now()
           ? Math.min(passExpires - 120_000, fallback)
           : fallback;
         return {
-          cf: `cf_clearance=${cf.value}`,
-          pass: `player_pass=${pass.value}`,
-          cookie: `cf_clearance=${cf.value}; player_pass=${pass.value}`,
+          cf: cfCookie,
+          pass: passCookie,
+          cookie: `${cfCookie}; ${passCookie}`,
           expiresAt,
         };
       }

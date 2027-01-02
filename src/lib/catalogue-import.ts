@@ -6,6 +6,7 @@ import { tmdbGet, getTmdbApiKey, imageUrl } from "./tmdb";
 import { syncEvent, syncStep } from "./sync-progress";
 import { readMiawCataloguePage, readMiawDetailId, readAnimeSamaCards, readCatalogueSitemap, pickTmdbMatch, type SourceEntry, type ImportSource } from "./catalogue-import-parsers.mjs";
 import { loadCatalogueExclusions, withCatalogueVisibility, type CatalogueDocument, type CatalogueExclusionSet } from "./catalogue-db";
+import { peekDessinAnimeCookies, refreshDessinAnimeClearance } from "./dessinanime-session";
 
 const ROOTS = { miaw: "https://miaw.tv", "anime-sama": "https://anime-sama.tv", dessinanime: "https://dessinanime.cc" } as const;
 const DESSINANIME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
@@ -112,27 +113,38 @@ async function inventoryUpsert(db:Db,entries:SourceEntry[]) {
 }
 
 class SourceFailure extends Error { constructor(message:string,public status=0,public waitMs=60_000,public challenge=false){super(message);} }
-function sourceHeaders(source:ImportSource,accept:string):Record<string,string>{
+function sourceHeaders(source:ImportSource,accept:string,cookieOverride?:string):Record<string,string>{
   const headers:Record<string,string>={Accept:accept,"User-Agent":source==="dessinanime"?DESSINANIME_UA:"CornFlixCatalogue/1.0 (metadata catalogue)"};
   if(source==="dessinanime"){
-    const cookie=process.env.DESSINANIME_COOKIE?.trim().replace(/^cookie:\s*/i,"");
+    const cookie=cookieOverride||peekDessinAnimeCookies().cf||process.env.DESSINANIME_COOKIE?.trim().replace(/^cookie:\s*/i,"");
     if(cookie)headers.Cookie=cookie;
     headers["Accept-Language"]="fr-FR,fr;q=0.9";
   }
   return headers;
 }
+function cloudflareChallenge(response:Response){return response.status===403&&response.headers.get("cf-mitigated")==="challenge";}
+async function fetchSource(url:string,source:ImportSource,accept:string,cookieOverride?:string){
+  return fetch(url,{headers:sourceHeaders(source,accept,cookieOverride),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});
+}
+async function fetchSourceWithClearance(url:string,source:ImportSource,accept:string){
+  const response=await fetchSource(url,source,accept);
+  if(source!=="dessinanime"||!cloudflareChallenge(response))return response;
+  const clearance=await refreshDessinAnimeClearance();
+  if(!clearance)return response;
+  return fetchSource(url,source,accept,clearance);
+}
 async function readSource(url:string,source:ImportSource,accept:string){
   if(new URL(url).origin!==ROOTS[source])throw new SourceFailure("Adresse hors catalogue public.");
   let response:Response;
-  try {response=await fetch(url,{headers:sourceHeaders(source,accept),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
+  try {response=await fetchSourceWithClearance(url,source,accept);}catch{throw new SourceFailure("Source injoignable.");}
   if(response.status>=300 && response.status<400){
     const location=response.headers.get("location");
     if(!location)throw new SourceFailure("Redirection sans destination.",response.status);
     const destination=new URL(location,url);
     if(destination.origin!==ROOTS[source]||destination.href===url)throw new SourceFailure("Redirection hors de la source configurée.",response.status);
-    try{response=await fetch(destination,{headers:sourceHeaders(source,accept),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
+    try{response=await fetchSourceWithClearance(destination.href,source,accept);}catch{throw new SourceFailure("Source injoignable.");}
   }
-  if(!response.ok){const retry=response.headers.get("retry-after");const retryMs=retry?(Number.isFinite(Number(retry))?Number(retry)*1000:Date.parse(retry)-Date.now()):0;const challenge=response.status===403&&response.headers.get("cf-mitigated")==="challenge";throw new SourceFailure(challenge?(source==="dessinanime"?"Protection Cloudflare (captcha) : jeton DessinAnime absent ou expiré.":"Protection Cloudflare (captcha) : pages de liste indisponibles."):`HTTP ${response.status}`,response.status,Math.max(response.status===403||response.status===429?900_000:60_000,Number.isFinite(retryMs)?retryMs:0),challenge);}
+  if(!response.ok){const retry=response.headers.get("retry-after");const retryMs=retry?(Number.isFinite(Number(retry))?Number(retry)*1000:Date.parse(retry)-Date.now()):0;const challenge=cloudflareChallenge(response);throw new SourceFailure(challenge?(source==="dessinanime"?"Protection Cloudflare (captcha) : jeton DessinAnime absent ou expiré (renouvellement impossible).":"Protection Cloudflare (captcha) : pages de liste indisponibles."):`HTTP ${response.status}`,response.status,Math.max(response.status===403||response.status===429?900_000:60_000,Number.isFinite(retryMs)?retryMs:0),challenge);}
   return response.text();
 }
 
