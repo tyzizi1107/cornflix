@@ -1,4 +1,4 @@
-import { audioIndex, singleVersion } from "../audio-language";
+import { singleVersion } from "../audio-language";
 import { impersonateRequest } from "../impersonate";
 import { readPageData } from "../miaw-page";
 import { resolveProviderStream, unpackScripts, masterAudioTracks } from "./resolvers";
@@ -257,7 +257,7 @@ function toLanguage(value: string | undefined): ProviderLanguage | null {
   const raw = (value ?? "").trim().toLowerCase();
   if (raw === "vf") return "vf";
   if (raw === "vostfr") return "vostfr";
-  // « vo » ne garantit pas de sous-titres français.
+  if (raw === "vo") return "vo";
   return null;
 }
 
@@ -486,7 +486,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
       const language = toLanguage(player.language);
       const source = player.name ? `Miaw · ${player.name}` : "Miaw";
       const streamTitle = (lang: ProviderLanguage) => (
-        `${exact.title ?? query}${mediaType === "tv" ? ` S${target.season ?? season}E${target.episode ?? episode}` : ""} ${lang === "vf" ? "VF" : "VOSTFR"}`
+        `${exact.title ?? query}${mediaType === "tv" ? ` S${target.season ?? season}E${target.episode ?? episode}` : ""} ${lang.toUpperCase()}`
       );
 
       // HeiwaStream : son API renvoie plusieurs fournisseurs directs (HLS ou
@@ -510,6 +510,8 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
             host: extra.host ?? player.host,
             qualities: extra.qualities,
             headers: extra.headers ?? {},
+            startAt: extra.startAt,
+            clipDuration: extra.clipDuration,
             ...tmdbMeta,
           };
           if (publish(stream)) streams.push(stream);
@@ -582,11 +584,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         if (found) { qualities = found.qualities ?? []; tracks = found.tracks; masterUrl = found.masterUrl ?? null; }
       } else if (player.type === "moviez" && /^https?:\/\/api\.moviez\.ac\//.test(src)) {
         const found = await resolveMoviez(src, signal);
-        // Moviez peut servir la VO brute derrière le bouton VF de la fiche.
-        // Un master sans piste déclarée (uqload) reste acceptable : seul un
-        // master qui annonce explicitement une autre langue est écarté.
-        const audio = found?.tracks?.audioLanguages ?? [];
-        if (language === "vf" && audio.length > 0 && audioIndex(audio, "vf") < 0) return [];
+        // La langue réelle sera classée après résolution.
         tracks = found?.tracks;
         url = found?.url ?? null;
         if (found) qualities = found.qualities;
@@ -594,11 +592,7 @@ export async function extractMiawStreams(context: ProviderContext): Promise<Prov
         // Vrai lecteur uqload (embed `uqload.vc/embed-<code>.html` déguisé) :
         // c'est lui qui sert l'épisode ENTIER, en 360p / 720p / 1080p.
         const found = await resolveUqloadEmbed(src, signal);
-        // Uqload peut servir la VO brute sous le bouton VF, sans piste de doublage.
-        // On écarte alors ce lien sans le déplacer vers les versions sous-titrées.
-        // Beaucoup de masters n'annoncent aucune piste audio : ils restent valides.
-        const audio = found?.tracks?.audioLanguages ?? [];
-        if (language === "vf" && audio.length > 0 && audioIndex(audio, "vf") < 0) return [];
+        // La langue réelle sera classée après résolution.
         tracks = found?.tracks;
         url = found?.url ?? null;
         if (found) qualities = found.qualities;

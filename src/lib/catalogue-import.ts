@@ -1,3 +1,4 @@
+import { firstImdbId } from "./introdb-client.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import type { Db, AnyBulkWriteOperation } from "mongodb";
 import { getDb, COLLECTIONS, KINDS, scopedCollection } from "./mongodb";
@@ -6,7 +7,10 @@ import { syncEvent, syncStep } from "./sync-progress";
 import { readMiawCataloguePage, readMiawDetailId, readAnimeSamaCards, readCatalogueSitemap, pickTmdbMatch, type SourceEntry, type ImportSource } from "./catalogue-import-parsers.mjs";
 import { loadCatalogueExclusions, withCatalogueVisibility, type CatalogueDocument, type CatalogueExclusionSet } from "./catalogue-db";
 
-const ROOTS = { miaw: "https://miaw.tv", "anime-sama": "https://anime-sama.tv" } as const;
+const ROOTS = { miaw: "https://miaw.tv", "anime-sama": "https://anime-sama.tv", dessinanime: "https://dessinanime.cc" } as const;
+const DESSINANIME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+const sourceLabel = (source: ImportSource) => source === "miaw" ? "Miaw" : source === "anime-sama" ? "Anime-Sama" : "DessinAnime";
+const sourceSlugField = (source: ImportSource) => source === "miaw" ? "miawSlug" : source === "anime-sama" ? "animeSamaSlug" : "dessinAnimeSlug";
 const STATE_ID = "catalogue-import-v1";
 const DAY = 86_400_000;
 // Compteur communiqué par l'administrateur, pas un nombre de fiches à fabriquer.
@@ -17,7 +21,7 @@ const SITEMAP_BATCH=1000;
 type Job = { key: string; source: ImportSource; kind: "list" | "sitemap" | "fragment"; url: string; page: number; pages?: number; previous?: string; repeats?: number; signatures?: string[]; done?: boolean; warnings?: string; retryAt?: number; sitemapOffset?: number; sitemapSignature?: string; sitemapTotal?: number };
 type State = { _id: string; jobs: Job[]; cursor: number; holds: Partial<Record<ImportSource, number>>; finishedAt?: number; lock?: string; lockUntil?: Date; sitemapRevision?: number };
 type Inventory = SourceEntry & { _id: string; seenAt: Date; status?: "pending" | "matched" | "unmatched" | "excluded"; retryAt?: Date; catalogueId?: string; attempts?: number };
-export type CatalogueCoverage = { miawReference:number; miawDiscovered:number; miawImported:number; animeSamaDiscovered:number; animeSamaImported:number; overlap:number };
+export type CatalogueCoverage = { miawReference:number; miawDiscovered:number; miawImported:number; miawUnmatched:number; animeSamaDiscovered:number; animeSamaImported:number; animeSamaUnmatched:number; dessinAnimeDiscovered:number; dessinAnimeImported:number; dessinAnimeUnmatched:number; overlap:number };
 export type CatalogueImportResult = { totalVisible:number; discovered:number; enriched:number; imported:number; pending:number; unmatched:number; pagesDone:number; pagesTotal:number; complete:boolean; waiting:boolean; errors:string[]; coverage:CatalogueCoverage };
 export class CatalogueImportBusyError extends Error {
   constructor(public retryAfterMs:number){super("Un lot du catalogue est déjà en cours. Reprise automatique dès sa fin.");}
@@ -72,10 +76,10 @@ async function inventoryUpsert(db:Db,entries:SourceEntry[]) {
     // Les identifiants Miaw sont déjà des identifiants TMDB : créer les fiches de base
     // immédiatement, puis enrichir en arrière-plan. Aucun champ éditorial n'est écrasé.
     // Une date de sitemap peut arriver après l'import de la liste paginée.
-    const dated=batch.filter(entry=>entry.sourceActivityAt);
+    const dated=batch.filter(entry=>entry.sourceActivityAt&&!entry.tmdbId);
     if(dated.length) {
       // Ne lancer des écritures de dates que pour les fiches locales existantes.
-      const field=dated[0].source==="miaw"?"miawSlug":"animeSamaSlug";
+      const field=sourceSlugField(dated[0].source);
       const existing=await catalogue.find(withCatalogueVisibility({[field]:{$in:dated.map(entry=>entry.slug)},mergedInto:{$exists:false}},exclusions),{projection:{[field]:1,mediaType:1,id:1}}).toArray();
       const dateByKey=new Map(dated.map(entry=>[`${entry.mediaType}:${entry.slug}`,entry.sourceActivityAt!]));
       const writes:AnyBulkWriteOperation<CatalogueDocument>[]=existing.flatMap(doc=>{
@@ -84,21 +88,23 @@ async function inventoryUpsert(db:Db,entries:SourceEntry[]) {
       });
       if(writes.length)await catalogue.bulkWrite(writes,{ordered:false});
     }
-    const known=batch.filter(entry=>entry.tmdbId);
+    const withTmdb=batch.filter(entry=>entry.tmdbId);
+    const blocked=new Set(withTmdb.length?((await collection.find({_id:{$in:withTmdb.map(entryKey)},status:"unmatched"},{projection:{_id:1}}).toArray())).map(row=>String(row._id)):[]);
+    const known=withTmdb.filter(entry=>!blocked.has(entryKey(entry)));
     if(known.length){
       const writes:AnyBulkWriteOperation<CatalogueDocument>[]=known.map(entry=>{
         const id=mediaId(entry.mediaType,entry.tmdbId!);
         return {updateOne:{filter:{id},update:{
           $setOnInsert:{id,title:entry.title,tmdbId:entry.tmdbId,mediaType:entry.mediaType,format:entry.mediaType==="movie"?"film":"serie",year:entry.year,createdAt:now,needsTmdbEnrichment:true},
-          $addToSet:{sources:entry.source},$set:{miawSlug:entry.slug},
+          $addToSet:{sources:entry.source},$set:{[sourceSlugField(entry.source)]:entry.slug},
           ...(entry.sourceActivityAt?{$max:{sourceActivityAt:entry.sourceActivityAt}}:{})
         },upsert:true}};
       });
-      const saved=await catalogue.bulkWrite(writes,{ordered:true});
+      const saved=await catalogue.bulkWrite(writes,{ordered:false});
       imported+=saved.upsertedCount;
       for(const index of Object.keys(saved.upsertedIds)){
         const entry=known[Number(index)];
-        if(entry)syncEvent({source:"catalogue",action:"add",title:entry.title,detail:`${entry.source==="miaw"?"Miaw":"Anime-Sama"} · ${entry.mediaType==="movie"?"film":"série"} · TMDB #${entry.tmdbId} · fiche locale créée`});
+        if(entry)syncEvent({source:"catalogue",action:"add",title:entry.title,detail:`${sourceLabel(entry.source)} · ${entry.mediaType==="movie"?"film":"série"} · TMDB #${entry.tmdbId} · fiche locale créée`});
       }
     }
   }
@@ -106,18 +112,27 @@ async function inventoryUpsert(db:Db,entries:SourceEntry[]) {
 }
 
 class SourceFailure extends Error { constructor(message:string,public status=0,public waitMs=60_000,public challenge=false){super(message);} }
+function sourceHeaders(source:ImportSource,accept:string):Record<string,string>{
+  const headers:Record<string,string>={Accept:accept,"User-Agent":source==="dessinanime"?DESSINANIME_UA:"CornFlixCatalogue/1.0 (metadata catalogue)"};
+  if(source==="dessinanime"){
+    const cookie=process.env.DESSINANIME_COOKIE?.trim().replace(/^cookie:\s*/i,"");
+    if(cookie)headers.Cookie=cookie;
+    headers["Accept-Language"]="fr-FR,fr;q=0.9";
+  }
+  return headers;
+}
 async function readSource(url:string,source:ImportSource,accept:string){
   if(new URL(url).origin!==ROOTS[source])throw new SourceFailure("Adresse hors catalogue public.");
   let response:Response;
-  try {response=await fetch(url,{headers:{Accept:accept,"User-Agent":"CornFlixCatalogue/1.0 (metadata catalogue)"},redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
+  try {response=await fetch(url,{headers:sourceHeaders(source,accept),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
   if(response.status>=300 && response.status<400){
     const location=response.headers.get("location");
     if(!location)throw new SourceFailure("Redirection sans destination.",response.status);
     const destination=new URL(location,url);
     if(destination.origin!==ROOTS[source]||destination.href===url)throw new SourceFailure("Redirection hors de la source configurée.",response.status);
-    try{response=await fetch(destination,{headers:{Accept:accept,"User-Agent":"CornFlixCatalogue/1.0 (metadata catalogue)"},redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
+    try{response=await fetch(destination,{headers:sourceHeaders(source,accept),redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(10_000)});}catch{throw new SourceFailure("Source injoignable.");}
   }
-  if(!response.ok){const retry=response.headers.get("retry-after");const retryMs=retry?(Number.isFinite(Number(retry))?Number(retry)*1000:Date.parse(retry)-Date.now()):0;const challenge=response.status===403&&response.headers.get("cf-mitigated")==="challenge";throw new SourceFailure(challenge?"Protection Cloudflare (captcha) : pages de liste indisponibles.":`HTTP ${response.status}`,response.status,Math.max(response.status===403||response.status===429?900_000:60_000,Number.isFinite(retryMs)?retryMs:0),challenge);}
+  if(!response.ok){const retry=response.headers.get("retry-after");const retryMs=retry?(Number.isFinite(Number(retry))?Number(retry)*1000:Date.parse(retry)-Date.now()):0;const challenge=response.status===403&&response.headers.get("cf-mitigated")==="challenge";throw new SourceFailure(challenge?(source==="dessinanime"?"Protection Cloudflare (captcha) : jeton DessinAnime absent ou expiré.":"Protection Cloudflare (captcha) : pages de liste indisponibles."):`HTTP ${response.status}`,response.status,Math.max(response.status===403||response.status===429?900_000:60_000,Number.isFinite(retryMs)?retryMs:0),challenge);}
   return response.text();
 }
 
@@ -194,7 +209,7 @@ async function discoverJob(db:Db,state:State,job:Job){
   return result;
 }
 
-type RawDetails={id:number;name?:string;title?:string;original_name?:string;original_title?:string;overview?:string;poster_path?:string|null;backdrop_path?:string|null;genres?:{name:string}[];first_air_date?:string;release_date?:string;vote_average?:number;popularity?:number;status?:string;number_of_seasons?:number;credits?:{cast?:{id:number;name:string;character?:string;profile_path?:string|null}[]};external_ids?:{imdb_id?:string|null};alternative_titles?:{titles?:{title:string}[];results?:{title:string}[]}};
+type RawDetails={id:number;name?:string;title?:string;original_name?:string;original_title?:string;overview?:string;poster_path?:string|null;backdrop_path?:string|null;genres?:{name:string}[];first_air_date?:string;release_date?:string;vote_average?:number;popularity?:number;status?:string;number_of_seasons?:number;credits?:{cast?:{id:number;name:string;character?:string;profile_path?:string|null}[]};imdb_id?:string|null;external_ids?:{imdb_id?:string|null};alternative_titles?:{titles?:{title:string}[];results?:{title:string}[]}};
 const canonicalLocks=new Map<string,Promise<void>>();
 async function lockCanonical(id:string){
   const previous=canonicalLocks.get(id)??Promise.resolve();let release!:()=>void;
@@ -213,7 +228,7 @@ async function enrichEntry(db:Db,row:Inventory){
   if(!tmdbId){
     // Une correspondance déjà enregistrée par un autre passage est réutilisée.
     if(row.tmdbId||row.source!=="miaw"||!row.titleKnown){
-      const known=await catalogue.findOne(withCatalogueVisibility({...(row.source==="miaw"?{miawSlug:row.slug}:{animeSamaSlug:row.slug}),mediaType:row.mediaType,tmdbId:{$gt:0},mergedInto:{$exists:false}},exclusions),{projection:{tmdbId:1}});
+      const known=await catalogue.findOne(withCatalogueVisibility({[sourceSlugField(row.source)]:row.slug,mediaType:row.mediaType,tmdbId:{$gt:0},mergedInto:{$exists:false}},exclusions),{projection:{tmdbId:1}});
       tmdbId=known?.tmdbId??undefined;
     }
     if(!tmdbId && row.source==="miaw"){
@@ -235,13 +250,13 @@ async function enrichEntry(db:Db,row:Inventory){
   }
   const unlock=await lockCanonical(id);
   try {
-  const known=await catalogue.findOne({id},{projection:{tmdbEnrichedAt:1,needsTmdbEnrichment:1,title:1,adminRemoved:1}});
+  const known=await catalogue.findOne({id},{projection:{tmdbEnrichedAt:1,needsTmdbEnrichment:1,title:1,adminRemoved:1,imdbId:1}});
   if(known?.adminRemoved){
     await inventory.updateOne({_id:row._id},{$set:{status:"excluded",retryAt:new Date(Date.now()+365*DAY)}});
     return {enriched:0,imported:0,matched:false,skipped:true};
   }
   const now=new Date();let enriched=0,imported=0,actualTitle=known?.title??row.title;
-  const sourceSet={...(row.source==="miaw"?{miawSlug:row.slug}:{animeSamaSlug:row.slug}),mediaType:row.mediaType};
+  const sourceSet={[sourceSlugField(row.source)]:row.slug,mediaType:row.mediaType};
   if(!known?.tmdbEnrichedAt||known.needsTmdbEnrichment||now.getTime()-new Date(known.tmdbEnrichedAt).getTime()>30*DAY){
     const raw=await tmdbGet<RawDetails>(`/${row.mediaType}/${tmdbId}`,{language:"fr-FR",append_to_response:"credits,alternative_titles,external_ids"},DAY);
     if(raw.id!==tmdbId || !(raw.title||raw.name))throw new Error("Fiche TMDB non reconnue.");
@@ -253,9 +268,9 @@ async function enrichEntry(db:Db,row:Inventory){
       synopsis:raw.overview||"",genres:(raw.genres??[]).map(g=>g.name).filter(Boolean),affiche:imageUrl(raw.poster_path),banniere:imageUrl(raw.backdrop_path,"w1280"),
       year:date?Number(date.slice(0,4)):row.year,startDate:date,tmdbRating:raw.vote_average??null,popularite:raw.popularity??0,status:raw.status??null,
       tmdbSeasonsCount:raw.number_of_seasons??null,format:row.mediaType==="movie"?"film":"serie",cast:(raw.credits?.cast??[]).filter(c=>c.id&&c.name).map(c=>({id:c.id,name:c.name,role:c.character??null,photo:imageUrl(c.profile_path,"w185")})),
-      tmdbEnrichedAt:now,needsTmdbEnrichment:false,imdbId:raw.external_ids?.imdb_id??null},$addToSet:{sources:row.source,synonyms:{$each:synonyms}},...(row.sourceActivityAt?{$max:{sourceActivityAt:row.sourceActivityAt}}:{})},{upsert:true});
+      tmdbEnrichedAt:now,needsTmdbEnrichment:false,imdbId:firstImdbId(raw.external_ids?.imdb_id,raw.imdb_id,known?.imdbId)},$addToSet:{sources:row.source,synonyms:{$each:synonyms}},...(row.sourceActivityAt?{$max:{sourceActivityAt:row.sourceActivityAt}}:{})},{upsert:true});
     enriched=1;imported=result.upsertedCount;
-    if(imported)syncEvent({source:"catalogue",action:"add",title:actualTitle,detail:`${row.source} · TMDB #${tmdbId} · fiche locale créée`});
+    if(imported)syncEvent({source:"catalogue",action:"add",title:actualTitle,detail:`${sourceLabel(row.source)} · TMDB #${tmdbId} · fiche locale créée`});
   }else{
     await catalogue.updateOne({id},{$set:sourceSet,$addToSet:{sources:row.source,synonyms:row.title},...(row.sourceActivityAt?{$max:{sourceActivityAt:row.sourceActivityAt}}:{})});
   }
@@ -311,6 +326,7 @@ export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise
       catalogue.createIndex({id:1},{name:"catalogue_import_id",unique:true,partialFilterExpression:{kind:"anime",id:{$type:"string"}}}).catch(()=>undefined),
       catalogue.createIndex({miawSlug:1},{name:"catalogue_miaw_slug",partialFilterExpression:{kind:"anime"}}).catch(()=>undefined),
       catalogue.createIndex({animeSamaSlug:1},{name:"catalogue_animesama_slug",partialFilterExpression:{kind:"anime"}}).catch(()=>undefined),
+      catalogue.createIndex({dessinAnimeSlug:1},{name:"catalogue_dessinanime_slug",partialFilterExpression:{kind:"anime"}}).catch(()=>undefined),
       inventory.createIndex({retryAt:1},{name:"catalogue_import_retry",partialFilterExpression:{kind:"catalogueImport"}}).catch(()=>undefined),
     ]);
     // Rejouer uniquement les sitemaps Miaw anciennement analysés sans /film/.
@@ -323,6 +339,11 @@ export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise
       if(sitemapIndex>=0)state.cursor=sitemapIndex;
     }
     if(state.finishedAt && now-state.finishedAt>DAY){state.jobs=initialJobs();state.cursor=0;state.holds={};state.finishedAt=undefined;}
+    const dessinAnimeSitemap=`${ROOTS.dessinanime}/sitemap.xml`;
+    if(!state.jobs.some(job=>job.source==="dessinanime"&&job.kind==="sitemap"&&job.url===dessinAnimeSitemap)){
+      state.jobs.push({key:"dessinanime:sitemap",source:"dessinanime",kind:"sitemap",url:dessinAnimeSitemap,page:1});
+      state.cursor=state.jobs.length-1;state.finishedAt=undefined;
+    }
     // Découverte et enrichissement avancent à chaque passage, même pour un catalogue très volumineux.
     const discoveryDeadline=now+Math.floor(budgetMs*0.18);
     while(Date.now()<discoveryDeadline){
@@ -352,10 +373,10 @@ export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise
     while(Date.now()<deadline-8_000&&!tmdbPaused){
       await renew();
       const held=(state.holds.miaw??0)>Date.now();
-      const rows=await inventory.find({retryAt:{$lte:new Date()},...(held?{$or:[{source:"anime-sama"},{tmdbId:{$gt:0}}]}:{})}).sort({retryAt:1,_id:1}).limit(12).toArray();
+      const rows=await inventory.find({retryAt:{$lte:new Date()},...(held?{$or:[{source:"anime-sama"},{source:"dessinanime"},{tmdbId:{$gt:0}}]}:{})}).sort({retryAt:1,_id:1}).limit(24).toArray();
       if(!rows.length)break;
       await Promise.all(rows.map(async row=>{
-        const source=row.source==="miaw"?"Miaw":"Anime-Sama";
+        const source=sourceLabel(row.source);
         const type=row.mediaType==="movie"?"film":"série";
         syncEvent({source:"catalogue",action:"info",title:row.title,detail:`${source} · ${type} · ${row.tmdbId?`TMDB #${row.tmdbId} — récupération des métadonnées`:"recherche de la correspondance TMDB"}…`});
         try{
@@ -373,7 +394,15 @@ export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise
             await inventory.updateOne({_id:row._id},{$set:{retryAt:new Date(retryAt)},$inc:{attempts:1}});
             return;
           }
-          const status=(error as {status?:number})?.status;const pause=status===429||status===401||status===403;if(pause)tmdbPaused=true;const message=status?`TMDB : HTTP ${status}.`:`TMDB : fiche momentanément indisponible.`;if(!errors.includes(message))errors.push(message);syncEvent({source:"catalogue",action:"warning",title:row.title,detail:`${source} · ${message} — à retenter`});await inventory.updateOne({_id:row._id},{$set:{retryAt:new Date(Date.now()+(status===404?7*DAY:pause?900_000:120_000))},$inc:{attempts:1}});}
+          const status=(error as {status?:number})?.status;
+          if(status===404){
+            await inventory.updateOne({_id:row._id},{$set:{status:"unmatched"},$unset:{retryAt:""},$inc:{attempts:1}});
+            const placeholder=row.tmdbId?mediaId(row.mediaType,row.tmdbId):null;
+            if(placeholder)await catalogue.deleteOne({id:placeholder,needsTmdbEnrichment:true,tmdbEnrichedAt:{$exists:false},sources:{$eq:[row.source]}}).catch(()=>undefined);
+            syncEvent({source:"catalogue",action:"info",title:row.title,detail:`${source} · TMDB introuvable (HTTP 404) — fiche classée sans correspondance`});
+            return;
+          }
+          const pause=status===429||status===401||status===403;if(pause)tmdbPaused=true;const message=status?`TMDB : HTTP ${status}.`:`TMDB : fiche momentanément indisponible.`;if(!errors.includes(message))errors.push(message);syncEvent({source:"catalogue",action:"warning",title:row.title,detail:`${source} · ${message} — à retenter`});await inventory.updateOne({_id:row._id},{$set:{retryAt:new Date(Date.now()+(pause?900_000:120_000))},$inc:{attempts:1}});}
       }));
       processed+=rows.length;
       syncEvent({source:"catalogue",action:"info",detail:`Lot en cours : ${processed} fiche(s) traitée(s) · ${enriched} enrichie(s) · ${imported} ajoutée(s).`});
@@ -383,20 +412,24 @@ export async function runCatalogueImport(budgetMs=55_000,onAcquired?:()=>Promise
     const active=withCatalogueVisibility({mergedInto:{$exists:false}},await loadCatalogueExclusions());
     const miaw={$or:[{sources:"miaw"},{miawSlug:{$type:"string",$ne:""}}]};
     const animeSama={$or:[{sources:"anime-sama"},{animeSamaSlug:{$type:"string",$ne:""}}]};
-    const [totalVisible,pending,unmatched,due,miawDiscovered,animeSamaDiscovered,miawImported,animeSamaImported,overlap]=await Promise.all([
+    const dessinAnime={$or:[{sources:"dessinanime"},{dessinAnimeSlug:{$type:"string",$ne:""}}]};
+    const [totalVisible,pending,unmatched,due,miawDiscovered,animeSamaDiscovered,dessinAnimeDiscovered,miawImported,animeSamaImported,dessinAnimeImported,miawUnmatched,animeSamaUnmatched,dessinAnimeUnmatched,overlap]=await Promise.all([
       catalogue.countDocuments(active),inventory.countDocuments({status:"pending"}),inventory.countDocuments({status:"unmatched"}),
-      inventory.countDocuments({retryAt:{$lte:new Date()},...((state.holds.miaw??0)>Date.now()?{$or:[{source:"anime-sama"},{tmdbId:{$gt:0}}]}:{})}),
-      inventory.countDocuments({source:"miaw"}),inventory.countDocuments({source:"anime-sama"}),
-      catalogue.countDocuments({...active,...miaw}),catalogue.countDocuments({...active,...animeSama}),catalogue.countDocuments({...active,$and:[miaw,animeSama]})
+      inventory.countDocuments({retryAt:{$lte:new Date()},...((state.holds.miaw??0)>Date.now()?{$or:[{source:"anime-sama"},{source:"dessinanime"},{tmdbId:{$gt:0}}]}:{})}),
+      inventory.countDocuments({source:"miaw"}),inventory.countDocuments({source:"anime-sama"}),inventory.countDocuments({source:"dessinanime"}),
+      catalogue.countDocuments({...active,...miaw}),catalogue.countDocuments({...active,...animeSama}),catalogue.countDocuments({...active,...dessinAnime}),
+      inventory.countDocuments({source:"miaw",status:"unmatched"}),inventory.countDocuments({source:"anime-sama",status:"unmatched"}),inventory.countDocuments({source:"dessinanime",status:"unmatched"}),
+      catalogue.countDocuments({...active,$and:[miaw,animeSama]})
     ]);
     const pagesDone=state.jobs.filter(job=>job.done).length;
-    const complete=pagesDone===state.jobs.length&&pending===0&&due===0;
+    // Une fiche dont la nouvelle tentative TMDB est différée ne bloque pas la fin du parcours.
+    const sourceHeld=(state.holds.miaw??0)>Date.now();
+    const complete=pagesDone===state.jobs.length&&due===0&&!sourceHeld;
     if(state.jobs.some(job=>job.warnings?.includes("Limite de sécurité")))errors.push("Couverture incomplète : limite de sécurité de pagination atteinte.");
     if(pagesDone===state.jobs.length&&miawDiscovered<MIAW_REFERENCE)errors.push(`Couverture Miaw incomplète : ${miawDiscovered} entrées recensées sur les ${MIAW_REFERENCE} constatées.`);
-    else if(complete&&miawImported<MIAW_REFERENCE)errors.push(`Couverture Miaw à vérifier : ${miawImported} fiches locales sur ${MIAW_REFERENCE} résultats constatés (les doublons et les fiches non identifiées peuvent expliquer une partie de l'écart).`);
     if(complete&&!state.finishedAt)state.finishedAt=Date.now();
     const runnable=state.jobs.some(job=>!job.done&&(job.retryAt??0)<=Date.now()&&(state.holds[job.source]??0)<=Date.now());
-    return {totalVisible,discovered,enriched,imported,pending,unmatched,pagesDone,pagesTotal:state.jobs.length,complete,waiting:!complete&&!runnable&&(!due||tmdbPaused),coverage:{miawReference:MIAW_REFERENCE,miawDiscovered,miawImported,animeSamaDiscovered,animeSamaImported,overlap},errors};
+    return {totalVisible,discovered,enriched,imported,pending,unmatched,pagesDone,pagesTotal:state.jobs.length,complete,waiting:!complete&&!runnable&&(!due||tmdbPaused),coverage:{miawReference:MIAW_REFERENCE,miawDiscovered,miawImported,miawUnmatched,animeSamaDiscovered,animeSamaImported,animeSamaUnmatched,dessinAnimeDiscovered,dessinAnimeImported,dessinAnimeUnmatched,overlap},errors};
   }finally{
     await states.updateOne({_id:STATE_ID,lock:owner},{$set:{jobs:state.jobs,cursor:state.cursor,holds:state.holds,finishedAt:state.finishedAt??null,sitemapRevision:state.sitemapRevision},$unset:{lock:"",lockUntil:""}});
   }

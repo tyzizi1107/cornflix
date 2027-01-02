@@ -42,9 +42,6 @@ export function AccountView({
 
   useEffect(() => setTab(initialTab), [initialTab]);
 
-  const [preview, setPreview] = useState<{ name: string; avatar: string } | null>(null);
-  useEffect(() => setPreview(null), [tab, user?.id]);
-
   function selectTab(value: Tab) {
     setTab(value);
     const url = new URL(window.location.href);
@@ -65,7 +62,7 @@ export function AccountView({
           aria-hidden="true"
         >
           <img
-            src={avatarImageSrc(preview?.avatar ?? user.avatar)}
+            src={avatarImageSrc(user.avatar)}
             alt=""
             className="absolute inset-0 size-full object-cover object-[50%_42%] opacity-50 sm:opacity-70"
           />
@@ -80,7 +77,7 @@ export function AccountView({
             )}
           </div>
           <h1 className="truncate font-display text-2xl font-bold tracking-tight text-ink sm:text-4xl lg:text-5xl">
-            Bienvenue, {preview?.name.trim() || user.name}
+            Bienvenue, {user.name}
           </h1>
           <p className="mt-2 text-xs text-muted sm:text-sm">
             Membre depuis {formatDate(user.createdAt, { month: "long", year: "numeric" })}
@@ -144,7 +141,7 @@ export function AccountView({
         </aside>
 
         <section className="min-w-0" aria-label={activeTab.label}>
-          {tab === "profil" && <ProfilePanel key={user.id} onPreview={setPreview} />}
+          {tab === "profil" && <ProfilePanel key={user.id} />}
           {tab === "preferences" && <PreferencesPanel options={homeSectionOptions} />}
           {tab === "securite" && <SecurityPanel />}
         </section>

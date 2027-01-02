@@ -21,6 +21,28 @@ test('TMDB : refuse les titres ambigus et les mauvaises années',()=>{
  const row={title:'Film test',slug:'film-test',mediaType:'movie',year:2025};const items=[{id:1,title:'Film test',release_date:'1999-01-01'},{id:2,title:'Film test',release_date:'2025-01-01'}];
  assert.equal(pickTmdbMatch(row,items),2);assert.equal(pickTmdbMatch({...row,year:null},items),null);assert.equal(pickTmdbMatch(row,[{id:3,title:'Film test 2',release_date:'2025-01-01'}]),null);
 });
+test('DessinAnime : sitemap, IDs TMDB dans les URLs, titres uniques et sans ID',()=>{
+ const root='https://dessinanime.cc';
+ const xml='<urlset>'+[
+  `<url><loc>${root}/tv/336916-kat-sauvage</loc><lastmod>2026-12-01T10:00:00.000Z</lastmod></url>`,
+  `<url><loc>${root}/movie/1187326-tad-lexplorateur-et-la-lampe-magique</loc></url>`,
+  `<url><loc>${root}/tv/noddy-in-toyland</loc></url>`,
+  `<url><loc>${root}/tv/337456-%E3%82%86%E3%81%86%E3%81%95%E3%82%93%E3%81%A1%EF%BC%81from-%E9%81%8A%E3%83%8F%E3%81%A1</loc></url>`,
+  `<url><loc>${root}/dessins-animes/annees-70</loc></url>`,
+  `<url><loc>${root}/catalogue</loc></url>`,
+ ].join('')+'</urlset>';
+ const result=readCatalogueSitemap(xml,'dessinanime',root,Date.parse('2026-12-30'));
+ assert.equal(result.valid,true);
+ assert.deepEqual(result.entries.map(r=>[r.source,r.mediaType,r.slug,r.tmdbId]),[
+  ['dessinanime','tv','336916-kat-sauvage',336916],
+  ['dessinanime','movie','1187326-tad-lexplorateur-et-la-lampe-magique',1187326],
+  ['dessinanime','tv','noddy-in-toyland',undefined],
+  ['dessinanime','tv','337456-ゆうさんち！from-遊ハち',337456],
+ ]);
+ assert.equal(result.entries[0].sourceActivityAt.toISOString(),'2026-12-01T10:00:00.000Z');
+ assert.equal(result.entries[2].title,'Noddy In Toyland');
+ assert.equal(result.entries[3].title,'ゆうさんち！From 遊ハち');
+});
 test('Miaw : sitemap recense les films /film/ ainsi que les séries',()=>{
  const root='https://miaw.tv';
  const xml='<urlset>'+['film/film-a','movies/film-b','series/serie-a','series/serie-a/saison-1','movies','film/film-a/extra'].map(path=>`<url><loc>${root}/${path}</loc></url>`).join('')+'</urlset>';

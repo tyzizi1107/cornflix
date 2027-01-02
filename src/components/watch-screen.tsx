@@ -2,7 +2,7 @@ import { EmbedPlayer } from "@/components/embed-player";
 import { detailHref, isFilm, type AnimeDetail, type AnimeEpisode, type AnimeLanguage, type AnimeSeason } from "@/lib/anime-types";
 import { resolveCatalogId } from "@/lib/animes";
 import { watchTitles } from "@/lib/watch-data";
-import { seasonNumberOfSlug, watchKind, watchNumber } from "@/lib/watch-url";
+import { seasonNumberOfSlug, watchDisplayTitle, watchKind, watchNumber } from "@/lib/watch-url";
 
 export type WatchQuery = { lang?: string; from?: string; party?: string; partyCreate?: string };
 
@@ -59,6 +59,7 @@ export async function WatchScreen({
       tmdbId={parsed?.tmdbId ?? null}
       imdbId={anime.imdbId ?? null}
       title={anime.titre}
+      displayTitle={watchDisplayTitle(anime)}
       seasonSlug={season.slug}
       seasonName={isMovie ? "" : season.name}
       seasonNumber={seasonNumberValue}
@@ -67,8 +68,9 @@ export async function WatchScreen({
       episodeRuntimeMinutes={episode.runtime ?? null}
       episodeTitle={episode.titre ?? undefined}
       language={language}
-      explicitLanguage={query.lang === "vf" || query.lang === "vostfr"}
+      explicitLanguage={query.lang === "vf" || query.lang === "vostfr" || query.lang === "vo"}
       languageHrefs={{
+        vo: episode.availableLanguages?.includes("vo") ? hrefFor(season, episode.number) : undefined,
         vostfr: episode.availableLanguages?.includes("vostfr") ? hrefFor(season, episode.number) : undefined,
         vf: episode.availableLanguages?.includes("vf") ? hrefFor(season, episode.number) : undefined,
       }}

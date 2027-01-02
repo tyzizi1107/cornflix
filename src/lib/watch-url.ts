@@ -2,6 +2,13 @@ import { detailHref, type AnimeDetail } from "./anime-types";
 
 export type WatchKind = "anime" | "serie" | "film";
 
+/** Titre de la fiche dans le lecteur et dans l’onglet du navigateur. */
+export function watchDisplayTitle(anime: Pick<AnimeDetail, "titre" | "date">): string {
+  const title = anime.titre.trim();
+  const year = /^\d{4}(?=-|$)/.exec(anime.date?.trim() ?? "")?.[0];
+  return year && !title.endsWith(`(${year})`) ? `${title} (${year})` : title;
+}
+
 /** Type d'URL de lecture (`anime`, `serie`, `film`), déduit de la fiche. */
 export function watchKind(anime: Pick<AnimeDetail, "id" | "type">): WatchKind {
   const segment = detailHref(anime.id, anime.type).split("/")[1];

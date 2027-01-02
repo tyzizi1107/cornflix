@@ -2,6 +2,9 @@
 
 import type { ReactNode } from "react";
 import { useOptionalAuth } from "@/components/auth/auth-provider";
+import { HomeCardDisplayScope } from "./home-card-display";
+import { resolveCardDisplay } from "@/lib/card-display";
+import type { HomeSectionSetting } from "@/lib/home-editor";
 import { DEFAULT_PREFERENCES } from "@/lib/preferences";
 
 export function HomeSections({
@@ -9,7 +12,7 @@ export function HomeSections({
   layoutSections,
 }: {
   sections: Record<string, ReactNode>;
-  layoutSections: Array<{ id: string; enabled: boolean }>;
+  layoutSections: HomeSectionSetting[];
 }) {
   const auth = useOptionalAuth();
   const preferences = auth && !auth.loading && auth.user ? auth.user.preferences : DEFAULT_PREFERENCES;
@@ -53,7 +56,7 @@ export function HomeSections({
       className="relative mx-auto mt-8 max-w-[1480px] space-y-12 px-4 sm:mt-10 sm:px-6 lg:px-10"
     >
       {ids.map((id) => (
-        <div key={id} className="empty:hidden">{sections[id]}</div>
+        <HomeCardDisplayScope key={id} display={resolveCardDisplay(layoutSections.find(section => section.id === id)?.id, layoutSections.find(section => section.id === id)?.display)}>{sections[id]}</HomeCardDisplayScope>
       ))}
     </div>
   );

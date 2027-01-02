@@ -22,7 +22,7 @@ export function useAdminNotices(account: string | null) {
         }
         if (!response.ok) return;
         const data = await response.json() as { notices?: SiteNotice[] };
-        if (!controller.signal.aborted) setSnapshot({ account, notices: Array.isArray(data.notices) ? data.notices.filter(n => n.kind === "adminDmca") : [] });
+        if (!controller.signal.aborted) setSnapshot({ account, notices: Array.isArray(data.notices) ? data.notices.filter(n => n.kind === "adminDmca" || n.kind === "adminRequest") : [] });
       } catch { /* Une indisponibilité temporaire ne supprime pas les alertes connues. */ }
       finally { if (pending.current?.controller === controller) pending.current = null; }
     })();

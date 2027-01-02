@@ -4,7 +4,8 @@ import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
-import { isAvatarImage, isCustomAvatar } from "@/lib/avatar";
+import { isCustomAvatar, legacyAvatarReplacement } from "@/lib/avatar";
+import { avatarExists } from "@/lib/avatar-store";
 import type { UserDoc } from "@/lib/db-types";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
 import { normalizeName, validateName } from "@/lib/validation";
@@ -37,13 +38,14 @@ export async function PATCH(request: Request) {
   const nameError = validateName(name);
   if (nameError) return jsonError(422, "Nom invalide.", { name: nameError });
 
-  const isCustom = isCustomAvatar(body.avatar);
+  const requestedAvatar = legacyAvatarReplacement(body.avatar) ?? body.avatar;
+  const isCustom = isCustomAvatar(requestedAvatar);
   const isOwnedCustomAvatar = typeof body.avatar === "string" && (
     body.avatar.startsWith(`/api/compte/avatar/${session.id}/`) ||
     body.avatar.startsWith(`/api/account/avatar/${session.id}/`) ||
     body.avatar.startsWith(`/images/avatar/custom/${session.id}/`)
   );
-  if (!isAvatarImage(body.avatar) && !isCustom) {
+  if (!isCustom && !(await avatarExists(requestedAvatar))) {
     return jsonError(422, "Avatar invalide.", { avatar: "Choisissez un avatar proposé ou téléversez une image." });
   }
   if (isCustom && (session.role !== "admin" || !isOwnedCustomAvatar)) {
@@ -54,7 +56,7 @@ export async function PATCH(request: Request) {
   const users = scopedCollection<UserDoc>(db, COLLECTIONS.comptes, KINDS.user);
   const userId = new ObjectId(session.id);
   const current = await users.findOne({ _id: userId }, { projection: { avatar: 1 } });
-  const avatar = body.avatar as string;
+  const avatar = requestedAvatar as string;
 
   await users.updateOne(
     { _id: userId },

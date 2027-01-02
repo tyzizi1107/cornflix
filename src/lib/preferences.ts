@@ -16,7 +16,7 @@ export type Preferences = {
   defaultCatalogSort: "note" | "recent" | "az";
   calendarView: "timeline" | "grid";
   /** « auto » essaie la VOSTFR en premier et prend la VF si la VO manque. */
-  preferredLanguage: "auto" | "vostfr" | "vf";
+  preferredLanguage: "auto" | "vostfr" | "vf" | "vo";
   showEpisodeDetails: boolean;
   hideEpisodeImages: boolean;
   homeSections: HomeSectionPreference[];
@@ -152,6 +152,22 @@ export function normalizePreferences(input: unknown): Preferences {
         continue;
       }
     }
+    if (option.id === "topRated") {
+      const anchor = homeSections.findIndex((section) => section.id === "trending");
+      if (anchor >= 0) {
+        seenSections.add(option.id);
+        homeSections.splice(anchor + 1, 0, { id: option.id, enabled: option.defaultEnabled });
+        continue;
+      }
+    }
+    if (option.id === "recentMovies") {
+      const anchor = homeSections.findIndex((section) => section.id === "recentAnime");
+      if (anchor >= 0) {
+        seenSections.add(option.id);
+        homeSections.splice(anchor + 1, 0, { id: option.id, enabled: option.defaultEnabled });
+        continue;
+      }
+    }
     addSection(option.id, option.defaultEnabled);
   }
 
@@ -178,7 +194,7 @@ export function normalizePreferences(input: unknown): Preferences {
     highContrast: asBoolean(raw.highContrast, DEFAULT_PREFERENCES.highContrast),
     defaultCatalogSort: raw.defaultCatalogSort === "recent" || raw.defaultCatalogSort === "az" ? raw.defaultCatalogSort : "note",
     calendarView: raw.calendarView === "grid" ? "grid" : "timeline",
-    preferredLanguage: raw.preferredLanguage === "vf" || raw.preferredLanguage === "vostfr" ? raw.preferredLanguage : "auto",
+    preferredLanguage: raw.preferredLanguage === "vf" || raw.preferredLanguage === "vostfr" || raw.preferredLanguage === "vo" ? raw.preferredLanguage : "auto",
     showEpisodeDetails: asBoolean(raw.showEpisodeDetails, DEFAULT_PREFERENCES.showEpisodeDetails),
     hideEpisodeImages: asBoolean(raw.hideEpisodeImages, DEFAULT_PREFERENCES.hideEpisodeImages),
     homeSections,

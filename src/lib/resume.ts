@@ -26,7 +26,7 @@ export type EpisodePosition = {
   /** Durée totale en secondes, quand le lecteur la connaît. */
   duration?: number;
   /** Langue jouée au moment de l'enregistrement (information, pas une clé). */
-  language?: "vf" | "vostfr";
+  language?: "vf" | "vostfr" | "vo";
   /** Horodatage de la dernière écriture (ms). */
   updatedAt: number;
 };

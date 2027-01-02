@@ -1,4 +1,5 @@
-import { audioIndex, contradictsFrenchAudio, singleVersion } from "../audio-language";
+import { audioCode, audioIndex, classifyVersions } from "../audio-language";
+import { isIncompleteDuration } from "../stream-duration";
 /**
  * Adaptateur des providers : interroge toutes les sources compatibles en
  * parallèle (une par média : animes, films, séries), chacune avec son propre
@@ -25,12 +26,13 @@ import { extractLumioStreams, lumioSourceDefaults, LUMIOO_HOST, NEBULE_HOST } fr
 import { extractCineregalStreams } from "./cineregal";
 import { extractCinestreamStreams } from "./cinestream";
 import { extractCoflixStreams } from "./coflix";
+import { extractDessinAnimeStreams } from "./dessinanime";
 import { extractFranimeStreams } from "./franime";
 import { extractMiawStreams } from "./miaw";
 import { bestDeclaredQuality, bestQualityPixels, orderStreams } from "./stream-order";
 import { extractPurstreamStreams } from "./purstream";
 import { extractWebflixStreams } from "./webflix";
-import { resolveProviderStream, type ResolvedStream } from "./resolvers";
+import { resolveProviderStream, inspectHlsDuration, type ResolvedStream } from "./resolvers";
 import { recordProviderAttempt } from "./stats";
 import { slugifyTitle, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
@@ -56,13 +58,14 @@ const FIRST_WAVE_PROVIDERS = new Set(["miaw", "purstream", "nebustream", "moviez
  * de Nebulaflix (~20 s) retardait Anime-Sama TV et Franime au-delà du budget
  * global, qui ne recevait plus leurs flux.
  */
-const EAGER_PROVIDERS = new Set(["nebulaflix"]);
+const EAGER_PROVIDERS = new Set(["nebulaflix", "dessinanime"]);
 const PROVIDER_PRIORITY = [
   "miaw",
   "purstream",
   "nebustream",
   "moviez",
   "nebulaflix",
+  "dessinanime",
   "anime-sama-tv",
   "franime",
   "anime-sama",
@@ -223,12 +226,25 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     extract: extractNebulaflixStreams,
   },
   {
+    // Dessins animés (films et séries) : pages de lecture publiques, lecteur
+    // Abyss (MP4 à tête AES-CTR, déchiffrée par `/api/proxy?abyss=1`).
+    // L'API lecteur exige un Turnstile : session obtenue par Chrome headless.
+    id: "dessinanime",
+    label: "DessinAnime",
+    altHosts: ["https://dessinanime.cc"],
+    mediaTypes: ["tv", "movie"],
+    languages: ["vf", "vostfr", "vo"],
+    category: "anime",
+    timeoutMs: 73_000,
+    extract: extractDessinAnimeStreams,
+  },
+  {
     // Films, séries et animés : playlists HLS et fichiers MP4 contrôlés par Miaw.
     id: "miaw",
     label: "Miaw",
     altHosts: ["https://miaw.tv"],
     mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
+    languages: ["vf", "vostfr", "vo"],
     category: "general",
     timeoutMs: 28_000,
     extract: extractMiawStreams,
@@ -254,9 +270,9 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     // `player1…6`. Voir `webflix.ts`.
     id: "webflix",
     label: "Webflix",
-    altHosts: ["https://webflix.life"],
+    altHosts: ["https://webflix.quest", "https://webflix.life"],
     mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
+    languages: ["vf", "vostfr", "vo"],
     category: "general",
     timeoutMs: 20_000,
     extract: extractWebflixStreams,
@@ -310,7 +326,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     label: "Purstream",
     altHosts: ["https://purstream.vc", "https://api.purstream.vc"],
     mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
+    languages: ["vf", "vostfr", "vo"],
     category: "general",
     timeoutMs: 18_000,
     extract: extractPurstreamStreams,
@@ -323,7 +339,7 @@ const RAW_PROVIDERS: ProviderDefinition[] = ([
     label: "Coflix",
     altHosts: ["https://coflix.gold"],
     mediaTypes: ["tv", "movie"],
-    languages: ["vf", "vostfr"],
+    languages: ["vf", "vostfr", "vo"],
     category: "general",
     timeoutMs: 30_000,
     extract: extractCoflixStreams,
@@ -360,6 +376,7 @@ export type StreamQuery = {
   mediaType?: MediaType | null;
   season?: number | null;
   episode?: number | null;
+  expectedDurationSeconds?: number | null;
   /**
    * Numéro absolu Franime, quand la fiche numérote en continu (One Piece :
    * saison 23, épisode 1 → 1156). C'est ce numéro qu'attend le lecteur Franime.
@@ -378,7 +395,7 @@ export type StreamQuery = {
   /** Restreint à certains providers. */
   providers?: string[];
   /** Langue voulue par le lecteur (`vf` / `vostfr`), pour l'ordre des flux. */
-  preferLanguage?: "vf" | "vostfr" | null;
+  preferLanguage?: "vf" | "vostfr" | "vo" | null;
   /** Ordre de sources choisi par l'utilisateur (préférences du compte). */
   sourceOrder?: string[] | null;
   /** Restreint à certaines langues (`vf`, `vostfr`). */
@@ -410,6 +427,9 @@ export type ReadyStream = {
   readerHost: string;
   language: ProviderLanguage;
   languageLabel: string;
+  originalLanguage?: string;
+  expectedDurationSeconds?: number | null;
+  durationSeconds?: number;
   quality: string | null;
   /** Résolutions disponibles dans le flux HLS (sélecteur de qualité). */
   qualities: string[];
@@ -422,7 +442,7 @@ export type ReadyStream = {
    */
   masterUrl?: string | null;
   /** Langue réellement jouée, déduite des pistes du fichier. */
-  playback?: "vostfr" | "vf";
+  playback?: "vostfr" | "vf" | "vo";
   type: ResolvedStream["type"];
   title: string;
   /** Numérotation réellement utilisée chez la source (diag). */
@@ -430,6 +450,9 @@ export type ReadyStream = {
   providerEpisode: number | null;
   tmdbSeason: number | null;
   tmdbEpisode: number | null;
+  /** Décalage (s) dans un fichier groupé, et durée de l'épisode demandé. */
+  startAt?: number | null;
+  clipDuration?: number | null;
 };
 
 export type StreamsResponse = {
@@ -498,6 +521,7 @@ const PROVIDER_CODES: Record<string, string> = {
   moviez: "vega",
   nebustream: "nova",
   nebulaflix: "orion",
+  dessinanime: "prism",
   miaw: "lumen",
   anicloud: "onyx",
   webflix: "vector",
@@ -552,8 +576,12 @@ async function runProvider(
   const onStream = (stream: ProviderStream) => {
     const key = stream.language + "|" + stream.url;
     if (pending.has(key) || controller.signal.aborted) return;
-    pending.set(key, resolveProviderStream(stream, controller.signal).then(ready => {
+    pending.set(key, resolveProviderStream(stream, controller.signal).then(async ready => {
       if (ready) {
+        if (provider.id === "webflix" && ready.type === "hls" && ready.durationSeconds === undefined) {
+          ready.durationSeconds = await inspectHlsDuration(ready, controller.signal, context.expectedDurationSeconds).catch(() => undefined);
+        }
+        if (isIncompleteDuration(ready.durationSeconds, context.expectedDurationSeconds, stream.startAt, stream.clipDuration)) return;
         served += 1;
         return onResolved({ stream, resolved: ready });
       }
@@ -595,7 +623,8 @@ function proxyTracks(
   return {
     ...tracks,
     subtitles: tracks.subtitles.map((track) => ({
-      ...track,
+      language: track.language,
+      label: track.label,
       url: /^https?:/i.test(track.url) ? proxyUrlFor({ url: track.url }) : track.url,
     })),
   };
@@ -675,6 +704,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
 
   const context = {
     tmdbId: parsed.tmdbId,
+    expectedDurationSeconds: query.expectedDurationSeconds,
     mediaType,
     season,
     episode,
@@ -693,6 +723,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
     // Fiche du catalogue (slug) : les tables de correspondance s'y accrochent
     // (remakes dont le site publie une saison dédiée).
     slug: slugifyTitle(titles.titles[0] ?? ""),
+    dessinAnimeSlug: titles.dessinAnimeSlug ?? null,
     year: titles.year,
     firstAirDate: titles.firstAirDate ?? null,
     imdbId: titles.imdbId,
@@ -705,25 +736,20 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   const collect = () => {
     const streams: ReadyStream[] = [];
     const seen = new Set<string>();
-    for (const { stream, resolved } of results) {
-      // Chaque provider TV doit prouver qu'il cible la saison et l'épisode
-      // demandés : sans métadonnées TMDB, un lecteur de repli (autre anime ou
-      // autre épisode) ne doit pas être proposé.
-      if (mediaType === "tv" && (stream.tmdbSeason !== season || stream.tmdbEpisode !== episode)) continue;
+    const classified = results.flatMap(({ stream, resolved }) => {
+      // La source doit cibler l'épisode demandé, quelle que soit sa langue.
+      if (mediaType === "tv" && (stream.tmdbSeason !== season || stream.tmdbEpisode !== episode)) return [];
       const tracks = resolved.tracks ?? stream.tracks;
       const codes = tracks?.audioLanguages ?? [];
-      // La VOSTFR doit venir d'un lecteur annoncé comme tel sur le site.
-      // Une piste audio étrangère seule ne prouve jamais l'existence de sous-titres.
-      if (stream.language === "vostfr" && (stream.needsTrackProof || singleVersion(codes) === "vf")) continue;
-      // Certains lecteurs annoncent à tort une VF : on garde la preuve audio
-      // quand le provider ne nomme pas la langue, et on écarte tout flux dont
-      // les pistes déclarées contredisent le français. En revanche, beaucoup
-      // de masters HLS/MP4 valides (Blink, uqload, directs) n'annoncent aucune
-      // piste audio : les exiger faisait disparaître leur VF de la réponse.
-      if (stream.language === "vf" && (
-        contradictsFrenchAudio(codes)
-        || (stream.needsTrackProof && audioIndex(codes, "vf") < 0)
-      )) continue;
+      return classifyVersions(stream.language, codes, {
+        needsTrackProof: stream.needsTrackProof,
+        originalLanguage: titles.originalLanguage,
+        burnedInFrench: stream.burnedInFrench,
+        frenchSubtitles: tracks?.subtitles?.some(track => audioCode(track.language, track.label) === "fr"),
+        selectableAudio: resolved.type === "hls",
+      }).map(language => ({ stream: { ...stream, language }, resolved }));
+    });
+    for (const { stream, resolved } of classified) {
       // Dédoublonnage : même URL de média, ou même média + langue déjà couverts.
       // On ne déduplique PAS sur le premier label du CDN : deux lecteurs
       // distincts (uqload `_n` et ansembed `_n`) peuvent partager le même CDN
@@ -739,7 +765,11 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       // nom du site source.
       const playUrl = proxyUrlFor(
         { url: resolved.url, headers },
-        { mp4: resolved.type === "mp4" && (stream.provider === "miaw" || stream.provider === "nebulaflix") },
+        {
+          mp4: resolved.type === "mp4" && (stream.provider === "miaw" || stream.provider === "nebulaflix" || stream.provider === "webflix" || stream.provider === "dessinanime"),
+          abyss: resolved.decrypt === "abyss-mp4",
+          abyssChunk: resolved.decrypt === "abyss-chunk",
+        },
       );
       streams.push({
         url: playUrl,
@@ -787,7 +817,10 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
         })(),
         readerHost: resolvedHost,
         language: stream.language,
-        languageLabel: stream.language === "vf" ? "VF" : "VOSTFR",
+        languageLabel: stream.language.toUpperCase(),
+        originalLanguage: titles.originalLanguage,
+        expectedDurationSeconds: query.expectedDurationSeconds,
+        durationSeconds: resolved.durationSeconds,
         // La qualité affichée est la MEILLEURE que le flux annonce : le
         // résolveur ne remplit `quality` qu'à partir du master, et un flux
         // HLS à plusieurs variantes n'en donnait aucune (`null`).
@@ -811,6 +844,9 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
         providerEpisode: stream.providerEpisode ?? null,
         tmdbSeason: stream.tmdbSeason ?? null,
         tmdbEpisode: stream.tmdbEpisode ?? null,
+        ...(stream.startAt || stream.clipDuration
+          ? { startAt: stream.startAt ?? null, clipDuration: stream.clipDuration ?? null }
+          : {}),
       });
     }
 
@@ -844,7 +880,7 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   const append = (pair: ResolvedPair) => {
     if (done) return;
     results.push(pair);
-    if (!onReady || (!published && query.preferLanguage && pair.stream.language !== query.preferLanguage)) return;
+    if (!onReady) return;
     // Une source HD peut démarrer tout de suite. Grouper les arrivées suivantes.
     if (!publishedLanguages.has(pair.stream.language) && bestQualityPixels({ ...pair.resolved, language: pair.stream.language }) >= 1080 && !pair.stream.tracks?.videoCodec) {
       publish();
@@ -873,9 +909,10 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
       ...stream.tracks,
       ...resolved.tracks,
       audio: resolved.tracks?.audio ?? stream.tracks?.audio,
-      audioLanguages: resolved.tracks?.audioLanguages ?? stream.tracks?.audioLanguages,
+      audioLanguages: resolved.tracks?.audioLanguages?.length ? resolved.tracks.audioLanguages : stream.tracks?.audioLanguages,
+      subtitles: resolved.tracks?.subtitles?.length ? resolved.tracks.subtitles : stream.tracks?.subtitles,
     };
-    append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: [] } } });
+    append({ stream, resolved: { ...resolved, tracks: { ...tracks, subtitles: tracks.subtitles ?? [] } } });
   });
   const wavesStartedAt = Date.now();
   // Laisse aux providers prioritaires un court temps d'avance, puis démarre
@@ -947,10 +984,14 @@ export async function getStreams(query: StreamQuery, onReady?: (streams: ReadySt
   const cacheableEmpty = complete && allProvidersHealthy && !coldStart;
   if (providers.length > 0 && !wantedLanguages && !allowed && (streams.length > 0 || cacheableEmpty)) {
     const status = streams.length > 0 ? "available" : "empty";
-    await Promise.all([
-      setAvailability(cacheKey, status, streams.length, undefined, hd),
-      setAvailability(id, status, streams.length, undefined, hd),
-    ]);
+    const updates = [setAvailability(cacheKey, status, streams.length, undefined, hd)];
+    // Pour une série, un seul épisode sans flux (épisode spécial, quota d'un
+    // lecteur…) ne doit pas masquer toute la fiche : on ne la marque « vide »
+    // que lorsqu'un flux est trouvé, ou pour un film (clé = fiche).
+    if (mediaType === "movie" || streams.length > 0) {
+      updates.push(setAvailability(id, status, streams.length, undefined, hd));
+    }
+    await Promise.all(updates);
   }
 
   return {

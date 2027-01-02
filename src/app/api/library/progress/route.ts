@@ -17,7 +17,7 @@ type ProgressEntry = {
   seasonName?: string;
   episode: number;
   watchEpisode?: number;
-  language: "vostfr" | "vf";
+  language: "vostfr" | "vf" | "vo";
   updatedAt: number;
   position?: number;
   duration?: number;
@@ -50,7 +50,7 @@ function parseEntry(value: unknown): ProgressEntry | null {
     typeof entry.season !== "string" || entry.season.length === 0 || entry.season.length > 120 ||
     !Number.isSafeInteger(entry.episode) || (entry.episode ?? 0) < 1 ||
     !Number.isSafeInteger(entry.updatedAt) || (entry.updatedAt ?? 0) < 1 ||
-    (entry.language !== "vostfr" && entry.language !== "vf")
+    (entry.language !== "vostfr" && entry.language !== "vf" && entry.language !== "vo")
   ) return null;
 
   return {

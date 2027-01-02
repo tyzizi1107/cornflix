@@ -66,7 +66,7 @@ function readPlayback(value: Record<string, unknown> | null): PartyPlayback | nu
 function readItem(body: Record<string, unknown> | null): PartyItem | null {
   const { media, title, language } = body ?? {};
   if (typeof media !== "string" || !partyMediaPath(media) || typeof title !== "string" || !title.trim() || title.length > 200) return null;
-  return { media, title: title.trim(), ...(language === "vf" || language === "vostfr" ? { language } : {}) };
+  return { media, title: title.trim(), ...(language === "vf" || language === "vostfr" || language === "vo" ? { language } : {}) };
 }
 
 function makeMember(name: string, role: StoredMember["role"]) {

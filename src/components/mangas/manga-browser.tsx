@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import { ChevronDownIcon, CloseIcon, SearchIcon } from "@/components/icons";
+import { ChevronDownIcon, SearchIcon, TrashIcon } from "@/components/icons";
 import { TitlePoster } from "@/components/title-poster";
 import { SearchSelect } from "@/components/search-select";
 import { useMangaProgress } from "@/lib/manga-library";
@@ -21,15 +21,6 @@ const SORTS = [
   { value: "az", label: "De A à Z" },
   { value: "za", label: "De Z à A" },
 ];
-
-function entryLanguages(entry: MangaEntry): string[] {
-  const codes = new Set<string>();
-  for (const variant of entry.variants) {
-    for (const lang of variant.langs) codes.add(lang.code);
-  }
-  const order = (code: string) => (code === "vf" ? 0 : code === "va" ? 1 : code === "vo" ? 2 : 3);
-  return [...codes].sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((code) => code.toUpperCase());
-}
 
 export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialLang = "", initialSort = "recent" }: {
   entries: MangaEntry[]; covers?: Record<string, string>; initialQuery?: string; initialLang?: string; initialSort?: string;
@@ -52,24 +43,6 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
       })),
     [entries],
   );
-
-  const languages = useMemo(() => {
-    const counts = new Map<string, { code: string; label: string; count: number }>();
-    for (const entry of entries) {
-      const seen = new Set<string>();
-      for (const variant of entry.variants) {
-        for (const item of variant.langs) {
-          if (seen.has(item.code)) continue;
-          seen.add(item.code);
-          const current = counts.get(item.code) ?? { code: item.code, label: item.label, count: 0 };
-          current.count += 1;
-          counts.set(item.code, current);
-        }
-      }
-    }
-    const order = (code: string) => (code === "vf" ? 0 : code === "va" ? 1 : code === "vo" ? 2 : 3);
-    return [...counts.values()].sort((a, b) => order(a.code) - order(b.code) || a.code.localeCompare(b.code));
-  }, [entries]);
 
   const filtered = useMemo(() => {
     const needle = normalizeTitle(query);
@@ -161,32 +134,11 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
                   onClick={() => setQuery("")}
                   className="grid size-9 place-items-center rounded-full bg-panel text-muted hover:bg-panel-2"
                 >
-                  <CloseIcon className="size-5" />
+                  <TrashIcon className="size-5" />
                 </button>
               )}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-7">
-              <div className="flex max-w-full flex-wrap rounded-full bg-panel p-1">
-                <button
-                  type="button"
-                  onClick={() => setLang("")}
-                  aria-pressed={lang === ""}
-                  className="rounded-full px-3.5 py-2 text-sm font-semibold text-muted transition hover:text-ink aria-pressed:bg-brand aria-pressed:text-white sm:px-5"
-                >
-                  Tous
-                </button>
-                {languages.map((item) => (
-                  <button
-                    key={item.code}
-                    type="button"
-                    onClick={() => setLang(item.code)}
-                    aria-pressed={lang === item.code}
-                    className="rounded-full px-3.5 py-2 text-sm font-semibold text-muted transition hover:text-ink aria-pressed:bg-brand aria-pressed:text-white sm:px-5"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
               <div className="min-w-0 max-sm:w-full sm:w-56">
                 <SearchSelect
                   label="Trier par"
@@ -204,8 +156,14 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
               {filtered.length.toLocaleString("fr-FR")} manga{filtered.length > 1 ? "s" : ""}
             </h2>
             {hasFilters && (
-              <button type="button" onClick={reset} className="text-sm font-semibold text-brand-2 hover:underline">
-                Tout effacer
+              <button
+                type="button"
+                onClick={reset}
+                aria-label="Tout effacer"
+                title="Tout effacer"
+                className="grid size-8 place-items-center rounded-full text-brand-2 transition duration-300 ease-out hover:bg-white/10"
+              >
+                <TrashIcon className="size-4" />
               </button>
             )}
           </div>
@@ -223,8 +181,7 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
             </div>
           ) : (
             <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 xl:gap-x-5">
-              {filtered.slice(0, visible).map((entry, index) => {
-                const langs = entryLanguages(entry);
+              {filtered.slice(0, visible).map((entry) => {
                 const art = artwork[entry.slug];
                 const info = art?.info ?? entry.info;
                 const fallbackPoster = art?.affiche ?? mangaTmdbPoster(info, entry.affiche);
@@ -234,11 +191,10 @@ export function MangaBrowser({ entries, covers = {}, initialQuery = "", initialL
                   <li key={entry.slug} className="min-w-0">
                     <Link href={`/mangas/${entry.slug}${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`} prefetch={false} className="group block" aria-label={titre}>
                       <TitlePoster
-                        priority={index < 6}
                         title={titre}
                         poster={art?.firstChapterImage ?? mangaCoverDisplayUrl(covers[entry.slug]) ?? fallbackPoster}
                         fallbackPoster={fallbackPoster}
-                        type={[format, ...langs.slice(0, 2)].join(" · ")}
+                        type={format}
                         year={info?.year ?? null}
                         score={info?.score ?? null}
                         started={Boolean(progress[entry.slug])}

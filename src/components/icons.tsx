@@ -346,6 +346,15 @@ export function EyeOffIcon(props: IconProps) {
   );
 }
 
+export function TvIcon(props: IconProps) {
+  return (
+    <StrokeIcon {...props}>
+      <rect x="3" y="6" width="18" height="12" rx="2.5" />
+      <path d="M8 21h8M12 18v3" />
+    </StrokeIcon>
+  );
+}
+
 export function GridIcon(props: IconProps) {
   return (
     <StrokeIcon {...props}>

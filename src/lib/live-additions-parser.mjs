@@ -98,6 +98,12 @@ export function mergeRecentFeeds(animeSama,miaw) {
   return result;
 }
 
+/** Trie strictement par date d'ajout à CornFlix, du plus récent au plus ancien. */
+export function orderRecentAdditions(entries, limit = 16) {
+  const sorted = [...entries].sort((a, b) => (b.detectedAt ?? 0) - (a.detectedAt ?? 0));
+  return sorted.slice(0, Math.max(0, limit));
+}
+
 /** Équilibre les cartes réellement affichables, après filtrage des fiches
  * absentes et des doublons. Chaque source avance à un rythme proportionnel
  * à sa taille, sans changer l'ordre de ses cartes à date de détection égale. */

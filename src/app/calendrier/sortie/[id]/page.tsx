@@ -31,7 +31,7 @@ export default async function CalendarEntryPage({ params, searchParams }: {
   return <main className="mx-auto min-h-screen max-w-5xl px-5 pb-24 pt-28 sm:px-8">
     <Link href="/calendrier" className="mb-8 inline-flex items-center gap-2 text-sm font-medium text-muted hover:text-ink"><ArrowLeftIcon className="size-4" /> Calendrier</Link>
     <div className="grid gap-8 sm:grid-cols-[200px_1fr] sm:items-start">
-      <div className="aspect-[2/3] w-40 overflow-hidden rounded-xl border border-line bg-panel sm:w-full"><PosterImage src={entry.affiche} alt={entry.titre}/></div>
+      <div className="cf-poster-media w-40 overflow-hidden rounded-xl border border-line bg-panel sm:w-full"><PosterImage src={entry.affiche} alt={entry.titre}/></div>
       <div className="min-w-0">
         <p className="mb-2 text-sm font-semibold text-brand-2">{week[index].day} {week[index].date} {week[index].month}</p>
         <h1 className="font-display text-3xl font-bold text-ink sm:text-5xl">{entry.titre}</h1>

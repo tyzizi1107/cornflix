@@ -1,5 +1,5 @@
 /** Langue publique d'un épisode : « vostfr » (VO sous-titrée) ou « vf ». */
-export type AnimeLanguage = "vostfr" | "vf";
+export type AnimeLanguage = "vostfr" | "vf" | "vo";
 
 export type AnimeSource = {
   lecteur: string;
@@ -104,6 +104,7 @@ export type AnimeDetail = AnimeSummary & {
 export const LANGUAGE_LABELS: Record<AnimeLanguage, string> = {
   vostfr: "VOSTFR",
   vf: "VF",
+  vo: "VO",
 };
 
 const LECTEUR_LABELS: Record<string, string> = {
@@ -131,7 +132,7 @@ export function lecteurLabel(lecteur: string): string {
 }
 
 export function isAnimeLanguage(value: unknown): value is AnimeLanguage {
-  return value === "vostfr" || value === "vf";
+  return value === "vostfr" || value === "vf" || value === "vo";
 }
 
 /** Statut de production lisible (série en cours, terminée, annulée…). */
@@ -152,6 +153,7 @@ export function typeLabel(type: string): string {
   if (isAnimeType(normalized)) return "Anime";
   if (normalized === "film" || normalized === "movie") return "Film";
   if (normalized === "serie" || normalized === "série" || normalized === "series" || normalized === "tv") return "Série";
+  if (normalized === "manga" || normalized === "webtoon" || normalized === "scan") return "Manga";
   if (normalized === "kaï") return "Kaï";
   return type || "Anime";
 }
@@ -242,7 +244,7 @@ export function firstPlayable(
   const today = new Date().toISOString().slice(0, 10);
   const aired = (episode: AnimeEpisode) => !episode.airDate || episode.airDate <= today;
   // La langue demandée (préférence du compte) passe devant, sinon VOSTFR.
-  const language: AnimeLanguage = preferredLanguage === "vf" ? "vf" : "vostfr";
+  const language: AnimeLanguage = preferredLanguage;
   for (const season of anime.seasons) {
     const episode = season.episodes.find((candidate) => candidate.number > 0 && aired(candidate));
     if (episode) return { season, episode, language };

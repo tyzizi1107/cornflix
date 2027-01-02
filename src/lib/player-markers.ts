@@ -17,6 +17,9 @@
  */
 
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
+import { catalogueCollection, getCatalogueDocument } from "@/lib/catalogue-db";
+import { tmdbCached } from "@/lib/tmdb";
+import { firstImdbId } from "@/lib/introdb-client.mjs";
 
 export type Markers = {
   /** Fin de l'ouverture, en secondes (0 = inconnue). */
@@ -212,6 +215,27 @@ function settleWithin<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
       () => { clearTimeout(timer); resolve(undefined); },
     );
   });
+}
+
+/** Résout l'IMDb uniquement pour une fiche locale, à la demande du lecteur.
+ * Les imports n'ont pas tous cet identifiant au premier passage. */
+export async function resolveIntroImdbId(tmdbId: number, isMovie: boolean): Promise<string | null> {
+  if (!Number.isSafeInteger(tmdbId) || tmdbId < 1) return null;
+  const type = isMovie ? "movie" : "tv";
+  const local = await settleWithin(getCatalogueDocument(`${type}-${tmdbId}`, { id: 1, imdbId: 1 }), 1000);
+  if (!local) return null;
+  const known = firstImdbId(local.imdbId);
+  if (known) return known;
+  const external = await settleWithin(tmdbCached<{ imdb_id?: string | null }>(`/${type}/${tmdbId}/external_ids`, {}, SEGMENT_TTL), 1500);
+  const imdbId = firstImdbId(external?.imdb_id);
+  if (imdbId) {
+    // Complète progressivement les anciennes fiches sans écraser un ID valide
+    // ni relancer une importation générale du catalogue.
+    void catalogueCollection().then(collection => collection.updateOne(
+      { id: local.id, imdbId: { $in: [null, ""] } }, { $set: { imdbId } },
+    )).catch(() => undefined);
+  }
+  return imdbId;
 }
 
 type SegmentDoc = { _id: string; segments: IntroSegments; updated?: Date };

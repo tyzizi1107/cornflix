@@ -1,3 +1,4 @@
+import { parseCardDisplay, type HomeCardDisplay } from "./card-display";
 import {
   DEFAULT_HOME_SECTION_ORDER,
   HOME_SECTION_OPTIONS,
@@ -14,6 +15,7 @@ export type Shelf = { id: string; title: string; ids: string[]; enabled: boolean
 export type HomeSectionSetting = {
   id: HomeSectionId;
   enabled: boolean;
+  display?: HomeCardDisplay;
   /** Nom personnalisé pour une rubrique intégrée. */
   title?: string;
   /** Contenu personnalisé pour une rubrique intégrée (vide = contenu automatique). */
@@ -64,6 +66,20 @@ function appendMissingSection(sections: HomeSectionSetting[], id: HomeSectionId,
       return;
     }
   }
+  if (id === "topRated") {
+    const anchor = sections.findIndex((section) => section.id === "trending");
+    if (anchor >= 0) {
+      sections.splice(anchor + 1, 0, { id, enabled });
+      return;
+    }
+  }
+  if (id === "recentMovies") {
+    const anchor = sections.findIndex((section) => section.id === "recentAnime");
+    if (anchor >= 0) {
+      sections.splice(anchor + 1, 0, { id, enabled });
+      return;
+    }
+  }
   sections.push({ id, enabled });
 }
 
@@ -105,20 +121,21 @@ export function normalizeHomeLayout(raw: unknown): HomeLayout {
   const seen = new Set<string>();
   for (const item of rawSections) {
     if (!item || typeof item !== "object") continue;
-    const raw = item as { id?: unknown; enabled?: unknown; title?: unknown; ids?: unknown };
+    const raw = item as { id?: unknown; enabled?: unknown; title?: unknown; ids?: unknown; display?: unknown };
     const id = raw.id;
     const enabled = raw.enabled;
     if (!isHomeSectionId(id) || typeof enabled !== "boolean" || seen.has(id)) continue;
+    const display = parseCardDisplay(raw.display);
     if (isShelfSectionId(id)) {
       const shelf = shelfMap.get(id);
       if (!shelf) continue;
       seen.add(id);
-      sections.push({ id, enabled: shelf.enabled });
+      sections.push({ id, enabled: shelf.enabled, ...(display ? { display } : {}) });
     } else {
-      const setting: HomeSectionSetting = { id, enabled };
+      const setting: HomeSectionSetting = { id, enabled, ...(display ? { display } : {}) };
       if (typeof raw.title === "string") {
         const title = raw.title.trim().slice(0, 70);
-        if (title) setting.title = title;
+        if (title && !(id === "trending" && /^top 10(?: des mieux notés)?$/i.test(title))) setting.title = title;
       }
       if (canCustomizeSectionContent(id)) {
         const ids = validCatalogIds(raw.ids, MAX_HOME_ITEMS, false) ?? [];
@@ -173,11 +190,13 @@ export function parseLayout(value: unknown): HomeLayout | null {
     if (!row || typeof row !== "object") return null;
     const section = row as Partial<HomeSectionSetting> & { title?: unknown; ids?: unknown };
     if (typeof section.enabled !== "boolean" || !isHomeSectionId(section.id) || seen.has(section.id)) return null;
+    const display = section.display === undefined ? undefined : parseCardDisplay(section.display);
+    if (section.display !== undefined && !display) return null;
     if (isShelfSectionId(section.id)) {
       const shelf = shelfMap.get(section.id);
       if (!shelf) return null;
       seen.add(section.id);
-      sections.push({ id: section.id, enabled: shelf.enabled });
+      sections.push({ id: section.id, enabled: shelf.enabled, ...(display ? { display } : {}) });
     } else {
       if (section.title !== undefined && (typeof section.title !== "string" || section.title.length > 70)) return null;
       const title = typeof section.title === "string" ? section.title.trim() : "";
@@ -187,8 +206,8 @@ export function parseLayout(value: unknown): HomeLayout | null {
         if (!parsed) return null;
         if (parsed.length) ids = parsed;
       }
-      const setting: HomeSectionSetting = { id: section.id, enabled: section.enabled };
-      if (title) setting.title = title;
+      const setting: HomeSectionSetting = { id: section.id, enabled: section.enabled, ...(display ? { display } : {}) };
+      if (title && !(section.id === "trending" && /^top 10(?: des mieux notés)?$/i.test(title))) setting.title = title;
       if (ids) setting.ids = ids;
       seen.add(section.id);
       sections.push(setting);

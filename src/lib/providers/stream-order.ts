@@ -2,7 +2,8 @@ import { audioIndex } from "../audio-language";
 /** Langue demandée, résolution, puis piste identifiée et ordre des sources. */
 export type StreamOrderable = {
   tracks?: { audioLanguages?: string[] } | null;
-  language: "vf" | "vostfr";
+  language: "vf" | "vostfr" | "vo";
+  originalLanguage?: string;
   quality?: string | null;
   qualities?: string[] | null;
   provider?: string | null;
@@ -57,7 +58,7 @@ export function sourceKey(stream: StreamOrderable): string {
  */
 export function orderStreams<T extends StreamOrderable>(
   streams: T[],
-  options: { preferLanguage?: "vf" | "vostfr" | null; sourceOrder?: string[] | null } = {},
+  options: { preferLanguage?: "vf" | "vostfr" | "vo" | null; sourceOrder?: string[] | null } = {},
 ): T[] {
   const prefer = options.preferLanguage ?? null;
   const order = (options.sourceOrder ?? []).map((key) => key.trim().toLowerCase()).filter(Boolean);
@@ -70,12 +71,18 @@ export function orderStreams<T extends StreamOrderable>(
     return providerIndex >= 0 ? providerIndex : order.length + 1;
   };
   return [...streams].sort((a, b) => {
-    if (prefer && a.language !== b.language) return a.language === prefer ? -1 : 1;
-    const quality = bestQualityPixels(b) - bestQualityPixels(a);
-    if (quality !== 0) return quality;
-    const confirmed = (item: T) => Number(audioIndex(item.tracks?.audioLanguages ?? [], item.language) >= 0);
+    if (prefer && a.language !== b.language) {
+      if (a.language === prefer) return -1;
+      if (b.language === prefer) return 1;
+      // Une VO sans sous-titres ne passe pas devant une version française disponible.
+      if (a.language === "vo") return 1;
+      if (b.language === "vo") return -1;
+    }
+    const confirmed = (item: T) => Number(audioIndex(item.tracks?.audioLanguages ?? [], item.language, item.originalLanguage) >= 0);
     const audio = confirmed(b) - confirmed(a);
     if (audio !== 0) return audio;
+    const quality = bestQualityPixels(b) - bestQualityPixels(a);
+    if (quality !== 0) return quality;
     return rankOf(a) - rankOf(b);
   });
 }

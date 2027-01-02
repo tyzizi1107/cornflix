@@ -14,9 +14,17 @@
     "catalogue:import": "node scripts/veille.mjs --target=catalogue --complete",
     "donnees:reset": "node --env-file=.env.local scripts/reset-content.mjs",
     "introdb:sync": "node --env-file=.env.local scripts/introdb-sync.mjs",
-    "genres:backfill": "node --env-file=.env.local scripts/tmdb-genres-backfill.mjs"
+    "genres:backfill": "node --env-file=.env.local scripts/tmdb-genres-backfill.mjs",
+    "temporal:server": "node temporal/server.mjs",
+    "temporal:worker": "tsx temporal/worker.mjs",
+    "temporal:start": "tsx temporal/starter.mjs",
+    "temporal:test": "node temporal/check.mjs"
   },
   "dependencies": {
+    "@temporalio/client": "1.26.0",
+    "@temporalio/envconfig": "1.26.0",
+    "@temporalio/worker": "1.26.0",
+    "@temporalio/workflow": "1.26.0",
     "hls.js": "^1.7.5",
     "mongodb": "^7.4.0",
     "next": "^15.5.4",
@@ -26,10 +34,12 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.13",
+    "@temporalio/testing": "1.26.0",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "tailwindcss": "^4.1.13",
+    "tsx": "4.23.15",
     "typescript": "^5.8.0"
   }
 }

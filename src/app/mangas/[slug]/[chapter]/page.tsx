@@ -105,7 +105,6 @@ export default async function MangaChapterPage({ params, searchParams }: PagePro
       variant={selection.variant.key}
       variantLabel={meta.variantLabel ?? selection.variant.label}
       lang={selection.lang.code}
-      langLabel={selection.lang.label}
       chapter={chapter}
       chapterPath={meta.chapterPaths?.[chapter]}
       pageCount={pageCount}

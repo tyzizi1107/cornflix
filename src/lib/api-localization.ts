@@ -9,6 +9,8 @@ const SECTION_TO_FRENCH: Record<string, string> = {
   promo: "banniereCatalogue",
   calendar: "calendrier",
   recentAnime: "ajoutsRecents",
+  topRated: "mieuxNotes",
+  recentMovies: "filmsRecents",
   continueWatching: "reprendreLecture",
   continueMangaReading: "reprendreLectureMangas",
   mangaRecommendations: "recommandationsMangas",
@@ -18,6 +20,7 @@ const SECTION_TO_FRENCH: Record<string, string> = {
   discoverComedy: "soireeComedie",
   discoverSciFi: "scienceFiction",
   discoverFamily: "famille",
+  discoverAction: "actionAventure",
 };
 const SECTION_FROM_FRENCH = Object.fromEntries(Object.entries(SECTION_TO_FRENCH).map(([english, french]) => [french, english])) as Record<string, HomeSectionId>;
 
@@ -178,7 +181,7 @@ export function progressionDepuisApi(value: unknown): Record<string, ProgressEnt
       seasonName: typeof entry.nomSaison === "string" ? entry.nomSaison : undefined,
       episode: Number(entry.numeroEpisode) || 0,
       watchEpisode: Number.isSafeInteger(entry.numeroEpisodeLecture) && Number(entry.numeroEpisodeLecture) > 0 ? Number(entry.numeroEpisodeLecture) : undefined,
-      language: entry.langue === "vf" ? "vf" : "vostfr",
+      language: entry.langue === "vf" ? "vf" : entry.langue === "vo" ? "vo" : "vostfr",
       updatedAt: Number(entry.misAJourLe) || 0,
       position: Number(entry.position) > 0 ? Number(entry.position) : undefined,
       duration: Number(entry.duree) > 0 ? Number(entry.duree) : undefined,

@@ -1,6 +1,11 @@
 // TheIntroDB's public API is intended for player-side lookups, not bulk
 // server scraping. Keep the primary request in the browser.
 export const THEINTRODB_URL = "https://api.theintrodb.org/v4/media";
+/** Privilégie un identifiant valide, y compris les métadonnées locales. */
+export function firstImdbId(...values) {
+  return values.find(value => typeof value === "string" && /^tt\d+$/.test(value.trim()))?.trim() ?? null;
+}
+
 export const emptySegments = () => ({ intro: null, outro: null, recap: null, noIntro: false, noOutro: false });
 export const hasSegments = (value) => Boolean(value && (value.intro || value.outro || value.recap || value.noIntro || value.noOutro));
 
@@ -41,14 +46,15 @@ export function mergeIntroSegments(primary, fallback) {
 
 export async function fetchPreferredIntroSegments({ tmdbId = null, imdbId = null, isMovie = false,
   season = 1, episode = 1, fallbackEpisode = undefined, durationSeconds = null, signal = undefined, onPrimary = undefined, fetcher = fetch }) {
-  const imdb = typeof imdbId === "string" && /^tt\d+$/.test(imdbId) ? imdbId : null;
+  const imdb = firstImdbId(imdbId);
   const tmdb = Number.isInteger(tmdbId) && tmdbId > 0 ? tmdbId : null;
   if (!isMovie && (!Number.isInteger(season) || season < 0 || !Number.isInteger(episode) || episode < 1)) return emptySegments();
-  const coords = new URLSearchParams();
+  // Les identifiants TMDB des films et des séries peuvent se recouper.
+  const coords = new URLSearchParams({ type: isMovie ? "movie" : "tv" });
   if (!isMovie) { coords.set("season", String(season)); coords.set("episode", String(episode)); }
   if (Number.isFinite(durationSeconds) && durationSeconds > 0) coords.set("duration_ms", String(Math.round(durationSeconds * 1000)));
-  const request = async (url) => {
-    const timeout = AbortSignal.timeout(4500);
+  const request = async (url, timeoutMs = 4500) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
     return fetcher(url, { headers: { Accept: "application/json" }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   };
   let primary = null;
@@ -67,13 +73,18 @@ export async function fetchPreferredIntroSegments({ tmdbId = null, imdbId = null
           response = await request(`${THEINTRODB_URL}?${params}`);
         }
       }
-      if (response.ok) primary = normalizeTheIntroDB(await response.json());
+      if (response.ok) {
+        const body = await response.json();
+        if (!body?.type || body.type === (isMovie ? "movie" : "tv")) primary = normalizeTheIntroDB(body);
+      }
     } catch { /* Fall back to the secondary provider. */ }
   }
   if (primary && !signal?.aborted) onPrimary?.(primary);
-  if (signal?.aborted || !imdb || (primary && (primary.intro || primary.noIntro) && (primary.outro || primary.noOutro) && primary.recap)) return primary ?? emptySegments();
+  if (signal?.aborted || (!imdb && !tmdb) || (primary && (primary.intro || primary.noIntro) && (primary.outro || primary.noOutro) && primary.recap)) return primary ?? emptySegments();
   try {
-    const params = new URLSearchParams({ imdb });
+    // Si la fiche n'a que TMDB (notamment après un nouvel import), notre API
+    // tente de retrouver l'identifiant IMDb avant d'interroger IntroDB.app.
+    const params = new URLSearchParams(imdb ? { imdb } : { tmdb: String(tmdb) });
     if (isMovie) params.set("movie", "1");
     else {
       params.set("season", String(season));
@@ -82,7 +93,7 @@ export async function fetchPreferredIntroSegments({ tmdbId = null, imdbId = null
       const fallback = Number.isInteger(fallbackEpisode) && fallbackEpisode >= 1 ? fallbackEpisode : episode;
       params.set("episode", String(fallback));
     }
-    const response = await request(`/api/introdb?${params}`);
+    const response = await request(`/api/introdb?${params}`, imdb ? 4500 : 7500);
     if (response.ok) return mergeIntroSegments(primary, await response.json());
   } catch { /* Keep available primary data. */ }
   return primary ?? emptySegments();

@@ -12,6 +12,7 @@ import type { AnimeSummary } from "@/lib/anime-types";
 import { classifyMediaType } from "@/lib/anime-types";
 import type { Db, ObjectId } from "mongodb";
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "@/lib/mongodb";
+import { clearCatalogueQueryCache } from "@/lib/catalogue-query-cache";
 import { TMDB_OVERVIEW_FALLBACK } from "@/lib/tmdb-overview";
 
 /** Document du catalogue local. */
@@ -101,6 +102,7 @@ export type CatalogueDocument = {
   /** Slug Anime-Sama de la fiche (création ou rattachement). */
   animeSamaSlug?: string | null;
   miawSlug?: string | null;
+  dessinAnimeSlug?: string | null;
   sourceActivityAt?: Date | string | null;
   mergedInto?: string | null;
   /** Langues disponibles (VF, VOSTFR). */
@@ -208,6 +210,7 @@ function exclusionsCollection() {
 
 export function clearCatalogueExclusionCache(): void {
   delete (globalThis as ExclusionCacheHost).__cornflixCatalogueExclusions;
+  clearCatalogueQueryCache();
 }
 
 export async function loadCatalogueExclusions(): Promise<CatalogueExclusionSet> {
@@ -240,7 +243,7 @@ export function catalogueVisibilityClauses(set: CatalogueExclusionSet | null | u
   const clauses: Record<string, unknown>[] = [{ adminRemoved: { $ne: true } }];
   if (set?.ids.length) clauses.push({ id: { $nin: set.ids } });
   if (set?.tmdbIds.length) clauses.push({ tmdbId: { $nin: set.tmdbIds } });
-  if (set?.slugs.length) clauses.push({ miawSlug: { $nin: set.slugs } }, { animeSamaSlug: { $nin: set.slugs } });
+  if (set?.slugs.length) clauses.push({ miawSlug: { $nin: set.slugs } }, { animeSamaSlug: { $nin: set.slugs } }, { dessinAnimeSlug: { $nin: set.slugs } });
   return clauses;
 }
 
@@ -267,7 +270,7 @@ export async function markCatalogueRemoved(document: CatalogueDocument, removedB
     ...(document.mergedFrom ?? []),
     document.mergedInto ?? null,
   ].filter((value): value is string => typeof value === "string" && Boolean(value.trim())))];
-  const slugs = [...new Set([document.miawSlug, document.animeSamaSlug].filter((value): value is string => typeof value === "string" && Boolean(value.trim())))];
+  const slugs = [...new Set([document.miawSlug, document.animeSamaSlug, document.dessinAnimeSlug].filter((value): value is string => typeof value === "string" && Boolean(value.trim())))];
   await scopedCollection<CatalogueExclusion>(db, COLLECTIONS.accueil, KINDS.catalogueExclusion).updateOne(
     { _id: document.id },
     { $set: { kind: KINDS.catalogueExclusion, id: document.id, ids, tmdbId, mediaType: document.mediaType ?? null, slugs, title: document.title ?? null, removedAt: now, removedBy: removedBy ?? null } },

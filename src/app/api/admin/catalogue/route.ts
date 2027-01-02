@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { clearAnimeCaches, currentSeasonSlugs, getAnimeDetail, getAllAnimesSnapshot, getCatalogueOverride, parseCatalogId, removeCatalogueEntry, saveAdminOverride, searchSummaries } from "@/lib/animes";
+import { clearLiveAdditionsCache } from "@/lib/live-additions";
 import { invalidateCataloguePlan } from "@/lib/catalogue-plan";
 import type { AdminOverride } from "@/lib/catalogue-db";
 import { getSessionUser } from "@/lib/auth";
@@ -138,6 +139,7 @@ export async function DELETE(request: Request) {
     if (!removed) return jsonError(404, "Fiche introuvable.");
     invalidateCataloguePlan();
     clearAnimeCaches();
+    clearLiveAdditionsCache();
     revalidatePath("/");
     revalidatePath("/catalogue");
     revalidatePath("/calendrier");

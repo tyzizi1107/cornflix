@@ -4,7 +4,7 @@ export type PartyPlayback = {
   rate: number;
 };
 
-export type PartyItem = { media: string; title: string; language?: "vf" | "vostfr" };
+export type PartyItem = { media: string; title: string; language?: "vf" | "vostfr" | "vo" };
 export type PartyMember = {
   id: string;
   name: string;
@@ -80,6 +80,6 @@ export function partyItemFromHref(href: string, title: string, language?: PartyI
     }
     if (!media || !partyMediaPath(media)) return null;
     const lang = url.searchParams.get("lang");
-    return { media, title: title.trim().slice(0, 200), language: lang === "vf" || lang === "vostfr" ? lang : language };
+    return { media, title: title.trim().slice(0, 200), language: lang === "vf" || lang === "vostfr" || lang === "vo" ? lang : language };
   } catch { return null; }
 }

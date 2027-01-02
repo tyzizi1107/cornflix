@@ -26,7 +26,7 @@ export type ProxyStreamLike = {
  */
 export function proxyUrlFor(
   stream: ProxyStreamLike,
-  options: { raw?: boolean; master?: boolean; mp4?: boolean } = {},
+  options: { raw?: boolean; master?: boolean; mp4?: boolean; abyss?: boolean; abyssChunk?: boolean } = {},
 ): string {
   const params = new URLSearchParams();
   // La cible part encodée dans `u` : l'URL du proxy ne nomme plus le site.
@@ -42,6 +42,8 @@ export function proxyUrlFor(
     if (userAgent) params.set("user-agent", userAgent);
   }
   if (options.mp4) params.set("format", "mp4");
+  if (options.abyss) params.set("abyss", "1");
+  if (options.abyssChunk) params.set("abyss", "chunk");
   if (options.raw) params.set("raw", "1");
   // Un master servi intact garde ses URI relatives : le navigateur les résout.
   if (options.master) params.set("raw", "1");

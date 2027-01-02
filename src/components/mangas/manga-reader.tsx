@@ -22,7 +22,6 @@ type Props = {
   variant: string;
   variantLabel: string;
   lang: string;
-  langLabel: string;
   chapter: number;
   chapterPath?: string;
   pageCount: number;
@@ -155,7 +154,7 @@ function ModeIcon({ mode }: { mode: MangaReadingMode }) {
 }
 
 export function MangaReader({
-  slug, workTitle, variant, variantLabel, lang, langLabel, chapter, chapterPath, pageCount,
+  slug, workTitle, variant, variantLabel, lang, chapter, chapterPath, pageCount,
   oeuvre, chapters, initialPage = null, initialMode = "book", variants,
 }: Props) {
   const router = useRouter();
@@ -324,7 +323,7 @@ export function MangaReader({
           </Link>
           <div className={styles.heading}>
             <h1 title={workTitle}>{workTitle}</h1>
-            <p>{currentLabel} · {langLabel}</p>
+            <p>{currentLabel}</p>
           </div>
         </div>
 

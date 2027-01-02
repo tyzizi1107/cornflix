@@ -1,11 +1,13 @@
 "use client";
 
+import { PosterHover } from "./poster-hover";
 import Link from "next/link";
 import { PendingPage } from "./pending-page";
 import { StarIcon } from "@/components/icons";
 import { PosterImage } from "@/components/poster-image";
 import { type AnimeSummary, detailHref, typeLabel } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
+import { useHomeCardDisplay } from "./home-card-display";
 import { cn } from "@/lib/utils";
 
 /**
@@ -34,6 +36,8 @@ export function AnimeCard({
   /** Affiche l'année de première diffusion après le titre (page catalogue). */
   showYear?: boolean;
 }) {
+  const display = useHomeCardDisplay();
+  const landscape = display?.format === "landscape";
   const year = /^\d{4}/.test(anime.date ?? "") ? anime.date.slice(0, 4) : "";
   const isNew = year !== "" && Number(year) >= new Date().getFullYear();
   const { progress } = useLibrary();
@@ -46,20 +50,22 @@ export function AnimeCard({
       prefetch={false}
       className={cn(
         "group/card block",
-        fluid ? "w-full" : "w-[148px] shrink-0 snap-start sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]",
+        fluid ? "w-full" : "cf-card-rail",
         className,
       )}
     >
       <PendingPage href={detailHref(anime.id, anime.type)} />
-      <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel transition duration-300 group-hover/card:border-brand/45 sm:rounded-2xl">
+      <div className="relative cf-hover-poster cf-home-card-media overflow-hidden rounded-xl border border-line bg-panel transition duration-300 group-hover/card:border-brand/45 sm:rounded-2xl">
         <PosterImage
-          src={anime.affiche}
+          src={landscape ? anime.banniere || anime.affiche : anime.affiche}
+          fallbackSrc={landscape ? anime.affiche : null}
+          landscape={landscape}
           alt={anime.titre}
-          sizes={fluid ? "(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 240px" : "(max-width: 640px) 148px, (max-width: 1024px) 190px, 240px"}
+          sizes={fluid ? "(max-width: 640px) 46vw, (max-width: 1024px) 30vw, 250px" : `(max-width: 640px) ${landscape ? "90vw" : "46vw"}, ${display?.width ?? 250}px`}
           className="transition-transform duration-700 ease-out group-hover/card:scale-[1.06]"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
-        <div className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-300 group-hover/card:bg-black/25" aria-hidden="true" />
+        <PosterHover />
 
         <div className="absolute right-2.5 top-2.5 flex flex-col items-end gap-1">
           {anime.hd && (

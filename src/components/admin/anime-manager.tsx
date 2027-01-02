@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { TmdbImportPanel } from "./tmdb-import-panel";
-import { SearchIcon, ShieldIcon } from "@/components/icons";
+import { SearchIcon, ShieldIcon, SparklesIcon } from "@/components/icons";
+import type { ManualTmdbEnrichment } from "@/lib/manual-tmdb-import";
 import type { AnimeDetail, AnimeEpisode, AnimeSeason, AnimeSummary } from "@/lib/anime-types";
 import { cn } from "@/lib/utils";
 
@@ -75,6 +76,15 @@ export function AnimeManager({ initialAnimeId, onRemoved }: { initialAnimeId?: s
   const [resetting, setResetting] = useState(false);
   const [message, setMessage] = useState("");
   const [notice, setNotice] = useState("");
+  const [enrichQuery, setEnrichQuery] = useState("");
+  const [enriching, setEnriching] = useState(false);
+  const [enrichMessage, setEnrichMessage] = useState("");
+  const [pendingEnrichment, setPendingEnrichment] = useState<{
+    item: ManualTmdbEnrichment;
+    proposed: Partial<AnimeDraft>;
+    conflicts: string[];
+  } | null>(null);
+  const enrichController = useRef<AbortController | null>(null);
   const busy = saving || removing || resetting;
 
   const loadList = async (search = "") => {
@@ -101,6 +111,12 @@ export function AnimeManager({ initialAnimeId, onRemoved }: { initialAnimeId?: s
       const payload = await response.json();
       if (!response.ok || !payload.anime) throw new Error(payload.error || "Impossible d'ouvrir cette fiche.");
       setDraft(draftFromAnime(payload.anime));
+      enrichController.current?.abort();
+      enrichController.current = null;
+      setEnrichQuery("");
+      setEnrichMessage("");
+      setEnriching(false);
+      setPendingEnrichment(null);
       if (payload.notice) setNotice(String(payload.notice));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Erreur de chargement.");
@@ -190,6 +206,103 @@ export function AnimeManager({ initialAnimeId, onRemoved }: { initialAnimeId?: s
   };
 
   const updateDraft = (change: Partial<AnimeDraft>) => setDraft((current) => current ? { ...current, ...change } : current);
+
+  const enrichmentLabels: Record<keyof AnimeDraft, string> = {
+    id: "Identifiant",
+    titre: "Titre",
+    synopsis: "Synopsis",
+    affiche: "Affiche",
+    banniere: "Bannière",
+    logo: "Logo",
+    genres: "Genres",
+    autresNoms: "Autres titres",
+    date: "Date de parution",
+    seasons: "Saisons",
+  };
+
+  function applyEnrichment(item: ManualTmdbEnrichment, replaceExisting: boolean) {
+    if (!draft) return;
+    const proposed: Partial<AnimeDraft> = {};
+    const fields: Array<[keyof AnimeDraft, string]> = [
+      ["titre", item.titre],
+      ["date", item.date ? item.date.slice(0, 10) : ""],
+      ["affiche", item.affiche ?? ""],
+      ["banniere", item.banniere ?? ""],
+      ["logo", item.logo ?? ""],
+      ["genres", item.genres.join(", ")],
+      ["autresNoms", item.autresNoms.join(", ")],
+      ["synopsis", item.synopsis ?? ""],
+    ];
+    const emptyFields: Partial<AnimeDraft> = {};
+    const conflicts: string[] = [];
+    for (const [key, value] of fields) {
+      const next = value.trim();
+      if (!next) continue;
+      const current = String(draft[key] ?? "").trim();
+      if (replaceExisting || !current) {
+        (proposed as Record<string, string>)[key] = value;
+        if (!current) (emptyFields as Record<string, string>)[key] = value;
+      } else if (current !== next) {
+        conflicts.push(enrichmentLabels[key]);
+      }
+    }
+    if (Object.keys(emptyFields).length) updateDraft(emptyFields);
+    if (replaceExisting) {
+      updateDraft(proposed);
+      setPendingEnrichment(null);
+      setEnrichMessage(`Fiche enrichie depuis TMDB : « ${item.titre} ».`);
+      return;
+    }
+    if (conflicts.length) {
+      setPendingEnrichment({ item, proposed, conflicts });
+      setEnrichMessage(
+        Object.keys(emptyFields).length
+          ? `Champs vides complétés depuis TMDB. ${conflicts.length} champ(s) déjà rempli(s) attendent votre confirmation.`
+          : `TMDB propose d’autres valeurs pour ${conflicts.length} champ(s) déjà rempli(s).`,
+      );
+    } else {
+      setPendingEnrichment(null);
+      setEnrichMessage(
+        Object.keys(emptyFields).length
+          ? `Champs vides complétés depuis TMDB : « ${item.titre} ».`
+          : "Tous les champs sont déjà remplis : rien n’a été modifié.",
+      );
+    }
+  }
+
+  async function runEnrichment() {
+    if (!draft) return;
+    const query = enrichQuery.trim();
+    const idLike = /^[1-9]\d{0,8}$/.test(query) || /themoviedb\.org/i.test(query);
+    if (!idLike && query.length < 3) {
+      if (query) setEnrichMessage("Saisissez au moins 3 caractères, un ID TMDB ou un lien.");
+      return;
+    }
+    // Une seule requête à la fois : on ignore les demandes suivantes tant que celle-ci répond.
+    if (enrichController.current) return;
+    const controller = new AbortController();
+    enrichController.current = controller;
+    setEnriching(true);
+    setEnrichMessage("");
+    setPendingEnrichment(null);
+    try {
+      const kind = /^(movie|film)[-:/]/i.test(draft.id) ? "film" : "serie";
+      const params = new URLSearchParams({ q: query, type: kind, mode: idLike ? "id" : "title", enrich: "1" });
+      const response = await fetch(`/api/administration/catalogue/tmdb?${params}`, { signal: controller.signal, cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok || !result.item) throw new Error(result.error || "Aucune correspondance TMDB.");
+      if (controller.signal.aborted) return;
+      applyEnrichment(result.item as ManualTmdbEnrichment, false);
+    } catch (error) {
+      if ((error as Error).name === "AbortError") return;
+      setEnrichMessage(error instanceof Error ? error.message : "Enrichissement impossible.");
+    } finally {
+      if (enrichController.current === controller) {
+        enrichController.current = null;
+        setEnriching(false);
+      }
+    }
+  }
   const episodeCount = draft ? draft.seasons.reduce((sum, season) => sum + season.episodes.length, 0) : 0;
   const removeButton = (
     <button
@@ -296,6 +409,78 @@ export function AnimeManager({ initialAnimeId, onRemoved }: { initialAnimeId?: s
 
       {draft && (
         <form onSubmit={save} className="space-y-5">
+          <section className="rounded-2xl border border-brand/25 bg-brand/[0.06] p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-brand/15 text-brand-2">
+                <SparklesIcon className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-white">Enrichissement automatique TMDB</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                  Saisissez un titre, un ID TMDB ou un lien themoviedb.org puis validez : les champs vides se complètent. Les champs déjà remplis ne sont remplacés qu’après confirmation.
+                </p>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    value={enrichQuery}
+                    onChange={(event) => {
+                      setEnrichQuery(event.target.value);
+                      setEnrichMessage("");
+                      setPendingEnrichment(null);
+                    }}
+                    onBlur={() => { if (enrichQuery.trim() && !pendingEnrichment) void runEnrichment(); }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void runEnrichment();
+                      }
+                    }}
+                    placeholder="Titre, ID TMDB ou lien…"
+                    aria-label="Enrichir depuis TMDB"
+                    className={cn(inputClass, "sm:flex-1")}
+                  />
+                  <button
+                    type="button"
+                    disabled={enriching || !enrichQuery.trim()}
+                    onClick={() => void runEnrichment()}
+                    className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-bold text-white disabled:cursor-wait disabled:opacity-50"
+                  >
+                    <SparklesIcon className="size-4" />
+                    {enriching ? "Recherche…" : "Enrichir"}
+                  </button>
+                  <span role="status" className="text-xs text-muted sm:max-w-[45%]">
+                    {enriching ? "Recherche TMDB…" : enrichMessage}
+                  </span>
+                </div>
+                {pendingEnrichment && (
+                  <div role="alertdialog" aria-label="Confirmer le remplacement des champs" className="mt-3 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3">
+                    <p className="text-xs leading-relaxed text-amber-100">
+                      TMDB propose d’autres valeurs pour : {pendingEnrichment.conflicts.join(", ")}. Les champs vides ont déjà été complétés.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => applyEnrichment(pendingEnrichment.item, true)}
+                        className="rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-white"
+                      >
+                        Remplacer les champs existants
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingEnrichment(null);
+                          setEnrichMessage("Champs existants conservés.");
+                        }}
+                        className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink"
+                      >
+                        Garder mes champs
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
           <section className="overflow-hidden rounded-[28px] border border-line bg-panel/55">
             <div className="relative border-b border-line bg-gradient-to-r from-panel-2/80 via-panel to-bg p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">

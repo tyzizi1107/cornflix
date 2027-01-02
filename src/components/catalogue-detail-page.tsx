@@ -12,6 +12,8 @@ import { getSimilar } from "@/lib/animes";
 import { hiddenIds } from "@/lib/availability";
 import { getCatalogueDocument } from "@/lib/catalogue-db";
 import { watchDetail } from "@/lib/watch-data";
+import { cachedHomeLayout } from "@/lib/home-layout";
+import { resolveCardDisplay } from "@/lib/card-display";
 
 const loadDetail = cache(async (id: string, kind: PublicMediaKind) => {
   const lookup = publicDetailLookupId(id, kind);
@@ -64,6 +66,8 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
   // Le type peut arriver en "movie", "film" ou "Film" : un film n'affiche ni
   // saison, ni liste d'épisodes, ni pastille de langue cliquable.
   const isMovie = /^(movie|film)$/i.test(String(anime.type ?? "").trim());
+  const homeLayout = isMovie ? null : await cachedHomeLayout().catch(() => null);
+  const episodeDisplay = resolveCardDisplay("continueWatching", homeLayout?.sections.find(section => section.id === "continueWatching")?.display);
   const filmRuntime = isMovie ? anime.seasons[0]?.episodes[0]?.runtime ?? null : null;
   const playable = firstPlayable(anime);
   const playHref = playable
@@ -93,6 +97,7 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
         playHref={playHref}
         isMovie={isMovie}
         seasons={anime.index}
+        episodeDisplay={episodeDisplay}
         score={anime.score}
         status={anime.status ?? null}
       />
@@ -109,7 +114,7 @@ export async function CatalogueDetailPage({ params, searchParams }: CatalogueDet
             role="status"
           >
             {Array.from({ length: 6 }, (_, i) => (
-              <div key={i} className="aspect-[2/3] w-[148px] shrink-0 rounded-xl bg-black sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]" />
+              <div key={i} className="aspect-[2/3] cf-card-rail rounded-xl bg-black" />
             ))}
           </div>
         }

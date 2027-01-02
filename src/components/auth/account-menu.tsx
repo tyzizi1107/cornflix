@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import {
+  ClockIcon,
   GridIcon,
   LogoutIcon,
+  PlusIcon,
   SettingsIcon,
   ShieldIcon,
   UserIcon,
@@ -36,7 +38,7 @@ export function AccountMenu() {
   }, [open]);
 
   if (loading) {
-    return <div className="h-9 w-9 animate-pulse rounded-full bg-white/10" aria-hidden="true" />;
+    return <div className="h-9 w-9 animate-pulse rounded-full bg-white/10 max-[380px]:h-8 max-[380px]:w-8 sm:h-10 sm:w-10" aria-hidden="true" />;
   }
 
   if (!user) {
@@ -45,9 +47,9 @@ export function AccountMenu() {
         href="/connexion"
         aria-label="Se connecter"
         title="Se connecter"
-        className="flex items-center text-muted transition hover:text-white"
+        className="grid size-9 place-items-center rounded-full text-white/70 transition-colors duration-200 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-brand max-[380px]:size-8 sm:size-10"
       >
-        <FigUserIcon className="h-[25px] w-[25px]" />
+        <FigUserIcon className="size-5" />
       </Link>
     );
   }
@@ -60,14 +62,14 @@ export function AccountMenu() {
         aria-label="Ouvrir le menu du compte"
         aria-expanded={open}
         aria-haspopup="menu"
-        className="inline-flex items-center text-muted transition hover:text-white"
+        className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-full pr-0.5 transition-colors duration-200 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-brand max-[380px]:h-8 sm:h-10 sm:pr-1.5"
       >
         <img
           src={avatarImageSrc(user.avatar)}
           alt=""
-          className="h-8 w-8 rounded-full object-cover"
+          className="size-8 rounded-full object-cover max-[380px]:size-7 sm:size-8"
         />
-        <FigChevronDownIcon className={cn("h-8 w-8 transition", open && "rotate-180")} />
+        <FigChevronDownIcon className={cn("hidden size-3.5 text-white/60 transition sm:block", open && "rotate-180")} />
       </button>
 
       {open && (
@@ -99,6 +101,20 @@ export function AccountMenu() {
             Ma liste
           </MenuLink>
           <MenuLink
+            href="/historique"
+            onSelect={() => setOpen(false)}
+            icon={<ClockIcon className="h-4 w-4" />}
+          >
+            Historique
+          </MenuLink>
+          <MenuLink
+            href="/demandes"
+            onSelect={() => setOpen(false)}
+            icon={<PlusIcon className="h-4 w-4" />}
+          >
+            Demandes
+          </MenuLink>
+          <MenuLink
             href="/compte?tab=preferences"
             onSelect={() => setOpen(false)}
             icon={<SettingsIcon className="h-4 w-4" />}
@@ -124,7 +140,7 @@ export function AccountMenu() {
               setOpen(false);
               void signOut();
             }}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-red-300 transition hover:bg-red-500/10 hover:text-red-200"
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-red-300 transition hover:bg-white hover:text-brand"
           >
             <LogoutIcon className="h-4 w-4" />
             Se déconnecter
@@ -151,9 +167,9 @@ function MenuLink({
       href={href}
       role="menuitem"
       onClick={onSelect}
-      className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-white/80 transition hover:bg-white/[0.06] hover:text-white"
+      className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] text-white/80 transition hover:bg-white hover:text-brand"
     >
-      <span className="text-muted">{icon}</span>
+      <span className="text-muted transition group-hover:text-brand">{icon}</span>
       {children}
     </Link>
   );

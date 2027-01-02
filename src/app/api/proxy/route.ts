@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
 import path from "node:path";
 
 import { NextResponse } from "next/server";
@@ -148,6 +149,16 @@ function rewritePlaylist(
 ): string {
   const proxyFor = (target: string) => {
     const absolute = new URL(target, baseUrl);
+    // Certains masters signent l'URL par une query (`?s=…&e=…` chez Vidzy,
+    // `?t=…` ailleurs) et exigent la même signature sur chaque variante et
+    // chaque segment. `new URL(relative, base)` perd la query du parent : on
+    // la reporte sur les URI relatives/sans query de la même origine.
+    const parent = new URL(baseUrl);
+    if (parent.search && absolute.origin === parent.origin) {
+      for (const [key, value] of parent.searchParams) {
+        if (!absolute.searchParams.has(key)) absolute.searchParams.append(key, value);
+      }
+    }
     const params = new URLSearchParams({ u: encodeProxyTarget(absolute.toString()) });
     // Les en-têtes de source repartent ENCODÉS (`h`) : segments et clés ne
     // portent plus le nom du site dans leur URL. On reprend les en-têtes
@@ -224,6 +235,273 @@ function relayResponse(
   return new NextResponse(new Uint8Array(relayed.body), { status: relayed.status, headers: passthrough });
 }
 
+const ABYSS_ENC_HEAD = 65_536;
+
+const MASK_128 = (BigInt(1) << BigInt(128)) - BigInt(1);
+
+function ctrCounter(iv: Buffer, block: bigint): Buffer {
+  const base = BigInt(`0x${iv.toString("hex")}`);
+  const value = (base + block) & MASK_128;
+  return Buffer.from(value.toString(16).padStart(32, "0"), "hex");
+}
+
+/** Déchiffre sur place la zone [0, 65 536) d'un MP4 Abyss. */
+function decryptAbyssHeadInPlace(key: Buffer, body: Buffer, fileOffset: number): void {
+  if (fileOffset >= ABYSS_ENC_HEAD || body.length === 0) return;
+  const length = Math.min(body.length, ABYSS_ENC_HEAD - fileOffset);
+  const decipher = createDecipheriv(
+    "aes-256-ctr",
+    key,
+    ctrCounter(key.subarray(0, 16), BigInt(Math.floor(fileOffset / 16))),
+  );
+  const skip = fileOffset % 16;
+  if (skip) decipher.update(Buffer.alloc(skip));
+  const plain = Buffer.concat([decipher.update(body.subarray(0, length)), decipher.final()]);
+  plain.copy(body, 0, 0, length);
+}
+
+const ABYSS_PART = 2 * 1024 * 1024;
+const ABYSS_MAX_RESPONSE = 4 * 1024 * 1024;
+
+/** Hôte DNS nu (pas d'IP, de port, de chemin) comme dans le manifeste Abyss. */
+function isAbyssBareHost(value: string): boolean {
+  if (!value || value.length > 253 || /^[\d.]+$/.test(value)) return false;
+  return value.split(".").every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+}
+
+type AbyssChunkConfig = {
+  m: number;
+  r: number;
+  s: number;
+  h: string;
+  hs?: string[];
+  f?: { u: string; s: number; k: string };
+};
+
+/** Jeton `/sora/` : double base64 sans padding du chiffrement AES-CTR du chemin. */
+function abyssChunkToken(path: string, size: number): string {
+  const digits = Buffer.from(String(size).split("").map(Number));
+  const key = Buffer.from(createHash("md5").update(digits).digest("hex"), "utf8");
+  const cipher = createCipheriv("aes-256-ctr", key, key.subarray(0, 16));
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(path, "utf8")), cipher.final()]);
+  const inner = encrypted.toString("base64").replace(/=+$/, "");
+  return Buffer.from(inner, "utf8").toString("base64").replace(/=+$/, "");
+}
+
+function decodeAbyssChunkConfig(target: URL): AbyssChunkConfig | null {
+  const match = /^\/chunk\/([A-Za-z0-9_-]+)$/.exec(target.pathname);
+  if (!match?.[1]) return null;
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(Buffer.from(match[1], "base64url").toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const m = Number(raw.m);
+  const r = Number(raw.r);
+  const s = Number(raw.s);
+  const h = typeof raw.h === "string" ? raw.h : "";
+  if (!Number.isSafeInteger(m) || m <= 0 || !Number.isSafeInteger(r) || r <= 0 || !Number.isSafeInteger(s) || s <= ABYSS_ENC_HEAD) return null;
+  if (!isAbyssBareHost(h)) return null;
+  const part = Math.min(s, ABYSS_PART);
+  const hs = Array.isArray(raw.hs) ? raw.hs.filter((host): host is string => typeof host === "string" && isAbyssBareHost(host)) : [];
+  let f: AbyssChunkConfig["f"];
+  if (raw.f && typeof raw.f === "object") {
+    const candidate = raw.f as Record<string, unknown>;
+    const u = typeof candidate.u === "string" ? candidate.u : "";
+    const fs = Number(candidate.s);
+    const k = typeof candidate.k === "string" ? candidate.k : "";
+    try {
+      const parsed = new URL(u);
+      if (parsed.protocol === "https:" && isAbyssBareHost(parsed.hostname) && !parsed.port
+        && Number.isSafeInteger(fs) && fs > 0 && fs <= s && fs % part === 0 && k) {
+        f = { u, s: fs, k };
+      }
+    } catch {
+      // tête ignorée : toutes les parts passeront par les jetons
+    }
+  }
+  return { m, r, s, h, hs, ...(f ? { f } : {}) };
+}
+
+function parseAbyssRange(header: string | null, size: number): { start: number; end: number } | null {
+  const fallbackEnd = Math.min(size - 1, ABYSS_MAX_RESPONSE - 1);
+  if (!header) return { start: 0, end: fallbackEnd };
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match) return { start: 0, end: fallbackEnd };
+  if (match[1] === "") {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(match[1]);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) return null;
+  let end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+  if (!Number.isSafeInteger(end) || end < start) return null;
+  end = Math.min(end, start + ABYSS_MAX_RESPONSE - 1);
+  return { start, end };
+}
+
+async function fetchAbyssChunkPart(
+  config: AbyssChunkConfig,
+  index: number,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const partSize = Math.min(config.s, ABYSS_PART);
+  const lo = index * partSize;
+  const hi = Math.min(lo + partSize - 1, config.s - 1);
+  const want = hi - lo + 1;
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+
+  if (config.f && lo < config.f.s) {
+    const response = await fetch(config.f.u, {
+      headers: { ...headers, Range: `bytes=${lo}-${hi}` },
+      redirect: "follow",
+      cache: "no-store",
+      signal: requestSignal,
+    });
+    if (response.status !== 206 && response.status !== 200) {
+      throw new Error(`part .fd ${index} HTTP ${response.status}`);
+    }
+    let body = Buffer.from(await response.arrayBuffer());
+    if (body.length !== want) {
+      if (response.status === 200 && body.length >= lo + want) body = body.subarray(lo, lo + want);
+      else throw new Error(`part .fd ${index} : ${body.length} octets au lieu de ${want}`);
+    }
+    if (lo < ABYSS_ENC_HEAD) {
+      const seed = decodeURIComponent(config.f.k);
+      const key = Buffer.from(createHash("md5").update(seed, "utf8").digest("hex"), "utf8");
+      decryptAbyssHeadInPlace(key, body, lo);
+    }
+    return body;
+  }
+
+  const path = `/mp4/${config.m}/${config.r}/${config.s}/${partSize}/${index}`;
+  const token = abyssChunkToken(path, config.s);
+  const hosts = [...new Set([config.h, ...(config.hs ?? [])])];
+  let lastError: unknown = null;
+  for (const host of hosts) {
+    try {
+      const response = await fetch(`https://${host}/sora/${config.s}/${token}`, {
+        headers: { ...headers, Range: `bytes=0-${want - 1}` },
+        redirect: "follow",
+        cache: "no-store",
+        signal: requestSignal,
+      });
+      if (response.status !== 206 && response.status !== 200) {
+        lastError = new Error(`part ${index} HTTP ${response.status}`);
+        continue;
+      }
+      let body = Buffer.from(await response.arrayBuffer());
+      if (body.length !== want) {
+        if (response.status === 200 && body.length >= want) body = body.subarray(0, want);
+        else {
+          lastError = new Error(`part ${index} : ${body.length} octets au lieu de ${want}`);
+          continue;
+        }
+      }
+      return body;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`part ${index} indisponible`);
+}
+
+/** MP4 Abyss découpé : tête `.fd` chiffrée puis parts `/sora/` de 2 Mio assemblées à la volée. */
+async function relayAbyssChunk(target: URL, request: Request, headers: Record<string, string>): Promise<NextResponse> {
+  const config = decodeAbyssChunkConfig(target);
+  if (!config) return NextResponse.json({ error: "Flux Abyss invalide." }, { status: 400 });
+  const range = parseAbyssRange(request.headers.get("range"), config.s);
+  if (!range) {
+    return new NextResponse(null, { status: 416, headers: { "Content-Range": `bytes */${config.s}` } });
+  }
+  const partSize = Math.min(config.s, ABYSS_PART);
+  const firstPart = Math.floor(range.start / partSize);
+  const lastPart = Math.floor(range.end / partSize);
+  try {
+    const indices: number[] = [];
+    for (let index = firstPart; index <= lastPart; index++) indices.push(index);
+    const buffers = await Promise.all(
+      indices.map((index) => fetchAbyssChunkPart(config, index, headers, request.signal)),
+    );
+    const combined = Buffer.concat(buffers);
+    const startOffset = range.start - firstPart * partSize;
+    const body = combined.subarray(startOffset, startOffset + (range.end - range.start + 1));
+    const outgoing = new Headers({
+      "Content-Type": "video/mp4",
+      "Content-Length": String(body.length),
+      "Accept-Ranges": "bytes",
+      "Content-Range": `bytes ${range.start}-${range.start + body.length - 1}/${config.s}`,
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "private, max-age=300",
+    });
+    return new NextResponse(new Uint8Array(body), { status: 206, headers: outgoing });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn("[api/proxy:abyss-chunk]", message);
+    return NextResponse.json({ error: "Impossible de relayer ce flux." }, { status: 502 });
+  }
+}
+
+/**
+ * MP4 Abyss (`*.sssrr.org` / domaine équivalent) : les 65 536 premiers octets
+ * sont chiffrés AES-256-CTR avec `md5hex(nom_du_fichier)` comme clé (et ses
+ * 16 premiers octets comme compteur) ; le reste du fichier est en clair.
+ * Le proxy déchiffre la zone concernée par la requête Range et force
+ * `video/mp4` (le CDN annonce `application/octet-stream`).
+ */
+async function relayAbyssMp4(target: URL, request: Request, headers: Record<string, string>): Promise<NextResponse> {
+  const requested = request.headers.get("range");
+  let rangeHeader = requested;
+  const open = requested ? /^bytes=(\d+)-$/.exec(requested) : null;
+  if (open) {
+    const start = Number(open[1]);
+    rangeHeader = `bytes=${start}-${start + 4 * 1024 * 1024 - 1}`;
+  } else if (!rangeHeader) {
+    rangeHeader = "bytes=0-4194303";
+  }
+  try {
+    const response = await fetch(target, {
+      headers: { ...headers, ...(rangeHeader ? { Range: rangeHeader } : {}) },
+      redirect: "follow",
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!response.ok && response.status !== 206) {
+      const status = response.status === 404 ? 404 : response.status === 403 ? 403 : 502;
+      return NextResponse.json({ error: `Flux indisponible (HTTP ${response.status}).`, upstream: response.status }, { status });
+    }
+    const body = Buffer.from(await response.arrayBuffer());
+    const contentRangeHeader = response.headers.get("content-range");
+    const contentRange = contentRangeHeader ? /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(contentRangeHeader) : null;
+    const start = contentRange ? Number(contentRange[1]) : 0;
+    const total = contentRange ? Number(contentRange[3]) : (Number(response.headers.get("content-length")) || body.length);
+    if (start < ABYSS_ENC_HEAD && body.length > 0) {
+      let segment = "";
+      try { segment = decodeURIComponent(target.pathname.split("/").filter(Boolean).pop() ?? ""); } catch { segment = ""; }
+      const key = Buffer.from(createHash("md5").update(segment, "utf8").digest("hex"), "utf8");
+      decryptAbyssHeadInPlace(key, body, start);
+    }
+    const outgoing = new Headers({
+      "Content-Type": "video/mp4",
+      "Content-Length": String(body.length),
+      "Accept-Ranges": "bytes",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "private, max-age=300",
+    });
+    if (contentRange) {
+      outgoing.set("Content-Range", `bytes ${start}-${start + body.length - 1}/${total}`);
+    }
+    return new NextResponse(new Uint8Array(body), { status: contentRange ? 206 : response.status, headers: outgoing });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn("[api/proxy:abyss]", message);
+    return NextResponse.json({ error: "Impossible de relayer ce flux." }, { status: 502 });
+  }
+}
+
 /**
  * GET /api/proxy?url=…&referer=…&origin=…
  * Relaie un flux m3u8 / mp4 / mpd en ajoutant les en-têtes exigés par
@@ -290,6 +568,13 @@ export async function GET(request: Request) {
   const origin = dropReferer ? null : sentOrigin;
   if (referer) headers.Referer = referer;
   if (origin) headers.Origin = origin;
+  const abyssMode = requestUrl.searchParams.get("abyss");
+  if (abyssMode === "chunk") {
+    return relayAbyssChunk(target, request, headers);
+  }
+  if (abyssMode === "1") {
+    return relayAbyssMp4(target, request, headers);
+  }
   const range = request.headers.get("range");
   const mp4 = requestUrl.searchParams.get("format") === "mp4";
   const openRange = mp4 && range ? /^bytes=(\d+)-$/.exec(range) : null;
@@ -353,7 +638,11 @@ export async function GET(request: Request) {
     }
 
     const contentType = response.headers.get("content-type") ?? "";
-    const isPlaylist = isPlaylistUrl(target, contentType);
+    // Certains relais MP4 annoncent `text/html` (ou rien) tout en servant un
+    // vrai MP4 : avec `format=mp4`, on impose le type vidéo pour que <video>
+    // ne refuse pas le flux (`nosniff`).
+    const effectiveType = mp4 && (!contentType || /^text\//i.test(contentType)) ? "video/mp4" : contentType;
+    const isPlaylist = isPlaylistUrl(target, effectiveType);
 
     if (isPlaylist) {
       const body = await response.text();
@@ -373,7 +662,7 @@ export async function GET(request: Request) {
       const value = response.headers.get(key);
       if (value) passthrough.set(key, value);
     }
-    if (mp4 && !contentType) passthrough.set("Content-Type", "video/mp4");
+    if (mp4 && effectiveType) passthrough.set("Content-Type", effectiveType);
     passthrough.set("Access-Control-Allow-Origin", "*");
     passthrough.set("Cache-Control", "private, max-age=300");
     return new NextResponse(response.body, { status: response.status, headers: passthrough });

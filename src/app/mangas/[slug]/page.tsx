@@ -77,11 +77,11 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
         </div>
 
         <div className="mx-auto max-w-[1480px] px-4 pb-8 pt-24 sm:px-6 lg:px-10 lg:pt-28">
-          <Link href="/mangas" prefetch={false} className="inline-flex items-center gap-2 text-sm font-semibold text-white/75 transition hover:text-white">
+          <Link href="/catalogue?type=manga" prefetch={false} className="inline-flex items-center gap-2 text-sm font-semibold text-white/75 transition hover:text-white">
             <ArrowLeftIcon className="size-4" /> Tous les mangas
           </Link>
           <div className="mt-8 grid items-end gap-7 md:grid-cols-[200px_minmax(0,1fr)] lg:grid-cols-[245px_minmax(0,1fr)] lg:gap-10">
-            <div className="aspect-[2/3] w-40 overflow-hidden rounded-2xl border border-white/15 bg-panel shadow-2xl md:w-full">
+            <div className="cf-poster-media w-40 overflow-hidden rounded-2xl border border-white/15 bg-panel shadow-2xl md:w-full">
               <PosterImage src={poster} fallbackSrc={fallbackPoster} alt={titre} />
             </div>
             <div className="min-w-0 max-w-3xl">
@@ -91,7 +91,6 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
                 {info?.year && <span>{info.year}</span>}
                 <span>Manga</span>
                 {chapters.length > 0 && <span>{chapters.length} chapitre{chapters.length > 1 ? "s" : ""}</span>}
-                <span>{selection.lang.label}</span>
                 <span>{variantLabel}</span>
               </div>
               {synopsis && <p className="mt-4 max-w-2xl leading-7 text-white/85">{synopsis}</p>}
@@ -130,21 +129,6 @@ export default async function MangaDetailPage({ params, searchParams }: PageProp
               })}
             </div>
           </div>
-          {selection.variant.langs.length > 0 && (
-            <div>
-              <p className="mb-2 text-xs font-semibold text-muted">Langue</p>
-              <div className="flex flex-wrap gap-1.5 rounded-xl bg-panel p-1">
-                {selection.variant.langs.map((lang) => (
-                  <Link key={lang.code}
-                    href={`/mangas/${slug}?${new URLSearchParams({ variant: selection.variant.key, lang: lang.code })}`}
-                    prefetch={false} aria-current={lang.code === selection.lang.code ? "page" : undefined}
-                    className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${lang.code === selection.lang.code ? "bg-brand text-white" : "text-muted hover:bg-panel-2 hover:text-ink"}`}>
-                    {lang.label}
-                  </Link>
-                ))}
-              </div>
-            </div>
-          )}
           {firstChapter !== undefined && lastChapter !== undefined && <p className="pb-2 text-sm text-muted">Chapitres {firstChapter} à {lastChapter}</p>}
         </div>
 

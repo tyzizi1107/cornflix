@@ -1,8 +1,11 @@
+import { resolveCardDisplay } from "@/lib/card-display";
 import type { Metadata } from "next";
 import { watchSourceDetail } from "@/lib/watch-data";
 import { HeroPlaceholder, MangaPlaceholders } from "@/components/page-placeholders";
 import { Suspense } from "react";
 import { HomeRanking } from "@/components/home-ranking";
+import { getWeeklyRanking } from "@/lib/weekly-ranking-data";
+import { WEEKLY_RANKING_TITLE } from "@/lib/weekly-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
 import { homePins, catalogueNewReleases } from "@/lib/catalogue-plan";
 import { emptyLayout } from "@/lib/home-editor";
@@ -12,8 +15,8 @@ import { ContinueWatching } from "@/components/continue-watching";
 import { MangaContinueReading } from "@/components/mangas/manga-continue-reading";
 import { MangaRecommendations } from "@/components/mangas/manga-recommendations";
 import { LiveRecentAdditions } from "@/components/live-recent-additions";
-import { getLiveRecentAdditions, type LiveAddition } from "@/lib/live-additions";
-import { mixVisibleAdditions } from "@/lib/live-additions-parser.mjs";
+import { getCuratedAdditions, getLiveRecentAdditions, type LiveAddition } from "@/lib/live-additions";
+import { orderRecentAdditions } from "@/lib/live-additions-parser.mjs";
 import { getRecentMangaAdditions } from "@/lib/manga-recommendations";
 import { HeroCarousel, type HeroItem } from "@/components/hero";
 import { HomePromo, promoTiles } from "@/components/home-promo";
@@ -99,6 +102,7 @@ function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSumma
     ["serie", "Séries"],
     ["anime", "Animes"],
   ] as const;
+  // Conserve la sélection habituelle des autres rubriques de découverte.
   const groups = [
     { label: "Tout", items: ranked.slice(0, 10) },
     ...formats.map(([type, label]) => ({
@@ -120,6 +124,7 @@ function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSumma
     picks.forEach((item) => used.add(item.id));
     return shelf(title, picks, href);
   }
+  const currentYear = new Date().getFullYear();
   const discoverDefs: Array<{
     id: HomeSectionId;
     title: string;
@@ -127,28 +132,27 @@ function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSumma
     href?: string;
   }> = [
     {
+      id: "topRated",
+      title: "Les mieux notés",
+      matches: () => true,
+      href: "/catalogue?sort=note",
+    },
+    {
+      id: "recentMovies",
+      title: "Films récents",
+      matches: (item) => isFilm(item.type) && Number(item.date?.slice(0, 4)) >= currentYear - 4,
+      href: "/catalogue?type=film&sort=recent",
+    },
+    {
       id: "discoverClassics",
       title: "Les classiques du cinéma",
       matches: (item) => isFilm(item.type) && /^(19|200)/.test(item.date),
     },
     {
-      id: "discoverThriller",
-      title: "Séries à suspense",
-      matches: (item) =>
-        kind(item) === "serie" && item.genres.some((g) => /crime|mystère|thriller/i.test(g)),
-      href: "/catalogue?type=serie",
-    },
-    {
-      id: "discoverAnime",
-      title: "L’univers des animes",
-      matches: (item) => kind(item) === "anime",
-      href: "/catalogue?type=anime",
-    },
-    {
-      id: "discoverComedy",
-      title: "Soirée comédie",
-      matches: (item) => isFilm(item.type) && item.genres.includes("Comédie"),
-      href: "/catalogue?type=film&genre=Com%C3%A9die",
+      id: "discoverAction",
+      title: "Action et aventure",
+      matches: (item) => item.genres.some((g) => /action|aventure|guerre|arts martiaux/i.test(g)),
+      href: "/catalogue?genre=Action",
     },
     {
       id: "discoverSciFi",
@@ -156,9 +160,10 @@ function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSumma
       matches: (item) => item.genres.some((g) => /science.fiction|sci.fi/i.test(g)),
     },
     {
-      id: "discoverFamily",
-      title: "À regarder en famille",
-      matches: (item) => item.genres.some((g) => /famil/i.test(g)),
+      id: "discoverAnime",
+      title: "L’univers des animes",
+      matches: (item) => kind(item) === "anime",
+      href: "/catalogue?type=anime",
     },
   ];
   const discoverSections: Record<string, Row> = {};
@@ -182,18 +187,15 @@ function selectShelves(home: Home, layout: typeof emptyLayout, items: AnimeSumma
     const content = row.enabled ? shelf(row.title, items) : null;
     if (content) shelfSections[shelfSectionId(row.id)] = content;
   }
-  const trendingCustom = resolve(customIds("trending"));
   const promoCustom = resolve(customIds("promo"));
   const calendarCustom = resolve(customIds("calendar"));
-  return { groups, trendingCustom, promoCustom, calendarCustom, tiles: promoTiles(ranked),
+  return { promoCustom, calendarCustom, tiles: promoTiles(ranked),
     rows: { ...discoverSections, ...shelfSections } };
 }
 
 /** Le cache des rubriques peut précéder un changement de disponibilité. */
 async function filterHomeShelves(data: Awaited<ReturnType<typeof selectShelves>>) {
-  const [groups, trendingCustom, promoCustom, calendarCustom, rowEntries] = await Promise.all([
-    Promise.all(data.groups.map(async (group) => ({ ...group, items: await filterAvailable(group.items) }))),
-    filterAvailable(data.trendingCustom),
+  const [promoCustom, calendarCustom, rowEntries] = await Promise.all([
     filterAvailable(data.promoCustom),
     filterAvailable(data.calendarCustom),
     Promise.all(Object.entries(data.rows).map(async ([id, row]) => [
@@ -204,8 +206,6 @@ async function filterHomeShelves(data: Awaited<ReturnType<typeof selectShelves>>
   const rows = Object.fromEntries(rowEntries.filter(([, row]) => row.items.length > 0));
   return {
     ...data,
-    groups: groups.filter((group) => group.items.length > 0),
-    trendingCustom,
     promoCustom,
     calendarCustom,
     rows,
@@ -224,6 +224,7 @@ function Shelves({ layout, pending, fallback }: {
     "continueMangaReading",
     "mangaRecommendations",
     "recentAnime",
+    "trending",
   ]);
   const catalogueSections = Object.fromEntries(layout.sections.filter(({ id, enabled }) => enabled &&
     !specialSections.has(id)).map(({ id }) => [id,
@@ -236,6 +237,11 @@ function Shelves({ layout, pending, fallback }: {
         layoutSections={layout.sections}
         sections={{
           ...catalogueSections,
+          trending: layout.sections.some(section => section.id === "trending" && section.enabled) ? (
+            <Suspense fallback={null}>
+              <WeeklyRanking title={titleFor("trending", WEEKLY_RANKING_TITLE)} />
+            </Suspense>
+          ) : null,
           recentAnime: (
             <Suspense fallback={null}>
               <RecentAdditions title={titleFor("recentAnime", "Ajouts récents")} />
@@ -249,7 +255,6 @@ function Shelves({ layout, pending, fallback }: {
               fallback={
                 <MangaPlaceholders
                   title={titleFor("mangaRecommendations", "Recommandations mangas")}
-                  subtitle="Des scans et webtoons à découvrir."
                   count={5}
                 />
               }
@@ -267,15 +272,24 @@ const RECENT_ADDITIONS_TIMEOUT_MS = 4_000;
 /** Derniers ajouts déjà connus du catalogue, utilisés si les sources en direct
  * ou TMDB dépassent le délai maximal. */
 async function catalogueRecentAdditions(): Promise<LiveAddition[]> {
-  const [videos, mangas] = await Promise.all([
+  const [videos, mangas, curated] = await Promise.all([
     catalogueNewReleases(12).catch(() => []),
     getRecentMangaAdditions(12).catch(() => []),
+    getCuratedAdditions().catch(() => []),
   ]);
   const entries = [
+    ...curated.map(entry => ({ source: entry.source, detectedAt: entry.detectedAt, entry: entry.addition })),
     ...videos.map(item => ({ source: `video:${item.type}`, detectedAt: item.sourceUpdatedAt ?? 0, entry: { kind: "video", item } as LiveAddition })),
     ...mangas.map(item => ({ source: "manga", detectedAt: item.activityAt ?? 0, entry: { kind: "manga", item } as LiveAddition })),
   ];
-  return mixVisibleAdditions(entries).map(entry => entry.entry);
+  const seen = new Set<string>();
+  const unique = entries.filter(({ entry }) => {
+    const key = entry.kind === "video" ? `video:${entry.item.id}` : `manga:${entry.item.slug}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return orderRecentAdditions(unique, 16).map(entry => entry.entry);
 }
 
 /** Mélange les derniers ajouts vidéo (films, séries, animes) et mangas.
@@ -291,6 +305,11 @@ async function RecentAdditions({ title }: { title: string }) {
   return <LiveRecentAdditions title={title} initial={items} />;
 }
 
+async function WeeklyRanking({ title }: { title: string }) {
+  const groups = await getWeeklyRanking().catch(() => []);
+  return <HomeRanking groups={groups} title={title} />;
+}
+
 function Shelf({ title, items, href }: Row) {
   if (!items.length) return null;
   return <SectionRow title={title} href={href}>{items.map(anime => <AnimeCard key={anime.id} anime={anime} />)}</SectionRow>;
@@ -298,12 +317,9 @@ function Shelf({ title, items, href }: Row) {
 
 function CatalogueShelf({ id, data, layout }: { id: HomeSectionId; data: ReturnType<typeof selectShelves>; layout: typeof emptyLayout }) {
   const title = layout.sections.find(section => section.id === id)?.title?.trim() || undefined;
-  if (id === "trending") return data.trendingCustom.length
-    ? <Shelf title={title ?? "Top 10 des mieux notés"} items={data.trendingCustom} />
-    : <HomeRanking groups={data.groups} title={title} />;
   if (id === "promo") return data.promoCustom.length
     ? <Shelf title={title ?? "Explorer par genre"} items={data.promoCustom} />
-    : <HomePromo tiles={data.tiles} title={title} />;
+    : <HomePromo tiles={data.tiles} title={title} display={resolveCardDisplay(id, layout.sections.find(section => section.id === id)?.display)} />;
   if (id === "calendar") return data.calendarCustom.length
     ? <Shelf title={title ?? "Calendrier du jour"} items={data.calendarCustom} />
     : <CalendarTeaser title={title} />;

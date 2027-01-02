@@ -1,5 +1,6 @@
 "use client";
 
+import { PosterHover } from "./poster-hover";
 import { useLayoutEffect, useRef } from "react";
 import { ScrollRow } from "./scroll-row";
 import { PosterImage } from "./poster-image";
@@ -44,8 +45,9 @@ export function SeasonPosters({ seasons, focused, onSelect, compact = false }: {
               aria-pressed={selected} title={season.name} onClick={() => onSelect(season.slug)}
               className={cn("group/season shrink-0 snap-start self-start rounded-xl text-left",
                 compact ? "w-[clamp(3.5rem,15dvh,6rem)]" : "w-28 sm:w-36 lg:w-40")}>
-              <span className="relative block aspect-[2/3] overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
+              <span className="relative block cf-hover-poster cf-poster-media overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
                 <PosterImage src={season.affiche || null} alt="" className="object-contain!" />
+                <PosterHover />
               </span>
               <span className={cn("block font-bold group-aria-pressed/season:text-brand-2", compact ? "mt-2 text-xs" : "mt-3 text-sm sm:text-base")}>{label}</span>
               {title && <span className={cn("block truncate text-muted", compact ? "text-[10px]" : "text-xs sm:text-sm")} title={title}>{title}</span>}

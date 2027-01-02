@@ -10,6 +10,7 @@ import {
   HomeIcon,
   MegaphoneIcon,
   MonitorIcon,
+  PlusIcon,
   ShieldIcon,
   SparklesIcon,
   UserIcon,
@@ -39,6 +40,7 @@ const GROUPS: Array<{ title: string; links: NavLink[] }> = [
       { href: "/administration/accueil", label: "Accueil", hint: "Bannière et rubriques", icon: HomeIcon },
       { href: "/administration/catalogue", label: "Catalogue", hint: "Fiches et corrections", icon: SparklesIcon },
       { href: "/administration/annonces", label: "Annonces", hint: "Messages aux membres", icon: MegaphoneIcon },
+      { href: "/administration/demandes", label: "Demandes d’ajout", hint: "Fiches demandées par les membres", icon: PlusIcon },
       { href: "/administration/dmca", label: "Signalements DMCA", hint: "Demandes relatives aux contenus", icon: ShieldIcon },
     ],
   },
@@ -46,6 +48,7 @@ const GROUPS: Array<{ title: string; links: NavLink[] }> = [
     title: "Communauté",
     links: [
       { href: "/administration/comptes", label: "Comptes", hint: "Membres et blocages", icon: UserIcon },
+      { href: "/administration/avatars", label: "Avatars", hint: "Icônes proposées aux membres", icon: SparklesIcon },
     ],
   },
 ];

@@ -9,7 +9,7 @@ import { getClientCached } from "@/lib/client-cache";
 import { useMangaProgress } from "@/lib/manga-library";
 import { readResumeMetadata, writeResumeMetadata } from "@/lib/resume-metadata-cache";
 
-type MangaDisplay = { titre: string; firstChapterImage: string | null; affiche?: string | null };
+type MangaDisplay = { titre: string; firstChapterImage: string | null; affiche?: string | null; info?: { banniere?: string | null } | null };
 
 function variantLabel(value: string): string {
   if (value === "scan") return "Scan";
@@ -18,10 +18,8 @@ function variantLabel(value: string): string {
 }
 
 export function MangaContinueReading({
-  limit = 8,
   title = "Reprendre la lecture",
 }: {
-  limit?: number;
   title?: string;
 }) {
   const { progress, clear } = useMangaProgress();
@@ -31,7 +29,6 @@ export function MangaContinueReading({
   const entries = !authLoading && user
     ? Object.entries(progress)
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, limit)
     : [];
   const chaptersKey = entries.map(([slug, entry]) => `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}`).join(",");
 
@@ -44,10 +41,19 @@ export function MangaContinueReading({
     if (!account || !chaptersKey) return;
     let active = true;
     void getClientCached(`continue-manga-cover-v5:${account}:${chaptersKey}`, 60_000, async () => {
-      const response = await fetch(`/api/mangas/progress-details?chapters=${encodeURIComponent(chaptersKey)}&cover=first-v5`);
-      if (!response.ok) throw new Error("Métadonnées indisponibles");
-      const data = await response.json() as { items?: Array<{ slug: string } & MangaDisplay> };
-      return Object.fromEntries((data.items ?? []).map(item => [item.slug, { titre: item.titre, firstChapterImage: item.firstChapterImage, affiche: item.affiche }]));
+      const items: Record<string, MangaDisplay> = {};
+      for (let index = 0; index < entries.length; index += 20) {
+        const batch = entries.slice(index, index + 20)
+          .map(([slug, entry]) => `${slug}/${entry.variant}/${entry.lang}/${entry.chapter}`)
+          .join(",");
+        const response = await fetch(`/api/mangas/progress-details?chapters=${encodeURIComponent(batch)}&cover=first-v5`);
+        if (!response.ok) throw new Error("Métadonnées indisponibles");
+        const data = await response.json() as { items?: Array<{ slug: string } & MangaDisplay> };
+        for (const item of data.items ?? []) {
+          items[item.slug] = { titre: item.titre, firstChapterImage: item.firstChapterImage, affiche: item.affiche, info: item.info };
+        }
+      }
+      return items;
     }).then(items => {
       if (!active) return;
       setDisplay({ account, items });
@@ -67,7 +73,6 @@ export function MangaContinueReading({
   return (
     <SectionRow
       title={title}
-      subtitle="La suite de vos scans et webtoons préférés."
       showArrows={visible.length > 5}
     >
       {visible.map(({ slug, entry, manga }) => {
@@ -86,13 +91,17 @@ export function MangaContinueReading({
             key={slug}
             href={href}
             title={manga.titre}
-            subtitle={`Chapitre ${entry.chapter} · ${variantLabel(entry.variant)} · ${entry.lang.toUpperCase()}`}
+            subtitle={`Chapitre ${entry.chapter} · ${variantLabel(entry.variant)}`}
             image={manga.firstChapterImage || manga.affiche || null}
             fallbackImage={manga.affiche ?? null}
+            landscapeImage={manga.info?.banniere}
             portrait
             overlayText={pageText}
             progress={progressPercent}
-            onRemove={() => clear(slug)}
+            menuActions={[
+              { label: "Voir la fiche", href: `/mangas/${slug}` },
+              { label: "Retirer de la reprise", onClick: () => clear(slug), danger: true },
+            ]}
           />
         );
       })}

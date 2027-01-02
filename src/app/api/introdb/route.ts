@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
-import { fetchIntroSegments } from "@/lib/player-markers";
+import { fetchIntroSegments, resolveIntroImdbId } from "@/lib/player-markers";
+import { firstImdbId } from "@/lib/introdb-client.mjs";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -8,6 +9,7 @@ export const runtime = "nodejs";
 /**
  * GET /api/introdb?imdb=tt0388629&season=1&episode=1   (série)
  * GET /api/introdb?imdb=tt0371746&movie=1              (film)
+ * GET /api/introdb?tmdb=37854&season=1&episode=1       (fiche sans IMDb)
  *
  * Les repères de tout le catalogue sont préchargés par
  * `scripts/introdb-sync.mjs` (une ligne par épisode dans `introdb`).
@@ -20,9 +22,10 @@ export const runtime = "nodejs";
  */
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  const imdbId = (params.get("imdb") ?? "").trim();
-  if (!/^tt\d+$/.test(imdbId)) {
-    return NextResponse.json({ error: "Paramètre « imdb » requis (ex. tt0388629)." }, { status: 400 });
+  let imdbId = firstImdbId(params.get("imdb"));
+  const tmdb = Number(params.get("tmdb"));
+  if (!imdbId && (!Number.isSafeInteger(tmdb) || tmdb < 1)) {
+    return NextResponse.json({ error: "Identifiant IMDb ou TMDB requis." }, { status: 400 });
   }
   const isMovie = /^(?:1|true|oui)$/i.test(params.get("movie") ?? "");
   const season = Number(params.get("season") ?? params.get("saison") ?? "1");
@@ -30,7 +33,8 @@ export async function GET(request: Request) {
   if (!isMovie && (!Number.isInteger(season) || season < 0 || !Number.isInteger(episode) || episode < 1)) {
     return NextResponse.json({ error: "Saison ou épisode invalide." }, { status: 400 });
   }
-  const segments = await fetchIntroSegments({ imdbId, isMovie, season, episode });
+  if (!imdbId) imdbId = await resolveIntroImdbId(tmdb, isMovie);
+  const segments = imdbId ? await fetchIntroSegments({ imdbId, isMovie, season, episode }) : null;
   const known = segments && (segments.intro || segments.outro || segments.recap || segments.noIntro || segments.noOutro);
   return NextResponse.json(segments ?? { intro: null, outro: null, recap: null, noIntro: false, noOutro: false }, {
     headers: { "Cache-Control": known ? "public, max-age=3600, stale-while-revalidate=86400" : "no-store" },

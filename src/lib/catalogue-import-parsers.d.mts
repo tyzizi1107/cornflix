@@ -1,4 +1,4 @@
-export type ImportSource = "miaw" | "anime-sama";
+export type ImportSource = "miaw" | "anime-sama" | "dessinanime";
 export type SourceEntry = {source:ImportSource;slug:string;mediaType:"tv"|"movie";title:string;titleKnown:boolean;year:number|null;tmdbId?:number;sourceActivityAt?:Date};
 export function decodeText(value:unknown):string;
 export function normalizeImportTitle(value:unknown):string;

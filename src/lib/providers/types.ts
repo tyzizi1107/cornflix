@@ -9,7 +9,7 @@
 
 export type MediaType = "tv" | "movie";
 
-export type ProviderLanguage = "vf" | "vostfr";
+export type ProviderLanguage = "vf" | "vostfr" | "vo";
 
 export type ProviderStream = {
   /** URL de l'embed (ex. ansembed) ou flux direct (mp4 / m3u8). */
@@ -37,6 +37,8 @@ export type ProviderStream = {
   episodeNumber?: number;
   /** Libellé de l'hébergeur (sibnet, vidmoly…) une fois résolu. */
   host?: string;
+  /** Transformation serveur à appliquer par le proxy (MP4 Abyss, direct ou chunké). */
+  decrypt?: "abyss-mp4" | "abyss-chunk";
   /** En-têtes à utiliser pour résoudre l'embed (Referer du site source). */
   resolveHeaders?: Record<string, string>;
   /** Balises HLS exposées par le flux (résolutions) quand connues. */
@@ -50,6 +52,9 @@ export type ProviderStream = {
   /** Saison/épisode demandés côté TMDB (recopié de la requête). */
   tmdbSeason?: number;
   tmdbEpisode?: number;
+  /** Épisode servi dans un fichier groupé : décalage et durée de la portion. */
+  startAt?: number;
+  clipDuration?: number;
   /**
    * Pistes proposées par le lecteur du provider (sous-titres, audio). Utile
    * quand la « langue » n'est pas un flux séparé mais un choix de piste.
@@ -81,7 +86,7 @@ export type ProviderTracks = {
    * « VOSTFR », mais Vidzy sert souvent le même fichier pour les deux. On
    * décide donc à partir des pistes : japonais + sous-titres = VOSTFR.
    */
-  playback?: "vostfr" | "vf";
+  playback?: "vostfr" | "vf" | "vo";
 };
 
 export type ProviderContext = {
@@ -90,6 +95,7 @@ export type ProviderContext = {
   /** Domaine enregistré pour ce fournisseur dans l’administration. */
   providerSite?: string;
   tmdbId: number;
+  expectedDurationSeconds?: number | null;
   mediaType: MediaType;
   season: number | null;
   episode: number | null;
@@ -103,6 +109,8 @@ export type ProviderContext = {
   exactTitle?: string | null;
   /** Fiche du catalogue, en slug : clé des tables de correspondance. */
   slug?: string | null;
+  /** Slug DessinAnime importé sur la fiche (`336916-kat-sauvage`). */
+  dessinAnimeSlug?: string | null;
   year: string;
   /** Date de première diffusion TMDB (AAAA-MM-JJ) : distingue deux versions. */
   firstAirDate?: string | null;

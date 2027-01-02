@@ -55,26 +55,37 @@ export const viewport: Viewport = {
   colorScheme: "dark",
 };
 
+/** Tout le contenu du <body>. */
+function SiteShell({ children }: { children: React.ReactNode }) {
+  return (
+    <>
+      <AuthProvider>
+        <InitialLoadingScreen />
+        <Suspense fallback={null}><RoutePreloader /></Suspense>
+        <AnnouncementsProvider>
+          {/* En-tête, pied de page et navigation : masqués sur la page de
+              lecture, où le lecteur occupe tout l'écran. */}
+          <SiteChrome>{children}</SiteChrome>
+          <AnnouncementToast />
+          <AnnouncementImageViewer />
+          <LegalDialog />
+          <CookieConsent />
+          <SiteAnalytics />
+        </AnnouncementsProvider>
+      </AuthProvider>
+      <DevToolsWarning />
+    </>
+  );
+}
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fr" suppressHydrationWarning>
       <head><script dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} /></head>
       <body suppressHydrationWarning className="min-h-dvh bg-bg text-ink antialiased">
-        <AuthProvider>
-          <InitialLoadingScreen />
-          <Suspense fallback={null}><RoutePreloader /></Suspense>
-          <AnnouncementsProvider>
-            {/* En-tête, pied de page et navigation : masqués sur la page de
-                lecture, où le lecteur occupe tout l'écran. */}
-            <SiteChrome>{children}</SiteChrome>
-            <AnnouncementToast />
-            <AnnouncementImageViewer />
-            <LegalDialog />
-            <CookieConsent />
-            <SiteAnalytics />
-          </AnnouncementsProvider>
-        </AuthProvider>
-        <DevToolsWarning />
+        <Suspense fallback={null}>
+          <SiteShell>{children}</SiteShell>
+        </Suspense>
       </body>
     </html>
   );

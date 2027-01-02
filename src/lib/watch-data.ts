@@ -25,12 +25,12 @@ function shortCache<T>(load: (id: string) => Promise<T>) {
 }
 
 const host = globalThis as typeof globalThis & {
-  cornWatchTitles?: typeof getTitlesForProviders & { clear?: () => void };
+  cornWatchTitlesV2?: typeof getTitlesForProviders & { clear?: () => void };
   cornWatchDetail?: typeof getAnimeDetail & { clear?: () => void; peekReady?: (id: string) => ReturnType<typeof getAnimeDetail> | undefined };
   cornWatchSourceDetail?: typeof getHeroDetail & { clear?: () => void };
   cornClearWatchCaches?: () => void;
 };
-export const watchTitles = host.cornWatchTitles ??= shortCache(getTitlesForProviders);
+export const watchTitles = host.cornWatchTitlesV2 ??= shortCache(getTitlesForProviders);
 const detail = host.cornWatchDetail ??= shortCache(getAnimeDetail);
 const sourceDetail = host.cornWatchSourceDetail ??= shortCache(getHeroDetail);
 host.cornClearWatchCaches = () => {

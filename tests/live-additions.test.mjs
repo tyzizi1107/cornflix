@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readAnimeSamaRecent, readMiawRecent, updateRecentFeed, mergeRecentFeeds, mixVisibleAdditions } from '../src/lib/live-additions-parser.mjs';
+import { readAnimeSamaRecent, readMiawRecent, updateRecentFeed, mergeRecentFeeds, mixVisibleAdditions, orderRecentAdditions } from '../src/lib/live-additions-parser.mjs';
 
 const card = (slug, badge, title=slug, extras='') => `<div class="as-carte as-carte-oeuvre" data-url="/catalogue/${slug}/" data-nom="${title}" data-img="https://image.tmdb.org/t/p/w500/test.jpg"><div><span class="${badge}"></span>${extras}</div></div>`;
 const anime = (slug) => ({source:'anime-sama', kind:'video', mediaType:'tv', slug, title:slug, poster:null, year:null});
@@ -60,4 +60,23 @@ test('répartit les cartes restantes même si les premières fiches d’une sour
   assert.deepEqual(mixVisibleAdditions([...b,...a]),mixed);
   assert.deepEqual(mixVisibleAdditions(a),a);
   assert.deepEqual(mixVisibleAdditions([]),[]);
+});
+
+test('rail récent : limite 16 et ordre strict du plus récent au plus ancien', () => {
+  const live = Array.from({length:30},(_,i)=>({source:i%2?'miaw':'anime-sama',detectedAt:1000-i*10,addition:{kind:'video',id:`live${i}`}}));
+  const curated = [
+    {source:'admin',detectedAt:1200,addition:{kind:'video',id:'manuel'}},
+    {source:'demande',detectedAt:1150,addition:{kind:'video',id:'demande'}},
+  ];
+  const rows = orderRecentAdditions([...live,...curated], 16);
+  assert.equal(rows.length, 16);
+  assert.deepEqual(rows.map(r=>r.addition.id), ['manuel','demande','live0','live1','live2','live3','live4','live5','live6','live7','live8','live9','live10','live11','live12','live13']);
+  assert.ok(rows.every((r,i)=>i===0 || r.detectedAt <= rows[i-1].detectedAt));
+  const block = Array.from({length:10},(_,i)=>({source:'admin',detectedAt:2000-i,addition:{kind:'video',id:`a${i}`}}));
+  const others = Array.from({length:10},(_,i)=>({source:'miaw',detectedAt:1000-i,addition:{kind:'video',id:`m${i}`}}));
+  const strict = orderRecentAdditions([...block,...others], 16);
+  assert.equal(strict.length, 16);
+  assert.deepEqual(strict.slice(0,3).map(r=>r.addition.id), ['a0','a1','a2']);
+  assert.equal(orderRecentAdditions(live, 0).length, 0);
+  assert.equal(orderRecentAdditions([], 16).length, 0);
 });

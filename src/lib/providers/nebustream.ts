@@ -13,6 +13,8 @@
  * de CornFlix réécrit alors directement les segments du CDN, sans double relais.
  */
 
+import { declaredVersion, singleVersion } from "../audio-language";
+import { masterAudioTracks } from "./resolvers";
 import { BASE_HEADERS, BROWSER_UA, fetchText, type ProviderContext, type ProviderLanguage, type ProviderStream } from "./types";
 
 const SITE = "https://nebustream.xyz";
@@ -38,7 +40,7 @@ type NebuResponse = {
 function languageOf(source: NebuSource): ProviderLanguage {
   const label = `${source.lang ?? ""} ${source.language ?? ""} ${source.label ?? ""} ${source.name ?? ""}`;
   if (source.isVostfr === true || /vostfr/i.test(label)) return "vostfr";
-  return "vf";
+  return declaredVersion(label) ?? "vf";
 }
 
 function qualityOf(source: NebuSource, master?: string): string | null {
@@ -76,17 +78,27 @@ async function validateMaster(
       : {};
     if (!candidates.some((entry) => entry.url === source.url)) candidates.push({ url: source.url, headers });
   }
+  let fallback: { url: string; headers: Record<string, string>; text: string } | null = null;
   for (const candidate of candidates) {
     const response = await fetchText(candidate.url, {
       headers: candidate.headers,
       signal,
       timeoutMs: 7_000,
+      redirect: "follow",
     });
     if (response?.ok && response.text.includes("#EXTM3U")) {
-      return { ...candidate, text: response.text };
+      const valid = { ...candidate, url: response.url || candidate.url, text: response.text };
+      // Une variante CDN isolée peut perdre le master multipiste servi par Nebustream.
+      const tracks = masterAudioTracks(response.text);
+      const oldTracks = fallback ? masterAudioTracks(fallback.text) : [];
+      if (tracks.length > 1 && tracks.some(track => track.lang === "fr")) return valid;
+      const vfPriority = languageOf(source) === "vf" && tracks.some(track => track.lang === "fr") && !oldTracks.some(track => track.lang === "fr");
+      const keepsVf = languageOf(source) !== "vf" || tracks.some(track => track.lang === "fr") || !oldTracks.some(track => track.lang === "fr");
+      if (!fallback || vfPriority || (keepsVf && (tracks.length > oldTracks.length ||
+          (tracks.length === oldTracks.length && !fallback.text.includes("#EXT-X-STREAM-INF") && response.text.includes("#EXT-X-STREAM-INF"))))) fallback = valid;
     }
   }
-  return null;
+  return fallback;
 }
 
 async function fetchBackend(url: string, signal: AbortSignal): Promise<NebuSource[]> {
@@ -146,10 +158,12 @@ export async function extractNebustreamStreams(context: ProviderContext): Promis
     const valid = await validateMaster(source, signal).catch(() => null);
     if (!valid) return null;
     const language = languageOf(source);
+    const audio = masterAudioTracks(valid.text);
+    const audioLanguages = audio.map(track => track.lang);
     const quality = qualityOf(source, valid.text);
     const label = (source.label || source.name || backend).replace(/\s+/g, " ").trim();
     const host = (() => { try { return new URL(valid.url).hostname.replace(/^www\./, ""); } catch { return "nebustream"; } })();
-    const title = `${context.titles[0] ?? ""}${mediaType === "tv" ? ` S${season}E${episode}` : ""} ${language === "vf" ? "VF" : "VOSTFR"}`.trim();
+    const title = `${context.titles[0] ?? ""}${mediaType === "tv" ? ` S${season}E${episode}` : ""} ${language.toUpperCase()}`.trim();
     const headers: Record<string, string> = { ...valid.headers };
     // Le master a déjà été validé : on garde le User-Agent navigateur pour le
     // proxy, sans Referer pour un CDN brut.
@@ -160,6 +174,7 @@ export async function extractNebustreamStreams(context: ProviderContext): Promis
       source: `Nebustream · ${label}`,
       language,
       format: "hls",
+      tracks: audio.length ? { audio: audio.map(track => track.name), audioLanguages, playback: singleVersion(audioLanguages) } : undefined,
       host,
       qualities: quality ? [quality] : [],
       headers,
@@ -171,8 +186,8 @@ export async function extractNebustreamStreams(context: ProviderContext): Promis
     } satisfies ProviderStream;
   }));
   for (const stream of resolved) {
-    if (!stream || seen.has(stream.url)) continue;
-    seen.add(stream.url);
+    if (!stream || seen.has(stream.url + "|" + stream.language)) continue;
+    seen.add(stream.url + "|" + stream.language);
     streams.push(stream);
     context.onStream?.(stream);
   }

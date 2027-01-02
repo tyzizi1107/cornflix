@@ -94,7 +94,7 @@ export async function GET(request: Request) {
   const languages = (params.get("languages") ?? params.get("langues") ?? "")
     .split(",")
     .map((value) => value.trim().toLowerCase())
-    .filter((value): value is "vf" | "vostfr" => value === "vf" || value === "vostfr");
+    .filter((value): value is "vf" | "vostfr" | "vo" => value === "vf" || value === "vostfr" || value === "vo");
   // `force=1` : relance explicite (le cache de disponibilité est ignoré).
   const force = /^(?:1|true|oui)$/i.test(params.get("force") ?? "");
 
@@ -123,6 +123,7 @@ export async function GET(request: Request) {
   let absoluteEpisode: number | null = null;
   let seasonLengths: number[] = [];
   let total = 0;
+  let expectedDurationSeconds: number | null = null;
   let seasonsForLayout: import("@/lib/anime-types").AnimeSeason[] = [];
   try {
     // Toujours avec l'identifiant CANONIQUE : la table des numéros peut se
@@ -140,6 +141,8 @@ export async function GET(request: Request) {
     const position = Math.max(1, episode);
     const wantedEpisodeData = wantedSeasonData?.episodes.find((item) => item.number === episode)
       ?? wantedSeasonData?.episodes[position - 1];
+    const runtime = Number(wantedEpisodeData?.runtime);
+    if (Number.isFinite(runtime) && runtime > 0) expectedDurationSeconds = runtime * 60;
     const fromTmdb = Number(wantedEpisodeData?.absoluteNumber);
     if (process.env.PROVIDER_DEBUG === "1") console.log("[streams] absolu", id, `S${season}E${episode}`, "→", fromTmdb,
       "| slug:", wantedSeasonData?.slug,
@@ -179,6 +182,7 @@ export async function GET(request: Request) {
       season: Number.isFinite(season) ? season : 1,
       episode: Number.isFinite(episode) ? episode : 1,
       absoluteEpisode,
+      expectedDurationSeconds,
       // Un remake cherche l'arc de la série d'origine : on lui donne les
       // longueurs de la série complète, sinon il se croit court et retombe
       // sur la saison 1 de la source.
@@ -191,7 +195,7 @@ export async function GET(request: Request) {
       languages,
       // La langue voulue par le lecteur décide de l'ordre des flux : un
       // fichier à deux pistes est annoncé « VF » et doit passer devant.
-      preferLanguage: (params.get("prefer") === "vf" ? "vf" : params.get("prefer") === "vostfr" ? "vostfr" : null),
+      preferLanguage: (params.get("prefer") === "vf" ? "vf" : params.get("prefer") === "vostfr" ? "vostfr" : params.get("prefer") === "vo" ? "vo" : null),
       // Ordre de sources du compte (`?order=vidzy,miaw:uqload`). Il ne départage
       // qu'à langue et qualité égales ; absent, l'ordre d'arrivée s'applique.
       sourceOrder: (params.get("order") ?? "").split(",").map((key) => key.trim()).filter(Boolean),

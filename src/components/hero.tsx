@@ -1,5 +1,6 @@
 "use client";
 
+import { PosterHover } from "./poster-hover";
 import { PosterImage } from "@/components/poster-image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -82,7 +83,7 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
                 aria-pressed={i === active}
                 onClick={() => choose(i)}
                 className={cn(
-                  "relative aspect-video w-[15vw] max-w-24 overflow-hidden rounded-lg border-2 transition sm:rounded-xl",
+                  "relative cf-hover-poster cf-landscape-media w-[15vw] max-w-24 overflow-hidden rounded-lg border-2 transition sm:rounded-xl",
                   i === active ? "border-brand" : "border-transparent opacity-55 hover:opacity-100",
                 )}
               >
@@ -95,6 +96,7 @@ export function HeroCarousel({ items }: { items: HeroItem[] }) {
                 ) : (
                   i + 1
                 )}
+                <PosterHover />
               </button>
             ))}
           </div>

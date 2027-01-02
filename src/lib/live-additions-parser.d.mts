@@ -11,3 +11,4 @@ export function updateRecentFeed(previous: DetectedEntry[] | undefined, incoming
 export function mergeRecentFeeds(animeSama: DetectedEntry[], miaw: DetectedEntry[]): DetectedEntry[];
 
 export function mixVisibleAdditions<T extends { source: string; detectedAt: number }>(entries: T[]): T[];
+export function orderRecentAdditions<T extends { source?: string; detectedAt?: number; addition?: { kind?: string } }>(entries: T[], limit?: number): T[];

@@ -2,7 +2,8 @@
 
 import type Hls from "hls.js";
 import type { LoaderCallbacks, LoaderConfiguration, LoaderContext, LoaderResponse, LoaderStats } from "hls.js";
-import { audioCode, audioIndex, contradictsFrenchAudio, singleVersion } from "./audio-language";
+import { selectHlsAudio } from "./hls-audio-selection";
+import { isIncompleteDuration } from "./stream-duration";
 import type { StreamItem } from "./player-stream-cache";
 
 const MAX_BYTES = 28 * 1024 * 1024;
@@ -120,6 +121,7 @@ export function prepareVideo(source: StreamItem, resumePosition = 0, priority = 
         // le serveur est distant (Render) avant d'abandonner le préchargement.
         timer = setTimeout(() => finish(), 30_000);
         const checkBuffer = () => {
+          if (isIncompleteDuration(video.duration, source.expectedDurationSeconds, source.startAt, source.clipDuration)) return finish();
           if (video.readyState < 2) return;
           for (let i = 0; i < video.buffered.length; i++) {
             if (video.buffered.start(i) <= position + 0.3 && video.buffered.end(i) >= position + 6) return finish(true);
@@ -129,6 +131,7 @@ export function prepareVideo(source: StreamItem, resumePosition = 0, priority = 
         video.addEventListener("loadeddata", checkBuffer);
         // Pour une vidéo native, cibler d'abord la position de reprise.
         video.addEventListener("loadedmetadata", () => {
+          if (isIncompleteDuration(video.duration, source.expectedDurationSeconds, source.startAt, source.clipDuration)) return finish();
           if (position > 0 && !hls && Number.isFinite(video.duration)) {
             video.currentTime = Math.min(position, Math.max(0, video.duration - 1));
           }
@@ -150,6 +153,7 @@ export function prepareVideo(source: StreamItem, resumePosition = 0, priority = 
             loader: preparedHlsLoader(Lib, true),
             enableWorker: true,
             autoStartLoad: false,
+            audioPreference: source.language === "vf" ? { lang: "fr" } : source.originalLanguage ? { lang: source.originalLanguage } : undefined,
             startPosition: position,
             maxBufferLength: 12,
             maxMaxBufferLength: 18,
@@ -157,12 +161,14 @@ export function prepareVideo(source: StreamItem, resumePosition = 0, priority = 
           });
           hls.on(Lib.Events.MANIFEST_PARSED, () => {
             if (!hls) return;
-            const codes = hls.audioTracks.map(track => audioCode(track.lang, track.name));
-            if ((source.language === "vf" && contradictsFrenchAudio(codes)) ||
-                (source.language === "vostfr" && singleVersion(codes) === "vf")) return finish();
-            const audio = audioIndex(codes, source.language);
-            if (audio >= 0) hls.audioTrack = audio;
+            if (selectHlsAudio(hls, source.language, source.originalLanguage, true).incompatible) return finish();
             hls.startLoad(position);
+          });
+          hls.on(Lib.Events.AUDIO_TRACKS_UPDATED, () => {
+            if (hls && selectHlsAudio(hls, source.language, source.originalLanguage).incompatible) finish();
+          });
+          hls.on(Lib.Events.LEVEL_LOADED, (_event, data) => {
+            if (!data.details.live && isIncompleteDuration(data.details.totalduration, source.expectedDurationSeconds, source.startAt, source.clipDuration)) finish();
           });
           hls.on(Lib.Events.FRAG_BUFFERED, checkBuffer);
           hls.on(Lib.Events.ERROR, (_event, data) => { if (data.fatal) finish(); });

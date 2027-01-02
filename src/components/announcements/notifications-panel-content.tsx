@@ -43,13 +43,14 @@ export function NotificationsPanelContent({ onNavigate }: { onNavigate?: () => v
       {notices.map((notice) => (
         <article key={notice.id} className="relative rounded-2xl border border-line bg-panel/60 p-4 pr-14 sm:p-5 sm:pr-16">
           <div className="min-w-0 flex-1">
-            {notice.kind === "adminDmca" && <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-brand-2">Administration</p>}
+            {(notice.kind === "adminDmca" || notice.kind === "adminRequest") && <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-brand-2">Administration</p>}
+            {notice.kind === "request" && <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-brand-2">Demande d’ajout</p>}
             <h2 className="text-sm font-bold text-white">{notice.title}</h2>
             <p className="mt-1 text-sm leading-relaxed text-muted">{notice.body}</p>
             <AnnouncementImages images={notice.images} compact/>
             {notice.href && (
-              <Link href={notice.href} onClick={onNavigate} prefetch={notice.kind === "adminDmca" ? false : undefined} className="group mt-3 inline-flex items-center gap-2 text-xs font-bold text-brand-2 hover:text-white">
-                {notice.linkLabel ?? (notice.kind === "monthly" ? "Découvrir la sélection" : notice.kind === "episode" ? "Voir l’anime" : "En savoir plus")}
+              <Link href={notice.href} onClick={onNavigate} prefetch={notice.kind === "adminDmca" || notice.kind === "adminRequest" ? false : undefined} className="group mt-3 inline-flex items-center gap-2 text-xs font-bold text-brand-2 hover:text-white">
+                {notice.linkLabel ?? (notice.kind === "monthly" ? "Découvrir la sélection" : notice.kind === "episode" ? "Voir l’anime" : notice.kind === "adminRequest" ? "Traiter la demande" : notice.kind === "request" ? "Voir mes demandes" : "En savoir plus")}
                 <AnnouncementLinkArrow />
               </Link>
             )}

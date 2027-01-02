@@ -11,4 +11,4 @@ export async function readHomeLayout(): Promise<HomeLayout> {
   return normalizeHomeLayout(doc);
 }
 
-export const cachedHomeLayout = unstable_cache(readHomeLayout, ["home-layout-v2"], { revalidate: 300, tags: ["home-layout"] });
+export const cachedHomeLayout = unstable_cache(readHomeLayout, ["home-layout-v4"], { revalidate: 300, tags: ["home-layout"] });

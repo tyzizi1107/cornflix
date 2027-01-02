@@ -30,6 +30,8 @@ export async function POST(request: Request) {
       typeof id === "string" && /^(?:(?:tv|movie|film|series)-)?\d{1,12}$/i.test(id)))]
     : [];
 
+  if (!watchedIds.length) return NextResponse.json({ because: null }, { headers });
+
   try {
     // Réutilise les fiches du catalogue public : cache partagé, corrections
     // admin et filtrage des fiches retirées ou connues sans source.
@@ -58,9 +60,8 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({
       because: because ? { title: because.title, hits: because.items.map(toHit) } : null,
-      random: result.random.map(toHit),
     }, { headers });
   } catch {
-    return NextResponse.json({ because: null, random: [] }, { status: 503, headers });
+    return NextResponse.json({ because: null }, { status: 503, headers });
   }
 }

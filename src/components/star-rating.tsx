@@ -21,10 +21,12 @@ export function StarRating({
   score,
   size = "text-sm",
   className,
+  emptyClassName = "text-white",
 }: {
   score: number;
   size?: string;
   className?: string;
+  emptyClassName?: string;
 }) {
   if (!Number.isFinite(score) || score <= 0) return null;
   const stars = Math.min(5, Math.max(0, Math.round((score / 2) * 2) / 2));
@@ -35,13 +37,13 @@ export function StarRating({
         const fill = Math.max(0, Math.min(1, stars - index));
         return (
           <span key={index} className={cn("relative inline-block leading-none", size)} aria-hidden="true">
-            <StarGlyph className="text-[#252a37]" />
+            <StarGlyph className={cn("cf-star-empty", emptyClassName)} />
             {fill > 0 && (
               <span
                 className="absolute inset-y-0 left-0 overflow-hidden"
                 style={{ width: `${fill * 100}%` }}
               >
-                <StarGlyph className="text-[#e11d2e]" />
+                <StarGlyph className="cf-star-full text-[#e11d2e]" />
               </span>
             )}
           </span>

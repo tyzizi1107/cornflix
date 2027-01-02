@@ -4,7 +4,7 @@ import { SITE_URL } from "@/lib/site";
 const ROUTES: Array<{ path: string; priority: number; changeFrequency: MetadataRoute.Sitemap[number]["changeFrequency"] }> = [
   { path: "/", priority: 1, changeFrequency: "daily" },
   { path: "/catalogue", priority: 0.9, changeFrequency: "daily" },
-  { path: "/mangas", priority: 0.8, changeFrequency: "daily" },
+  { path: "/catalogue?type=manga", priority: 0.8, changeFrequency: "daily" },
   { path: "/calendrier", priority: 0.8, changeFrequency: "daily" },
   { path: "/annonces", priority: 0.6, changeFrequency: "weekly" },
   { path: "/watch-party", priority: 0.5, changeFrequency: "weekly" },

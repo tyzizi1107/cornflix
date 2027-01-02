@@ -15,8 +15,7 @@ export async function MangaRecommendations({
   return (
     <SectionRow
       title={title}
-      subtitle="Des scans et webtoons à découvrir."
-      href="/mangas"
+      href="/catalogue?type=manga"
       showArrows={items.length > 5}
     >
       {items.map((item) => (

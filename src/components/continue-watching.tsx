@@ -6,7 +6,7 @@ import { episodeKey as savedEpisodeKey, resumeTarget } from "@/lib/resume";
 import { ResumeCard } from "@/components/resume-card";
 import { SectionRow } from "@/components/section-row";
 import { useAuth } from "@/components/auth/auth-provider";
-import { isAnimeType, isFilm, watchHref, type AnimeSummary } from "@/lib/anime-types";
+import { detailHref, isAnimeType, isFilm, watchHref, type AnimeSummary } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
 import { EpisodePlaceholders } from "./page-placeholders";
 import { getClientCached } from "@/lib/client-cache";
@@ -16,13 +16,11 @@ import { resumeFilmBackdrop } from "@/lib/resume-visuals.mjs";
 type EpisodeDisplay = { seasonName: string; title: string | null; still: string | null; watchEpisode?: number; absoluteEpisode?: number | null; absoluteCollision?: boolean };
 
 export function ContinueWatching({
-  limit = 8,
   title = "Reprendre le visionnage",
 }: {
-  limit?: number;
   title?: string;
 }) {
-  const { progress, positions, clear } = useLibrary();
+  const { progress, positions, clear, isSaved, toggle } = useLibrary();
   const { user, loading: authLoading } = useAuth();
   const hideEpisodeImages = user?.preferences.hideEpisodeImages ?? false;
   const showEpisodeDetails = user?.preferences.showEpisodeDetails ?? true;
@@ -32,7 +30,6 @@ export function ContinueWatching({
   const entries = !authLoading && user
     ? Object.entries(progress)
       .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, limit)
     : [];
   const idsKey = entries.map(([id]) => id).join(",");
   const episodesKey = entries.map(([id, entry]) => `${id}:${entry.season}:${entry.episode}:${entry.watchEpisode ?? ""}`).join(",");
@@ -53,10 +50,16 @@ export function ContinueWatching({
     if (!account || !idsKey) return;
     let active = true;
     void getClientCached(`resume-video:${account}:${idsKey}`, 60_000, async () => {
-      const response = await fetch(`/api/animes?ids=${encodeURIComponent(idsKey)}`);
-      if (!response.ok) throw new Error("Catalogue indisponible");
-      const data = await response.json() as { items?: AnimeSummary[] };
-      return Object.fromEntries((data.items ?? []).map(item => [item.id, item]));
+      const items: Record<string, AnimeSummary> = {};
+      const ids = idsKey.split(",");
+      for (let index = 0; index < ids.length; index += 40) {
+        const batch = ids.slice(index, index + 40).join(",");
+        const response = await fetch(`/api/animes?ids=${encodeURIComponent(batch)}`);
+        if (!response.ok) throw new Error("Catalogue indisponible");
+        const data = await response.json() as { items?: AnimeSummary[] };
+        for (const item of data.items ?? []) items[item.id] = item;
+      }
+      return items;
     }).then(items => {
       if (!active) return;
       setSummaries({ account, key: idsKey, items });
@@ -71,13 +74,20 @@ export function ContinueWatching({
     if (!account || !episodesKey) return;
     let active = true;
     void getClientCached(`resume-episode-v4:${account}:${episodesKey}`, 60_000, async () => {
-      const response = await fetch("/api/animes/progress-details", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items: entries.map(([id, entry]) => ({ id, season: entry.season, episode: entry.episode, watchEpisode: entry.watchEpisode })) }),
-      });
-      if (!response.ok) throw new Error("Métadonnées indisponibles");
-      const data = await response.json() as { items?: Array<{ id: string; season: string; episode: number } & EpisodeDisplay> };
-      return Object.fromEntries((data.items ?? []).map(item => [episodeKey(item.id, item.season, item.episode), { seasonName: item.seasonName, title: item.title, still: item.still, watchEpisode: item.watchEpisode, absoluteEpisode: item.absoluteEpisode, absoluteCollision: item.absoluteCollision }]));
+      const details: Record<string, EpisodeDisplay> = {};
+      for (let index = 0; index < entries.length; index += 20) {
+        const batch = entries.slice(index, index + 20);
+        const response = await fetch("/api/animes/progress-details", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: batch.map(([id, entry]) => ({ id, season: entry.season, episode: entry.episode, watchEpisode: entry.watchEpisode })) }),
+        });
+        if (!response.ok) throw new Error("Métadonnées indisponibles");
+        const data = await response.json() as { items?: Array<{ id: string; season: string; episode: number } & EpisodeDisplay> };
+        for (const item of data.items ?? []) {
+          details[episodeKey(item.id, item.season, item.episode)] = { seasonName: item.seasonName, title: item.title, still: item.still, watchEpisode: item.watchEpisode, absoluteEpisode: item.absoluteEpisode, absoluteCollision: item.absoluteCollision };
+        }
+      }
+      return details;
     }).then(items => {
       if (!active) return;
       // Ne pas remplacer un aperçu déjà vérifié par un résultat incomplet
@@ -104,7 +114,6 @@ export function ContinueWatching({
   return (
     <SectionRow
       title={title}
-      subtitle="La suite de vos histoires préférées."
       showArrows={visible.length > 3}
     >
       {visible.map(({ anime, entry }) => {
@@ -141,12 +150,18 @@ export function ContinueWatching({
             title={anime.titre}
             subtitle={subtitle}
             image={detail?.still || (isFilm(anime.type) ? resumeFilmBackdrop(anime.banniere, anime.affiche) : null)}
+            portraitImage={anime.affiche}
+            fallbackImage={anime.banniere || anime.affiche}
             episode={isFilm(anime.type) ? undefined : episodeNumber}
             blurImage={hideEpisodeImages && !!detail?.still}
             watchPosition={position}
             overlayText={remaining ? `Il reste ${remaining}` : undefined}
             progress={percent}
-            onRemove={() => clear(anime.id)}
+            menuActions={[
+              { label: "Voir la fiche", href: detailHref(anime.id, anime.type) },
+              { label: isSaved(anime.id) ? "Retirer de ma liste" : "Ajouter à ma liste", onClick: () => toggle(anime.id) },
+              { label: "Retirer de la reprise", onClick: () => clear(anime.id), danger: true },
+            ]}
           />
         );
       })}

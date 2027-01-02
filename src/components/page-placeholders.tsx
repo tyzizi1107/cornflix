@@ -1,5 +1,6 @@
 "use client";
 
+import { useHomeCardDisplay } from "./home-card-display";
 import { useOptionalAuth } from "./auth/auth-provider";
 import type { ReactNode } from "react";
 
@@ -24,10 +25,10 @@ function Heading({ children }: { children: ReactNode }) {
   );
 }
 
-function PosterGrid({ list = false }: { list?: boolean }) {
+function PosterGrid() {
   return (
     <div
-      className={`grid grid-cols-2 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 ${list ? "gap-x-3 sm:gap-x-5" : "gap-x-4 xl:gap-x-5"}`}
+      className="cf-poster-grid"
     >
       {Array.from({ length: 12 }, (_, i) => (
         <div key={i}>
@@ -66,19 +67,44 @@ function Toolbar() {
 
 export function CatalogueLoading() {
   return (
-    <Frame>
-      <Heading>Catalogue</Heading>
-      <div className="rounded-3xl border border-line bg-bg-soft">
-        <SearchBar />
-        <Toolbar />
-        <div className="grid gap-3 px-4 pb-5 sm:grid-cols-3 sm:px-7">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="h-11 rounded-xl bg-black" />
+    <div role="status" aria-label="Chargement" className="min-h-screen bg-bg">
+      <div className="border-b border-white/[0.06] bg-bg-soft">
+        <div className="mx-auto max-w-[1480px] space-y-5 px-4 pb-7 pt-24 sm:px-6 sm:pt-28 lg:px-10 lg:pb-9 lg:pt-32">
+          <div>
+            <div className="mb-3 h-3 w-24 rounded-full bg-black/70" />
+            <div className="space-y-2.5">
+              <div className="h-11 w-72 max-w-full rounded-xl bg-black/70 sm:h-16 sm:w-[460px]" />
+              <div className="h-11 w-56 max-w-full rounded-xl bg-black/45 sm:h-16 sm:w-[360px]" />
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <div className="flex h-10 items-center gap-1 rounded-full bg-black/60 px-1">
+              {[56, 60, 62, 66, 70].map((width, i) => (
+                <div key={i} className={`h-8 rounded-full ${i === 0 ? "bg-black/70" : "bg-black/35"}`} style={{ width }} />
+              ))}
+            </div>
+            {[136, 136, 136, 220, 205].map((width, i) => (
+              <div key={i} className="h-10 rounded-full bg-black/45" style={{ width }} />
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-10">
+        <div className="no-scrollbar -mx-4 grid auto-cols-[minmax(224px,1fr)] grid-flow-col gap-3 overflow-hidden px-4 pt-6 sm:mx-0 sm:grid-flow-row sm:grid-cols-3 sm:px-0 lg:grid-cols-5">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-[124px] rounded-xl bg-black/60 sm:h-[130px]" />
+          ))}
+        </div>
+        <div className="cf-catalogue-home-grid mt-5">
+          {Array.from({ length: 10 }, (_, i) => (
+            <div key={i} className="min-w-0">
+              <div className="aspect-[2/3] rounded-xl bg-black/65 sm:rounded-2xl" />
+              <Lines />
+            </div>
           ))}
         </div>
       </div>
-      <PosterGrid />
-    </Frame>
+    </div>
   );
 }
 export function LibraryLoading() {
@@ -89,7 +115,7 @@ export function LibraryLoading() {
         <SearchBar />
         <Toolbar />
       </div>
-      <PosterGrid list />
+      <PosterGrid />
     </Frame>
   );
 }
@@ -215,18 +241,19 @@ export function MediaLoading({ kind = "home" }: { kind?: "home" | "show" | "film
           {Array.from({ length: 7 }, (_, i) => (
             <div
               key={i}
+              data-default-format={kind === "show" ? "landscape" : "portrait"}
               className={
                 kind === "show"
-                  ? "w-[300px] shrink-0 lg:w-[calc((100%-40px)/3)]"
+                  ? "cf-card-rail"
                   : kind === "film"
-                    ? "w-[148px] shrink-0 sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]"
-                    : "home-ranked-card"
+                    ? "cf-card-rail"
+                    : "home-ranked-card ranked-card"
               }
             >
-              <div
-                className={`rounded-xl bg-black ${kind === "show" ? "aspect-[424/167]" : "aspect-[2/3]"}`}
-              />
-              <Lines />
+              <div className={kind === "home" ? "ranked-card-visual" : undefined}>
+                <div className="rounded-xl bg-black cf-home-card-media" data-default-format={kind === "show" ? "landscape" : "portrait"} />
+              </div>
+              <div className={kind === "home" ? "ranked-card-caption" : undefined}><Lines /></div>
             </div>
           ))}
         </div>
@@ -290,19 +317,20 @@ export function PlayerLoading() {
     </div>
   );
 }
-function ResumePlaceholders({ title, subtitle, label, count, portrait = false }: {
-  title: string; subtitle: string; label: string; count: number; portrait?: boolean;
+function ResumePlaceholders({ title, label, count, portrait = false }: {
+  title: string; label: string; count: number; portrait?: boolean;
 }) {
+  const display = useHomeCardDisplay();
+  const vertical = display ? display.format === "portrait" : portrait;
   return (
     <section>
       <div className="mb-5">
         <h2 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-[30px]">{title}</h2>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted">{subtitle}</p>
       </div>
       <div role="status" aria-label={label} className="flex gap-3 overflow-hidden px-1 pb-2 sm:gap-5">
-        {Array.from({ length: Math.min(count, portrait ? 5 : 4) }, (_, i) => (
-          <div key={i} className={`shrink-0 ${portrait ? "w-[148px] sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]" : "w-[300px] lg:w-[calc((100%-40px)/3)]"}`}>
-            <div className={`rounded-lg bg-black ${portrait ? "aspect-[2/3]" : "aspect-[424/167]"}`} />
+        {Array.from({ length: Math.min(count, vertical ? 5 : 4) }, (_, i) => (
+          <div key={i} className="cf-card-rail" data-default-format={vertical ? "portrait" : "landscape"}>
+            <div className="rounded-lg bg-black cf-home-card-media" data-default-format={vertical ? "portrait" : "landscape"} />
             <Lines />
           </div>
         ))}
@@ -312,11 +340,11 @@ function ResumePlaceholders({ title, subtitle, label, count, portrait = false }:
 }
 
 export function EpisodePlaceholders({ title, count = 3 }: { title: string; count?: number }) {
-  return <ResumePlaceholders title={title} count={count} subtitle="La suite de vos histoires préférées." label="Chargement des épisodes" />;
+  return <ResumePlaceholders title={title} count={count} label="Chargement des épisodes" />;
 }
 
-export function MangaPlaceholders({ title, count = 3, subtitle = "La suite de vos scans et webtoons préférés." }: { title: string; count?: number; subtitle?: string }) {
-  return <ResumePlaceholders title={title} count={count} subtitle={subtitle} label="Chargement des mangas" portrait />;
+export function MangaPlaceholders({ title, count = 3 }: { title: string; count?: number }) {
+  return <ResumePlaceholders title={title} count={count} label="Chargement des mangas" portrait />;
 }
 
 export function MangaCatalogueLoading() {

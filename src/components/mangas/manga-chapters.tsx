@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { SearchIcon, CloseIcon, ChevronDownIcon } from "@/components/icons";
-import { FigPlayIcon } from "@/components/figma-icons";
+import { SearchIcon, TrashIcon, ChevronDownIcon } from "@/components/icons";
+import { PosterHover } from "@/components/poster-hover";
 import { SearchSelect } from "@/components/search-select";
 import { PosterImage } from "@/components/poster-image";
 import { useMangaProgress } from "@/lib/manga-library";
@@ -46,7 +46,7 @@ export function MangaChapters({ slug, variant, lang, chapters, counts, oeuvre, c
             <input type="search" inputMode="decimal" placeholder="N° de chapitre" aria-label="Rechercher un chapitre" value={search}
               onChange={(event) => { setSearch(event.target.value.replace(",", ".").replace(/[^\d.]/g, "")); setVisible(VISIBLE_STEP); }}
               className="min-w-0 flex-1 bg-transparent text-sm outline-none [&::-webkit-search-cancel-button]:hidden" />
-            {search && <button aria-label="Effacer la recherche" onClick={() => { setSearch(""); setVisible(VISIBLE_STEP); }}><CloseIcon className="size-4" /></button>}
+            {search && <button aria-label="Effacer la recherche" title="Effacer la recherche" onClick={() => { setSearch(""); setVisible(VISIBLE_STEP); }}><TrashIcon className="size-4" /></button>}
           </div>
           <div className="w-full sm:w-48">
             <SearchSelect label="Tri des chapitres" icon={<ChevronDownIcon className="size-4" />} value={sort}
@@ -65,7 +65,7 @@ export function MangaChapters({ slug, variant, lang, chapters, counts, oeuvre, c
               <li key={chapter}>
                 <Link href={`/mangas/${slug}/${chapter}?${params}`} prefetch={false}
                   className={`group block overflow-hidden rounded-xl border transition hover:border-brand/70 hover:bg-brand/10 focus-visible:outline-2 focus-visible:outline-brand ${active ? "border-brand/70 bg-brand/10" : "border-line bg-panel"}`}>
-                  <div className="relative aspect-[2/3] overflow-hidden bg-bg-soft">
+                  <div className="relative cf-hover-poster cf-poster-media overflow-hidden bg-bg-soft">
                     <PosterImage
                       src={counts[chapter] > 0 ? mangaPageProxyUrl(oeuvre, chapterPaths?.[chapter] ?? chapter, 1, 320) : null}
                       alt={`Première page du chapitre ${chapter}`}
@@ -73,7 +73,7 @@ export function MangaChapters({ slug, variant, lang, chapters, counts, oeuvre, c
                       className="transition duration-300 group-hover:scale-[1.025]"
                     />
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/70 to-transparent" />
-                    <span className="absolute bottom-3 left-3 grid size-9 place-items-center rounded-full bg-brand text-white shadow-lg transition group-hover:bg-white group-hover:text-brand"><FigPlayIcon className="size-4" /></span>
+                    <PosterHover />
                     {active && <div className="absolute inset-x-3 bottom-1 h-0.5 overflow-hidden rounded-full bg-white/40"><div className="h-full bg-brand" style={{ width: `${Math.min(100, ((saved?.page ?? 1) / Math.max(1, counts[chapter] ?? 1)) * 100)}%` }} /></div>}
                   </div>
                   <span className="block min-w-0 px-3 py-3">

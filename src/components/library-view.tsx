@@ -111,7 +111,7 @@ export function LibraryView() {
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <div role="group" aria-label="Type de contenu" className="flex w-full rounded-full bg-bg p-1 sm:w-auto">
                 {kinds.map(value => <button key={value} aria-pressed={kind === value} onClick={() => setKind(value)}
-                  className="flex-1 rounded-full px-2 py-2 text-sm font-semibold text-muted aria-pressed:bg-brand aria-pressed:text-white sm:px-6">{value}</button>)}
+                  className="flex-1 rounded-full px-2 py-2 text-sm font-semibold text-muted transition hover:bg-white hover:text-brand aria-pressed:bg-brand aria-pressed:text-white sm:px-6">{value}</button>)}
               </div>
               <div className="w-full sm:w-60">
                 <SearchSelect label="Trier par" icon={<ClockIcon className="size-4" />} options={sorts} value={sort} onChange={setSort} />
@@ -124,7 +124,7 @@ export function LibraryView() {
               <article key={item.id} className="relative min-w-0">
                 <Link href={detailHref(item.id, item.type)} prefetch={false} className="group block">
                   <PendingPage href={detailHref(item.id, item.type)} />
-                <TitlePoster title={item.titre} poster={item.affiche} type={item.type} year={Number(item.date?.slice(0,4)) || null} score={item.score} started={!!progress[item.id]} hd={Boolean(item.hd)} />
+                <TitlePoster title={item.titre} poster={item.affiche} type={item.type} year={Number(item.date?.slice(0,4)) || null} score={item.score} showScore={sort === "score"} started={!!progress[item.id]} hd={Boolean(item.hd)} />
                 </Link>
                 <button aria-label={"Retirer " + item.titre + " de ma liste"} title="Retirer de ma liste"
                   onClick={() => { toggle(item.id); setRemoved(item); }}
@@ -137,7 +137,7 @@ export function LibraryView() {
           </div>
           {!results.length && !missing && <div className="py-16 text-center">
             <h2 className="mb-4 text-xl font-bold">Aucun titre ne correspond à ces filtres</h2>
-            <button className={action} onClick={() => {setKind("Tous"); setQuery("");}}>Effacer les filtres</button>
+            <button className={action} onClick={() => {setKind("Tous"); setQuery("");}} aria-label="Effacer les filtres" title="Effacer les filtres"><TrashIcon className="size-4" /></button>
           </div>}
         </>
       )}

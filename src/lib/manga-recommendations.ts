@@ -12,6 +12,7 @@ export type MangaRecommendation = {
   titre: string;
   affiche: string | null;
   fallbackAffiche?: string | null;
+  banniere?: string | null;
   type: string;
   year: number | null;
   score: number | null;
@@ -51,20 +52,10 @@ async function loadStoredInfo(slugs?: string[]): Promise<Map<string, MangaInfo>>
   return map;
 }
 
-function langCodes(entry: MangaEntry): string[] {
-  const codes = new Set<string>();
-  for (const variant of entry.variants) {
-    for (const lang of variant.langs) codes.add(lang.code);
-  }
-  const order = (code: string) => (code === "vf" ? 0 : code === "va" ? 1 : code === "vo" ? 2 : 3);
-  return [...codes].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
-}
-
 function displayType(entry: MangaEntry): string {
   const webcomic = entry.variants.some((variant) => /web[ _-]?comic/i.test(`${variant.key} ${variant.label}`));
   const webtoon = entry.variants.some((variant) => /webtoon/i.test(`${variant.key} ${variant.label}`));
-  const langs = langCodes(entry).slice(0, 2).map((code) => code.toUpperCase());
-  return [webcomic ? "Webcomic" : webtoon ? "Webtoon" : "Scan", ...langs].join(" · ");
+  return webcomic ? "Webcomic" : webtoon ? "Webtoon" : "Scan";
 }
 
 function candidateFrom(entry: MangaEntry, info: MangaInfo | null): Candidate {
@@ -164,6 +155,7 @@ export async function getMangaRecommendations(limit = 12): Promise<MangaRecommen
       titre: candidate.title,
       affiche: mangaTmdbPoster(info, candidate.entry.affiche),
       fallbackAffiche: mangaTmdbPoster(info, candidate.entry.affiche),
+      banniere: info?.banniere ?? null,
       type: displayType(candidate.entry),
       year: info?.year ?? null,
       score: candidate.rating > 0 ? candidate.rating : null,
@@ -207,6 +199,7 @@ export async function getRecentMangaAdditions(limit = 12): Promise<MangaRecommen
       titre: candidate.title,
       affiche: covers[entry.slug] ?? mangaTmdbPoster(candidate.info, entry.affiche),
       fallbackAffiche: mangaTmdbPoster(candidate.info, entry.affiche),
+      banniere: candidate.info?.banniere ?? null,
       type: displayType(entry),
       year: candidate.info?.year ?? null,
       score: candidate.rating || null,

@@ -18,6 +18,8 @@ import { WatchlistButton } from "@/components/watchlist-button";
 import { cn, movieDuration } from "@/lib/utils";
 import { StarRating } from "@/components/star-rating";
 import { ChevronRightIcon } from "@/components/icons";
+import { HomeCardDisplayScope } from "@/components/home-card-display";
+import { defaultCardDisplay, type HomeCardDisplay } from "@/lib/card-display";
 
 type Props = {
   animeId: string;
@@ -37,6 +39,7 @@ type Props = {
   score: number;
   status?: string | null;
   featuredHref?: string;
+  episodeDisplay?: HomeCardDisplay;
 };
 
 export function AnimeDetailHero({
@@ -56,6 +59,7 @@ export function AnimeDetailHero({
   score,
   status,
   featuredHref,
+  episodeDisplay = defaultCardDisplay("continueWatching"),
 }: Props) {
   const { progress, positions } = useLibrary();
   const { user, loading } = useAuth();
@@ -286,7 +290,9 @@ export function AnimeDetailHero({
       </section>
       {!featuredHref && !isMovie && (
         <div className="relative mx-auto max-w-[1480px] px-4 sm:px-6 lg:px-10">
-          <EpisodeCarousel animeId={animeId} animeType={animeType} seasons={seasons} />
+          <HomeCardDisplayScope display={episodeDisplay}>
+            <EpisodeCarousel animeId={animeId} animeType={animeType} seasons={seasons} />
+          </HomeCardDisplayScope>
         </div>
       )}
     </>

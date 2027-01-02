@@ -89,7 +89,7 @@ async function loadCatalogueEntries(): Promise<CatalogueEntry[]> {
     const item = summaryFromDocument(doc);
     const mediaType: MediaType = item.type.toLowerCase() === "film" || doc.id.startsWith("movie-") ? "movie" : "tv";
     return {id:doc.id,mediaType,tmdbId:Number(doc.tmdbId ?? /^(?:tv|movie)-(\d+)$/.exec(doc.id)?.[1] ?? 0),
-      slug:doc.miawSlug??doc.animeSamaSlug??doc.id,title:item.titre,posterPath:null,year:doc.year??null,voteAverage:item.score,
+      slug:doc.miawSlug??doc.animeSamaSlug??doc.dessinAnimeSlug??doc.id,title:item.titre,posterPath:null,year:doc.year??null,voteAverage:item.score,
       date:item.date,poster:item.affiche,banner:item.banniere,genres:item.genres,synopsis:item.synopsis,aliases:item.autresNoms,
       anime:item.type.toLowerCase()==="anime",sourceUpdated:latestActivity([doc.sourceActivityAt])??latestActivity([doc.createdAt,doc.updatedAt])};
   }));

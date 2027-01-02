@@ -12,7 +12,7 @@ export type ProgressEntry = {
   episode: number;
   /** Numéro exact attendu dans l'URL de lecture (peut différer de l'absolu). */
   watchEpisode?: number;
-  language: "vostfr" | "vf";
+  language: "vostfr" | "vf" | "vo";
   updatedAt: number;
   /** Position de lecture en secondes (reprise « à la minute près »). */
   position?: number;
@@ -176,7 +176,7 @@ function sanitize(raw: unknown): Library {
         seasonName: typeof item.seasonName === "string" ? item.seasonName : undefined,
         episode: item.episode,
         watchEpisode: Number.isSafeInteger(item.watchEpisode) && item.watchEpisode > 0 ? item.watchEpisode : undefined,
-        language: item.language === "vf" ? "vf" : "vostfr",
+        language: item.language === "vf" ? "vf" : item.language === "vo" ? "vo" : "vostfr",
         updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
         position: typeof item.position === "number" && item.position >= 0 ? item.position : undefined,
         duration: typeof item.duration === "number" && item.duration > 0 ? item.duration : undefined,
@@ -197,7 +197,7 @@ function sanitize(raw: unknown): Library {
         completed: episodeCompleted(item),
         position: item.position,
         duration: typeof item.duration === "number" && item.duration > 0 ? item.duration : undefined,
-        language: item.language === "vf" ? "vf" : item.language === "vostfr" ? "vostfr" : undefined,
+        language: item.language === "vf" ? "vf" : item.language === "vostfr" ? "vostfr" : item.language === "vo" ? "vo" : undefined,
         updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
       };
     }
@@ -345,7 +345,7 @@ export function saveEpisode(
   season: string,
   seasonName: string,
   episode: number,
-  language: "vostfr" | "vf" = "vostfr",
+  language: "vostfr" | "vf" | "vo" = "vostfr",
   watchEpisode: number = episode,
   legacyEpisode?: number,
 ): void {
@@ -394,7 +394,7 @@ export function savePosition(
   duration?: number,
   season?: string,
   episode?: number,
-  language?: "vostfr" | "vf",
+  language?: "vostfr" | "vf" | "vo",
 ): void {
   const library = current();
   const entry = library.progress[animeId];

@@ -6,17 +6,6 @@ function normalizeGenre(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
 }
 
-/** Une sélection partielle sans biais et sans modifier le catalogue en mémoire. */
-function sample<T>(items: readonly T[], limit: number, random: () => number): T[] {
-  const values = [...items];
-  const count = Math.min(limit, values.length);
-  for (let i = 0; i < count; i++) {
-    const j = i + Math.floor(random() * (values.length - i));
-    [values[i], values[j]] = [values[j]!, values[i]!];
-  }
-  return values.slice(0, count);
-}
-
 /**
  * Les identifiants de visionnage sont ordonnés du plus récent au plus ancien.
  * Le premier titre avec de véritables genres communs sert de référence.
@@ -27,7 +16,8 @@ export function searchRecommendations<T extends Candidate>(
   catalogue: readonly T[],
   watchedIds: readonly string[],
   random: () => number = Math.random,
-): { because: { id: string; title: string; items: T[] } | null; random: T[] } {
+): { because: { id: string; title: string; items: T[] } | null } {
+  if (!watchedIds.length) return { because: null };
   const byId = new Map(catalogue.map(item => [item.id, item]));
   const watched = new Set(watchedIds);
   const candidates = [...byId.values()].filter(item => item.affiche && item.titre && !watched.has(item.id));
@@ -56,12 +46,12 @@ export function searchRecommendations<T extends Candidate>(
     }
   }
 
-  return { because, random: sample(candidates, 25, random) };
+  return { because };
 }
 
-/** Déduplique les trois sections dans leur ordre d'affichage. */
+/** Déduplique les deux sections dans leur ordre d'affichage. */
 export function distinctDiscovery<T extends { id: string }>(
-  popular: readonly T[], personal: readonly T[], random: readonly T[], limit = 5,
+  popular: readonly T[], personal: readonly T[], limit: number = Number.POSITIVE_INFINITY,
 ) {
   const seen = new Set<string>();
   const take = (items: readonly T[], count: number) => {
@@ -74,7 +64,7 @@ export function distinctDiscovery<T extends { id: string }>(
     }
     return picked;
   };
-  return { popular: take(popular, popular.length), personal: take(personal, limit), random: take(random, limit) };
+  return { popular: take(popular, popular.length), personal: take(personal, limit) };
 }
 
 /** Privilégie les suggestions éditoriales TMDB uniquement si elles sont

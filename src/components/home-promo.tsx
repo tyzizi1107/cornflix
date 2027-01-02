@@ -1,6 +1,9 @@
+import { PosterHover } from "./poster-hover";
 import { PosterImage } from "@/components/poster-image";
 import { ChevronRightIcon } from "@/components/icons";
 import Link from "next/link";
+import { ScrollRow } from "./scroll-row";
+import type { HomeCardDisplay } from "@/lib/card-display";
 import type { AnimeSummary } from "@/lib/anime-types";
 
 export function promoTiles(animes: AnimeSummary[]) {
@@ -24,14 +27,15 @@ export function promoTiles(animes: AnimeSummary[]) {
       );
       if (!item) return [];
       used.add(item.id);
-      return [{ genre, image: item.banniere || item.affiche }];
+      return [{ genre, image: item.banniere || item.affiche, portrait: item.affiche }];
     })
     .slice(0, 6);
 }
 
-export function HomePromo({ tiles, title = "Explorer par genre" }: {
+export function HomePromo({ tiles, title = "Explorer par genre", display }: {
   tiles: ReturnType<typeof promoTiles>;
   title?: string;
+  display?: HomeCardDisplay;
 }) {
   if (!tiles.length) return null;
   return (
@@ -49,25 +53,28 @@ export function HomePromo({ tiles, title = "Explorer par genre" }: {
           <ChevronRightIcon className="size-5" />
         </Link>
       </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {tiles.map(({ genre, image }) => (
+      <ScrollRow label={title} mobileGutter>
+        {tiles.map(({ genre, image, portrait }) => (
           <Link
             key={genre}
             href={"/catalogue?genre=" + encodeURIComponent(genre)}
-            className="group relative isolate flex aspect-[1.65] items-end overflow-hidden rounded-2xl border border-line bg-panel p-4"
+            className="group relative isolate flex cf-hover-poster cf-card-rail cf-home-card-media items-end overflow-hidden rounded-2xl border border-line bg-panel p-4" data-default-format={display?.format ?? "landscape"}
           >
             <PosterImage
-              src={image!}
+              src={display?.format === "portrait" ? portrait || image : image}
+              fallbackSrc={image}
+              sizes={`(max-width: 640px) 90vw, ${display?.width ?? 440}px`}
               alt=""
               className="absolute inset-0 -z-20 size-full object-cover object-[center_30%] motion-safe:transition-transform motion-safe:duration-500 group-hover:scale-105"
             />
             <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black via-black/40 to-black/5" />
-            <span className="rounded-full bg-brand px-3 py-1.5 text-xs font-bold text-white transition group-hover:bg-white group-hover:text-brand sm:text-sm">
+            <PosterHover />
+            <span className="relative rounded-full bg-brand px-3 py-1.5 text-xs font-bold text-white transition group-hover:bg-white group-hover:text-brand sm:text-sm">
               {genre}
             </span>
           </Link>
         ))}
-      </div>
+      </ScrollRow>
     </section>
   );
 }

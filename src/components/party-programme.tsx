@@ -1,5 +1,6 @@
 "use client";
 
+import { PosterHover } from "./poster-hover";
 import { EpisodeCard } from "./episode-card";
 import { SeasonPosters } from "./season-posters";
 import { ScrollRow } from "./scroll-row";
@@ -189,9 +190,9 @@ export function PartyProgramme({
       {url && result && (
         <div key={url + slug + filter} className={series ? "space-y-5" : "space-y-2"}>
           {!series && <h4 className="px-1 text-[11px] font-semibold text-white/45">Résultats de recherche</h4>}
-          {!series && result.hits?.length > 0 && (
+          {!series && (result.hits?.some((hit) => hit.type !== "manga") ?? false) && (
             <ScrollRow label="les résultats" mobileGutter className="py-1">
-              {result.hits.map((hit) => {
+              {result.hits.filter((hit) => hit.type !== "manga").map((hit) => {
                 const film = hit.type === "film";
                 const media = JSON.stringify([hit.id, "film", 1]);
                 const label = film ? state(media) : "";
@@ -214,8 +215,9 @@ export function PartyProgramme({
                       }
                     }}
                   >
-                    <span className="relative block aspect-[2/3] overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
+                    <span className="relative block cf-hover-poster cf-poster-media overflow-hidden rounded-xl bg-black transition-shadow group-hover/season:ring-2 group-hover/season:ring-white group-aria-pressed/season:ring-2 group-aria-pressed/season:ring-brand group-aria-pressed/season:ring-offset-2 group-aria-pressed/season:ring-offset-bg">
                       <PosterImage src={hit.poster?.replace(/\/t\/p\/(original|w500)\//, "/t/p/w342/") ?? null} alt="" className="object-contain!" />
+                      <PosterHover />
                       {label && <span className="absolute right-2 top-2 grid size-6 place-items-center rounded-full bg-brand text-white"><CheckIcon className="size-3.5" /></span>}
                     </span>
                     <span className="mt-2 block truncate text-xs font-bold group-aria-pressed/season:text-brand-2">{hit.title}</span>
@@ -298,15 +300,16 @@ export function ProgrammeQueueCard({ entry, index, playable = false }: { entry: 
           isCurrent={false}
           showEpisodeDetails={showTitles}
           hideEpisodeImages={user?.preferences.hideEpisodeImages ?? false}
-          action={{ icon: order, label }}
+          action={{ icon: order, label, play: playable }}
         />
       ) : (
         <>
-          <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
+          <div className="relative cf-hover-poster cf-landscape-media overflow-hidden rounded-lg bg-panel">
             <PosterImage src={detail?.backdrop || detail?.poster || null} alt="" />
             <div className="absolute inset-0 bg-gradient-to-b from-transparent to-black/85" />
+            <PosterHover />
             <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
-              <span className="grid size-10 place-items-center rounded-full bg-brand text-white">{order}</span>
+              {!playable && <span className="grid size-10 place-items-center rounded-full bg-brand text-white">{order}</span>}
               <span className="text-xs font-medium text-white">{label}</span>
             </div>
           </div>

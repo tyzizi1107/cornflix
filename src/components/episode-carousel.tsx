@@ -8,7 +8,7 @@ import { ScrollRow } from "@/components/scroll-row";
 import { watchHref, type SeasonIndex } from "@/lib/anime-types";
 import { useLibrary } from "@/lib/library";
 import { SeasonPosters } from "./season-posters";
-import { SearchIcon, CloseIcon, CheckIcon } from "./icons";
+import { SearchIcon, TrashIcon, CheckIcon } from "./icons";
 import { normalizeTitle } from "@/lib/title-search";
 import { remainingTime } from "@/lib/utils";
 
@@ -101,7 +101,7 @@ export function EpisodeCarousel({ animeId, animeType, seasons }: Props) {
             <SearchIcon className="size-4 shrink-0 text-muted" />
             <input aria-label="Rechercher un épisode" value={query} onChange={event => setQuery(event.target.value)}
               placeholder={showTitles ? "Numéro ou titre" : "Numéro d’épisode"} className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted" />
-            {query && <button aria-label="Effacer la recherche" onClick={() => setQuery("")}><CloseIcon className="size-4" /></button>}
+            {query && <button aria-label="Effacer la recherche" title="Effacer la recherche" onClick={() => setQuery("")}><TrashIcon className="size-4" /></button>}
           </label>
         </div>
       </div>
@@ -167,14 +167,14 @@ function SeasonRow({
           const saved = positions[episodeKey(animeId, season.slug, episode.number)] ?? (isCurrent ? entry : null);
           const card = (
             <EpisodeCard episode={episode} seasonName={season.name} saved={saved} isCurrent={isCurrent}
-              hideEpisodeImages={hideEpisodeImages} showEpisodeDetails={showEpisodeDetails} />
+              hideEpisodeImages={hideEpisodeImages} showEpisodeDetails={showEpisodeDetails} large playable={playable} showPlay />
           );
 
           return (
             <div
               key={episode.number}
               ref={isCurrent ? currentCard : undefined}
-              className="group/cw w-[300px] shrink-0 snap-start lg:w-[calc((100%-40px)/3)]"
+              className="group/cw cf-card-rail" data-default-format="landscape"
             >
               {playable ? (
                 <Link

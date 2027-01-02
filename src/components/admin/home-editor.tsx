@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { CARD_DEFAULTS, CARD_DIMENSION_LIMITS, defaultCardDisplay, resolveCardDisplay, parseCardDisplay } from "@/lib/card-display";
 import {
   MAX_HOME_ITEMS,
   MAX_HOME_SHELVES,
@@ -53,9 +54,14 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
   const [busy, saving] = useState(false);
   const [draggingSection, setDraggingSection] = useState<string | null>(null);
   const [dragOverSection, setDragOverSection] = useState<string | null>(null);
+  const [autoHint, setAutoHint] = useState("");
+  const [autoPending, setAutoPending] = useState<{ shelfId: string; ids: string[]; titles: Title[] } | null>(null);
+  const autoShelfIds = useRef(new Map<string, string[]>());
 
   const sections = layout.sections;
   const activeSection = active >= 0 ? sections[active] : undefined;
+  const display = activeSection?.display ?? defaultCardDisplay(activeSection?.id);
+  const previewDisplay = resolveCardDisplay(activeSection?.id, display);
   const shelf = activeSection && isShelfSectionId(activeSection.id)
     ? layout.shelves.find((row) => shelfSectionId(row.id) === activeSection.id)
     : undefined;
@@ -95,6 +101,7 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
         const next = { ...section, ...change };
         if (next.title === undefined) delete next.title;
         if (next.ids === undefined) delete next.ids;
+        if (next.display === undefined) delete next.display;
         return next;
       }),
     });
@@ -122,7 +129,10 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
     if (activeId) select(reordered.findIndex((section) => section.id === activeId));
   }
   function changeIds(nextIds: string[]) {
-    if (shelf) editShelf({ ids: nextIds });
+    if (shelf) {
+      autoShelfIds.current.delete(shelf.id);
+      editShelf({ ids: nextIds });
+    }
     else if (active < 0) update({ hero: nextIds });
     else if (activeSection && customBuiltin) {
       editSection({ ids: nextIds.length ? nextIds : undefined });
@@ -145,8 +155,9 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
         if (!response.ok) throw Error();
         const data = await response.json();
         if (controller.signal.aborted) return;
-        results(data.hits);
-        setHint(data.hits.length ? "" : "Aucun résultat");
+        const hits = (data.hits ?? []).filter((hit: { type?: string }) => hit.type !== "manga");
+        results(hits);
+        setHint(hits.length ? "" : "Aucun résultat");
       } catch {
         if (!controller.signal.aborted) setHint("Recherche indisponible");
       }
@@ -157,7 +168,95 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
     };
   }, [query]);
 
+  // Remplit la sélection à partir de son nom : type, genre ou mots-clés.
+  useEffect(() => {
+    if (!shelf) {
+      setAutoHint("");
+      setAutoPending(null);
+      return;
+    }
+    const title = shelf.title.trim();
+    const shelfId = shelf.id;
+    setAutoHint("");
+    setAutoPending(null);
+    if (title.length < 3) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setAutoHint("Recherche de programmes…");
+      try {
+        const response = await fetch(
+          `/api/administration/accueil?q=${encodeURIComponent(title)}`,
+          { signal: controller.signal, cache: "no-store" },
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Suggestion impossible.");
+        const hits: Title[] = (data.items ?? []).map((item: { id: string; title: string; poster?: string | null; year?: number }) => ({
+          id: item.id,
+          title: item.title,
+          poster: item.poster ?? null,
+          year: item.year,
+        }));
+        if (controller.signal.aborted) return;
+        if (!hits.length) {
+          setAutoHint("Aucun programme trouvé pour ce nom. Essayez un genre ou un titre précis.");
+          return;
+        }
+        setLookup((current) => {
+          const next = new Map(current);
+          for (const hit of hits) next.set(hit.id, hit);
+          return next;
+        });
+        const ids = hits.slice(0, 12).map((hit) => hit.id);
+        const currentIds = layout.shelves.find((row) => row.id === shelfId)?.ids ?? [];
+        const previousAuto = autoShelfIds.current.get(shelfId) ?? [];
+        const canReplace = currentIds.length === 0 ||
+          (currentIds.length === previousAuto.length && currentIds.every((id, index) => id === previousAuto[index]));
+        if (canReplace) {
+          autoShelfIds.current.set(shelfId, ids);
+          setLayout((current) => ({
+            ...current,
+            shelves: current.shelves.map((row) => row.id === shelfId ? { ...row, ids } : row),
+          }));
+          status("Modifications non publiées");
+          setAutoHint(
+            `${ids.length} programme${ids.length > 1 ? "s" : ""} ajouté${ids.length > 1 ? "s" : ""} automatiquement.`,
+          );
+        } else {
+          setAutoPending({ shelfId, ids, titles: hits.slice(0, 12) });
+          setAutoHint(
+            `${ids.length} suggestion${ids.length > 1 ? "s" : ""} prête${ids.length > 1 ? "s" : ""}. Confirmez pour remplacer votre sélection actuelle.`,
+          );
+        }
+      } catch (error) {
+        if ((error as Error).name === "AbortError") return;
+        setAutoHint(error instanceof Error ? error.message : "Suggestion impossible.");
+      }
+    }, 700);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+    // Relance uniquement quand le nom ou la sélection active change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shelf?.id, shelf?.title]);
+
+  function confirmAutoSelection() {
+    if (!autoPending) return;
+    const pending = autoPending;
+    autoShelfIds.current.set(pending.shelfId, pending.ids);
+    setLayout((current) => ({
+      ...current,
+      shelves: current.shelves.map((row) => row.id === pending.shelfId ? { ...row, ids: pending.ids } : row),
+    }));
+    setAutoPending(null);
+    setAutoHint(
+      `${pending.ids.length} programme${pending.ids.length > 1 ? "s" : ""} ajouté${pending.ids.length > 1 ? "s" : ""} automatiquement.`,
+    );
+    status("Modifications non publiées");
+  }
+
   async function publish() {
+    if (layout.sections.some(section => section.display !== undefined && !parseCardDisplay(section.display))) return status("Vérifiez les dimensions des visuels avant de publier.");
     const clean = parseLayout(layout);
     if (!clean) return status("Donnez un nom et ajoutez au moins un programme à chaque sélection.");
     saving(true);
@@ -309,11 +408,36 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
                   <input
                     id="home-section-title"
                     className={input}
-                    placeholder="Ex. Les sagas à revoir"
+                    placeholder="Ex. Films d’action, animes romance…"
                     maxLength={70}
                     value={shelf.title}
                     onChange={(e) => editShelf({ title: e.target.value })}
                   />
+                  <p className="text-xs text-muted">
+                    Écrivez un nom, un genre ou un mot-clé : les programmes correspondants sont ajoutés automatiquement.
+                  </p>
+                  {autoHint && <p role="status" className="text-xs text-brand-2">{autoHint}</p>}
+                  {autoPending && autoPending.shelfId === shelf.id && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">
+                      <span className="min-w-0 flex-1">
+                        Remplacer la sélection actuelle par : {autoPending.titles.slice(0, 4).map((item) => item.title).join(", ")}
+                        {autoPending.titles.length > 4 ? ` +${autoPending.titles.length - 4}` : ""} ?
+                      </span>
+                      <button type="button" className={small} onClick={confirmAutoSelection}>
+                        Utiliser ces programmes
+                      </button>
+                      <button
+                        type="button"
+                        className={small}
+                        onClick={() => {
+                          setAutoPending(null);
+                          setAutoHint("Sélection actuelle conservée.");
+                        }}
+                      >
+                        Garder ma sélection
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -341,6 +465,37 @@ export function HomeEditor({ initial, titles }: { initial: HomeLayout; titles: T
                   </p>
                 </div>
               )}
+              <div className="space-y-4 rounded-2xl border border-line bg-bg/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-ink">Format et dimensions des visuels</h3>
+                  <button type="button" className={small} onClick={() => editSection({ display: undefined })}>Taille par défaut</button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {(["portrait", "landscape"] as const).map(format => (
+                    <button key={format} type="button" aria-pressed={display.format === format} onClick={() => editSection({ display: { ...CARD_DEFAULTS[format] } })}
+                      className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line bg-panel p-3 text-xs font-semibold text-muted transition hover:text-ink aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-ink">
+                      <span className={`rounded-md border-2 ${display.format === format ? "border-brand bg-brand/20" : "border-muted/50 bg-bg"} ${format === "portrait" ? "h-14 w-9" : "h-9 w-16"}`} />
+                      {format === "portrait" ? "Affiche verticale" : "Poster horizontal"}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  {(["width", "height"] as const).map(key => (
+                    <label key={key} className="space-y-1.5 text-xs font-semibold text-muted">
+                      {key === "width" ? "Largeur (px)" : "Hauteur (px)"}
+                      <input type="number" className={input} min={CARD_DIMENSION_LIMITS[key][0]} max={CARD_DIMENSION_LIMITS[key][1]} step={1}
+                        value={display[key] || ""} onChange={event => editSection({ display: { ...display, [key]: Number(event.target.value) } })} />
+                    </label>
+                  ))}
+                </div>
+                {!parseCardDisplay(display) && <p role="alert" className="text-xs text-brand-2">Largeur : 120–640 px. Hauteur : 90–720 px.</p>}
+                <div className="flex items-center gap-4">
+                  <div className="grid shrink-0 place-items-center rounded-lg border border-line bg-panel text-muted" style={{ width: Math.min(115, 115 * previewDisplay.width / previewDisplay.height), aspectRatio: `${previewDisplay.width} / ${previewDisplay.height}` }}>
+                    <span className="text-[10px]">Aperçu</span>
+                  </div>
+                  <p className="text-xs text-muted">{previewDisplay.width} × {previewDisplay.height} px sur ordinateur. Ces dimensions s’appliquent uniquement à cette rubrique. Redimensionnement proportionnel sur mobile.</p>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <button className={small} onClick={toggleVisibility}>
                   {(shelf?.enabled ?? activeSection.enabled) ? "Masquer" : "Afficher"}

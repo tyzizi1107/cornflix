@@ -22,7 +22,7 @@ test("les recommandations utilisent le dernier visionnage et privilégient les g
   const result = searchRecommendations(catalogue, ["tv-1", "tv-7"], () => 0.5);
   assert.equal(result.because.title, "tv-1");
   assert.deepEqual(result.because.items.map(x => x.id), ["tv-2", "movie-4", "tv-3"]);
-  assert.ok(result.random.every(x => !["tv-1", "tv-7", "tv-6"].includes(x.id)));
+  assert.ok(result.because.items.every(x => !["tv-1", "tv-7", "tv-6"].includes(x.id)));
 });
 
 test("l'historique inconnu ou sans genre ne produit pas de faux titre personnalisé", () => {
@@ -33,22 +33,17 @@ test("l'historique inconnu ou sans genre ne produit pas de faux titre personnali
   assert.equal(related.because.items[0].id, "tv-3");
 });
 
-test("les visiteurs reçoivent une sélection aléatoire renouvelable, sans répétition", () => {
+test("aucune recommandation aléatoire pour les visiteurs sans historique", () => {
   const catalogue = Array.from({ length: 60 }, (_, i) => title(`tv-${i}`, ["Action"]));
-  const first = searchRecommendations(catalogue, [], () => 0);
-  const second = searchRecommendations(catalogue, [], () => 0.99);
-  assert.equal(first.because, null);
-  assert.equal(first.random.length, 25);
-  assert.equal(new Set(first.random.map(x => x.id)).size, 25);
-  assert.notDeepEqual(first.random.map(x => x.id), second.random.map(x => x.id));
+  assert.deepEqual(searchRecommendations(catalogue, []), { because: null });
   assert.equal(catalogue[0].id, "tv-0");
 });
 
 test("les sections ne réaffichent jamais les mêmes fiches", () => {
   const pool = Array.from({ length: 12 }, (_, i) => ({ id: String(i) }));
-  const visible = distinctDiscovery(pool.slice(0, 3), pool.slice(1, 8), pool, 4);
+  const visible = distinctDiscovery(pool.slice(0, 3), pool.slice(1, 8), 4);
   assert.deepEqual(visible.personal.map(x => x.id), ["3", "4", "5", "6"]);
-  assert.deepEqual(visible.random.map(x => x.id), ["7", "8", "9", "10"]);
+  assert.deepEqual(visible.popular.map(x => x.id), ["0", "1", "2"]);
 });
 
 test("les suggestions TMDB sont prioritaires, limitées au catalogue et à l'historique non visionné", () => {

@@ -13,7 +13,7 @@ const WATCH_LINKS = [
   { href: "/catalogue?type=film", label: "Films" },
   { href: "/catalogue?type=serie", label: "Séries" },
   { href: "/catalogue?type=anime", label: "Animes" },
-  { href: "/mangas", label: "Mangas" },
+  { href: "/catalogue?type=manga", label: "Mangas" },
 ];
 
 const DISCOVER_LINKS = [

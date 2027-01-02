@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
-import { ChevronRightIcon, PlayIcon } from "@/components/icons";
+import { ChevronRightIcon } from "@/components/icons";
 import { PartyStartLink } from "@/components/party-start-link";
 import { redirect } from "next/navigation";
+import { PosterHover } from "@/components/poster-hover";
 import { PosterImage } from "@/components/poster-image";
 import { WatchPartyJoin } from "@/components/watch-party-join";
 import { getAnimeDetail, getHomeData } from "@/lib/animes";
@@ -79,11 +80,9 @@ async function PartyRecommendations({ signedIn }: { signedIn: boolean }) {
         <li key={item.id}>
           <PartyStartLink animeId={item.id} href={signedIn ? `/watch-party?title=${encodeURIComponent(item.id)}` : detailHref(item.id, item.type)}
             className="group block rounded-xl focus-visible:outline">
-            <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-line bg-panel">
+            <div className="relative cf-hover-poster cf-poster-media overflow-hidden rounded-xl border border-line bg-panel">
               <PosterImage src={item.affiche} alt="" className="size-full object-cover transition duration-300 group-hover:scale-105" />
-              <div className="pointer-events-none absolute inset-0 flex items-end justify-end bg-gradient-to-t from-black/60 via-transparent to-transparent p-2.5">
-                <span className="grid size-9 place-items-center rounded-full bg-brand text-white transition group-hover:bg-white group-hover:text-brand"><PlayIcon className="size-5" /></span>
-              </div>
+              <PosterHover />
             </div>
             <p className="mt-2 truncate font-display font-semibold text-ink" title={item.titre}>{item.titre}</p>
             <p className="text-xs text-muted">{typeLabel(item.type)}</p>

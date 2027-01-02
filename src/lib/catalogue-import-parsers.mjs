@@ -83,14 +83,24 @@ export function readCatalogueSitemap(xml, source, base, now=Date.now()) {
   for(const block of xml.matchAll(/<url\b[^>]*>[\s\S]*?<\/url>/gi)) {
     let url;try{url=new URL(readLoc(block[0]),base);}catch{continue;}
     if(url.origin!==origin)continue;
-    const [kind,slug,variant,lang,...rest]=url.pathname.split('/').filter(Boolean);
-    if(!slugOk(slug)||rest.length)continue;
-    let mediaType;
-    if(source==='miaw' && !variant && /^(film|films|movie|movies|series)$/.test(kind)) mediaType=kind==='series'?'tv':'movie';
-    else if(source==='anime-sama' && kind==='catalogue' && /^(?:saison|season|film|movie|oav|ova|kai|special|hs)[\w-]*$/i.test(variant??'') && /^(?:vf\d*|vostfr|vo|va)$/i.test(lang??'')) mediaType=/^(film|movie)/i.test(variant)?'movie':'tv';
-    else continue;
+    const [kind,rawSlug,variant,lang,...rest]=url.pathname.split('/').filter(Boolean);
+    let slug=rawSlug,mediaType,title,tmdbId;
+    if(source==='dessinanime' && !variant && !rest.length && (kind==='tv'||kind==='movie')){
+      try{slug=decodeURIComponent(rawSlug);}catch{continue;}
+      if(!slug||slug.length>180||/[\s/\\?#]/.test(slug))continue;
+      mediaType=kind==='movie'?'movie':'tv';
+      const match=/^(\d+)(?:-|$)/.exec(slug);
+      if(match){const id=Number(match[1]);if(Number.isSafeInteger(id)&&id>0)tmdbId=id;}
+      title=titleFromSlug(match?slug.slice(match[0].length):slug);
+    }else{
+      if(!slugOk(slug)||rest.length)continue;
+      if(source==='miaw' && !variant && /^(film|films|movie|movies|series)$/.test(kind)) mediaType=kind==='series'?'tv':'movie';
+      else if(source==='anime-sama' && kind==='catalogue' && /^(?:saison|season|film|movie|oav|ova|kai|special|hs)[\w-]*$/i.test(variant??'') && /^(?:vf\d*|vostfr|vo|va)$/i.test(lang??'')) mediaType=/^(film|movie)/i.test(variant)?'movie':'tv';
+      else continue;
+      title=titleFromSlug(slug);
+    }
     const ms=Date.parse(/<lastmod>\s*([^<]+)\s*<\/lastmod>/i.exec(block[0])?.[1]??'');
-    entries.push({source,slug,mediaType,title:titleFromSlug(slug),titleKnown:false,year:null,...(Number.isFinite(ms)&&ms>0&&ms<=now?{sourceActivityAt:new Date(ms)}:{})});
+    entries.push({source,slug,mediaType,title,titleKnown:false,year:null,...(tmdbId?{tmdbId}:{}),...(Number.isFinite(ms)&&ms>0&&ms<=now?{sourceActivityAt:new Date(ms)}:{})});
   }
   return {valid:true,urls,entries};
 }

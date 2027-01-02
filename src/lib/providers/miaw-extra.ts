@@ -23,6 +23,10 @@ export type MiawExtraStream = {
   host?: string;
   headers?: Record<string, string>;
   burnedInFrench?: boolean;
+  /** Position (s) de l'épisode demandé dans un fichier groupé (2 épisodes). */
+  startAt?: number;
+  /** Durée (s) de l'épisode demandé, quand le fichier en contient plusieurs. */
+  clipDuration?: number;
 };
 
 /** Codec vidéo à signaler au lecteur quand le flux n'est pas lisible partout (HEVC, AV1). */
@@ -68,6 +72,11 @@ const heiwaLinksCache = new Map<string, { at: number; links: HeiwaLink[] }>();
 const heiwaLinksInflight = new Map<string, Promise<HeiwaLink[]>>();
 const heiwaStreamsCache = new Map<string, { at: number; streams: MiawExtraStream[] }>();
 const heiwaInflight = new Map<string, Promise<MiawExtraStream[]>>();
+// Le quota Heiwa est journalier et partagé par toute l'instance : une fois
+// qu'il est épuisé (429), inutile de rappeler l'API à chaque épisode pendant
+// plusieurs minutes (chaque appel échouait après plusieurs secondes).
+let heiwaQuotaBlockedUntil = 0;
+const HEIWA_QUOTA_COOLDOWN_MS = 5 * 60_000;
 
 function leadingZeroBits(bytes: Buffer): number {
   let bits = 0;
@@ -109,6 +118,10 @@ function heiwaApiHeaders(): Record<string, string> {
     ...BASE_HEADERS,
     Accept: "application/json",
     "X-Requested-With": "heiwa-web",
+    // En-têtes du lecteur embarqué (ceux du fetch same-origin de la page
+    // `/embed/...`), pour se présenter exactement comme le lecteur Webflix.
+    "X-Heiwa-Embed": "2",
+    "X-Heiwa-Sans-Relais": "1",
     Origin: HEIWA_SITE,
   };
 }
@@ -150,10 +163,14 @@ async function heiwaPlay(
   linkId: string,
   signal: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
+  if (Date.now() < heiwaQuotaBlockedUntil) return null;
   const token = await fetchText(`${HEIWA_RELAY}/api/v1/lecture/jeton`, {
     headers: heiwaApiHeaders(), signal, timeoutMs: 4_000,
   });
-  if (!token?.ok) return null;
+  if (!token?.ok) {
+    if (token?.status === 429) heiwaQuotaBlockedUntil = Date.now() + HEIWA_QUOTA_COOLDOWN_MS;
+    return null;
+  }
   let jeton: HeiwaJeton;
   try {
     jeton = JSON.parse(token.text) as HeiwaJeton;
@@ -168,7 +185,10 @@ async function heiwaPlay(
       + `?c=${encodeURIComponent(jeton.challenge)}&n=${encodeURIComponent(nonce)}&sr=1&hv=0`,
     { headers: heiwaApiHeaders(), signal, timeoutMs: 4_500 },
   );
-  if (!play?.ok) return null;
+  if (!play?.ok) {
+    if (play?.status === 429) heiwaQuotaBlockedUntil = Date.now() + HEIWA_QUOTA_COOLDOWN_MS;
+    return null;
+  }
   try {
     return JSON.parse(play.text) as Record<string, unknown>;
   } catch {
@@ -184,6 +204,68 @@ function embeddedHls(body: string): string | null {
   const value = match[0];
   if (value.startsWith("//")) return `https:${value}`;
   return /^https?:\/\//i.test(value) ? value : null;
+}
+
+type HeiwaEpisodeSlot = { episode: number; end: number; runtime: number | null };
+const heiwaSlotsCache = new Map<string, { at: number; slots: HeiwaEpisodeSlot[] }>();
+const heiwaSlotsInflight = new Map<string, Promise<HeiwaEpisodeSlot[]>>();
+
+/**
+ * Épisodes tels que Heiwa les découpe : certains dessins animés publient un
+ * fichier de 24 min pour deux épisodes TMDB de 12 min (`episodeNumber: 1`,
+ * `episodeNumberEnd: 2`). Sans cette table, l'épisode 2 était demandé sous
+ * l'identifiant `S01E02`, que Heiwa ne publie pas (lien « douteux » mort),
+ * alors que son propre lecteur pointe sur `S01E01`.
+ */
+async function heiwaEpisodeSlots(tmdbId: string, season: number, signal: AbortSignal): Promise<HeiwaEpisodeSlot[]> {
+  const key = `${tmdbId}:${season}`;
+  const cached = heiwaSlotsCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60_000) return cached.slots;
+  const pending = heiwaSlotsInflight.get(key);
+  if (pending) return pending;
+  const task = (async () => {
+    const response = await fetchText(
+      `${HEIWA_SITE}/api/v1/media/tv/${encodeURIComponent(tmdbId)}/episodes?season=${season}`,
+      { headers: heiwaApiHeaders(), signal, timeoutMs: 4_000 },
+    );
+    if (!response?.ok) return cached?.slots ?? [];
+    try {
+      const payload = JSON.parse(response.text) as {
+        episodes?: Array<{ episodeNumber?: number; episodeNumberEnd?: number | null; runtime?: number | null }>;
+      };
+      const slots: HeiwaEpisodeSlot[] = [];
+      for (const entry of payload.episodes ?? []) {
+        const start = Number(entry.episodeNumber);
+        if (!Number.isFinite(start) || start <= 0) continue;
+        const end = Number(entry.episodeNumberEnd);
+        const runtime = Number(entry.runtime);
+        slots.push({
+          episode: start,
+          end: Number.isFinite(end) && end >= start ? end : start,
+          runtime: Number.isFinite(runtime) && runtime > 0 ? runtime : null,
+        });
+      }
+      slots.sort((a, b) => a.episode - b.episode);
+      heiwaSlotsCache.set(key, { at: Date.now(), slots });
+      if (heiwaSlotsCache.size > 128) heiwaSlotsCache.delete(heiwaSlotsCache.keys().next().value!);
+      return slots;
+    } catch {
+      return cached?.slots ?? [];
+    }
+  })().finally(() => heiwaSlotsInflight.delete(key));
+  heiwaSlotsInflight.set(key, task);
+  return task;
+}
+
+/** Épisode Heiwa qui contient l'épisode TMDB demandé (épisodes groupés). */
+export async function resolveHeiwaEpisodeSlot(
+  tmdbId: number,
+  season: number,
+  episode: number,
+  signal: AbortSignal,
+): Promise<HeiwaEpisodeSlot | null> {
+  const slots = await heiwaEpisodeSlots(String(tmdbId), season, signal);
+  return slots.find((slot) => slot.episode <= episode && episode <= slot.end) ?? null;
 }
 
 /**
@@ -215,15 +297,25 @@ async function loadHeiwaStreams(src: string, signal: AbortSignal): Promise<MiawE
   }
   if (!/^(?:www\.)?heiwastream\./i.test(parsed.hostname)) return [];
   const requested = (parsed.searchParams.get("lang") ?? "").toLowerCase();
-  if (requested !== "vf" && requested !== "vostfr") return [];
-  const target = requested === "vf" ? "VF" : "VOSTFR";
-  const route = /^\/embed\/(tv|movie)\/(\d+)(?:\/(\d+)\/(\d+))?/i.exec(parsed.pathname);
+  if (requested !== "vf" && requested !== "vostfr" && requested !== "vo") return [];
+  const target = requested.toUpperCase();
+  // Deux formes d'URL : `/embed/tv/<tmdb>/<saison>/<episode>` et celle de
+  // Webflix, `/embed/tv/<tmdb>/s01e01` (saison et épisode collés).
+  const route = /^\/embed\/(tv|movie)\/(\d+)(?:\/s(\d+)e(\d+)|(?:\/(\d+)\/(\d+))?)?/i.exec(parsed.pathname);
   if (!route) return [];
   const kind = route[1]!.toLowerCase() as "tv" | "movie";
   const tmdbId = route[2]!;
-  const season = Number(route[3] ?? 1);
-  const episode = Number(route[4] ?? 1);
-  const links = await heiwaLinks(kind, tmdbId, season, episode, signal);
+  const season = Number(route[3] ?? route[5] ?? 1);
+  const episode = Number(route[4] ?? route[6] ?? 1);
+  // Heiwa publie parfois deux épisodes dans un seul fichier (Mr Bean : la
+  // série animée : S01E01 = épisodes 1-2, S01E03 = 3-4…). Demander
+  // `S01E02` renvoyait un lien « douteux » mort ; on interroge le bundle
+  // qui contient l'épisode et on indique au lecteur où commencer.
+  const slot = kind === "tv"
+    ? await resolveHeiwaEpisodeSlot(Number(tmdbId), season, episode, signal).catch(() => null)
+    : null;
+  const providerEpisode = slot?.episode ?? episode;
+  const links = await heiwaLinks(kind, tmdbId, season, providerEpisode, signal);
   const candidates = links.filter((link) => {
     if (!link.id || !link.provider) return false;
     const provider = link.provider.toLowerCase();
@@ -232,7 +324,7 @@ async function loadHeiwaStreams(src: string, signal: AbortSignal): Promise<MiawE
     if (language === target) return true;
     // Finepulfe porte les deux versions dans le même master (audio fr + ja,
     // sous-titres FR) : son lien VF sert aussi la VOSTFR.
-    return provider === "finepulfe"
+    return target === "VOSTFR" && provider === "finepulfe"
       && language === "VF"
       && (link.languages ?? []).some((value) => String(value).toUpperCase() === "VOSTFR");
   });
@@ -323,7 +415,15 @@ async function loadHeiwaStreams(src: string, signal: AbortSignal): Promise<MiawE
       headers: streamHeaders,
     };
   }));
-  return resolved.flatMap((entry) => entry.status === "fulfilled" && entry.value ? [entry.value] : []);
+  const grouped = slot && slot.end > slot.episode && slot.runtime && slot.runtime > 0
+    ? {
+        startAt: Math.round(Math.max(0, episode - slot.episode) * (slot.runtime / (slot.end - slot.episode + 1))),
+        clipDuration: Math.round(slot.runtime / (slot.end - slot.episode + 1)),
+      }
+    : null;
+  return resolved.flatMap((entry) => entry.status === "fulfilled" && entry.value
+    ? [grouped ? { ...entry.value, ...grouped } : entry.value]
+    : []);
 }
 
 const FRAMEX_BACKENDS = [

@@ -1,6 +1,7 @@
-type Language = "vostfr" | "vf";
+type Language = "vostfr" | "vf" | "vo";
 
 const details: Record<Language, { flag: string; label: string }> = {
+  vo: { flag: "VO", label: "Version originale" },
   vf: { flag: "VF", label: "Version française" },
   vostfr: { flag: "VOSTFR", label: "Version originale sous-titrée en français" },
 };

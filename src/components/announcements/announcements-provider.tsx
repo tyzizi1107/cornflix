@@ -25,7 +25,7 @@ type AnnouncementsState = {
 
 export type SiteNotice = {
   id: string;
-  kind: "announcement" | "episode" | "monthly" | "test" | "adminDmca";
+  kind: "announcement" | "episode" | "monthly" | "test" | "adminDmca" | "adminRequest" | "request";
   title: string;
   body: string;
   href?: string;
@@ -110,6 +110,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [episodes, setEpisodes] = useState<RecentEpisode[]>([]);
   const [recentAnime, setRecentAnime] = useState<AnimeSummary[]>([]);
+  const [requests, setRequests] = useState<Array<{ id: string; title: string; status: string; adminNote: string; updatedAt: string }>>([]);
   const [ready, setReady] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [testNotice, setTestNotice] = useState<SiteNotice | null>(null);
@@ -137,6 +138,16 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
     } else {
       setEpisodes([]);
       setRecentAnime([]);
+    }
+    if (user) {
+      tasks.push(fetch("/api/demandes", { cache: "no-store" })
+        .then((response) => response.ok ? response.json() : { items: [] })
+        .then((data: { items?: Array<{ id: string; title: string; status: string; adminNote: string; updatedAt: string }> }) => {
+          if (run === generation.current) setRequests(Array.isArray(data.items) ? data.items : []);
+        })
+        .catch(() => { /* Les notifications de demande ne bloquent pas le reste. */ }));
+    } else {
+      setRequests([]);
     }
     await Promise.all(tasks);
     if (run === generation.current) { setReady(true); setLoadedKey(key); }
@@ -207,6 +218,25 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
     // d’annonces publiques. Le compte courant doit toujours être admin.
     const result: SiteNotice[] = user?.role === "admin" && !loading && loadedKey === key
       ? adminNotices.filter(notice => !dismissed.includes(notice.id)) : [];
+    if (user && !loading && loadedKey === key) {
+      for (const request of requests) {
+        if (request.status !== "accepted" && request.status !== "rejected") continue;
+        const id = `request-${request.id}-${request.status}-${request.updatedAt}`;
+        if (dismissed.includes(id)) continue;
+        const accepted = request.status === "accepted";
+        result.push({
+          id,
+          kind: "request",
+          title: `Demande ${accepted ? "acceptée" : "refusée"} · ${request.title}`,
+          body: request.adminNote || (accepted
+            ? "Ta demande a été acceptée par l’équipe CornFlix."
+            : "Ta demande a été refusée par l’équipe CornFlix."),
+          href: "/demandes",
+          linkLabel: "Voir mes demandes",
+          level: accepted ? "success" : "warning",
+        });
+      }
+    }
     if (!user || user.preferences.notifications.announcements) {
       result.push(...announcements
         .filter((item) => item.active && !dismissed.includes(item.id))
@@ -215,11 +245,11 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
     if (user?.preferences.notifications.newEpisodes) {
       const followed = new Set(watchlist);
       const freshAfter = Date.now() - 14 * 24 * 60 * 60_000;
-      const groupedEpisodes = new Map<string, { episode: RecentEpisode; languages: Set<"vf" | "vostfr"> }>();
+      const groupedEpisodes = new Map<string, { episode: RecentEpisode; languages: Set<"vf" | "vostfr" | "vo"> }>();
       for (const episode of episodes) {
         if (!followed.has(episode.id) || episode.updatedAt < freshAfter) continue;
         const id = `episode-${episode.id}-${episode.season}-${episode.number}`;
-        const group = groupedEpisodes.get(id) ?? { episode, languages: new Set<"vf" | "vostfr">() };
+        const group = groupedEpisodes.get(id) ?? { episode, languages: new Set<"vf" | "vostfr" | "vo">() };
         if (episode.updatedAt > group.episode.updatedAt) group.episode = episode;
         for (const language of episode.availableLanguages ?? [episode.language]) group.languages.add(language);
         groupedEpisodes.set(id, group);
@@ -229,6 +259,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
         const available = [
           ...(languages.has("vf") ? ["VF"] : []),
           ...(languages.has("vostfr") ? ["VOSTFR"] : []),
+          ...(languages.has("vo") ? ["VO"] : []),
         ];
         result.push({
           id,
@@ -251,7 +282,7 @@ export function AnnouncementsProvider({ children }: { children: React.ReactNode 
       });
     }
     return result;
-  }, [adminNotices, announcements, dismissed, episodes, recentAnime, user, watchlist, loading, loadedKey, key]);
+  }, [adminNotices, announcements, dismissed, episodes, recentAnime, requests, user, watchlist, loading, loadedKey, key]);
 
   const value = useMemo<AnnouncementsState>(
     () => ({ announcements, notices, testNotice, ready: ready && !loading && loadedKey === key, dismissed, dismiss, refresh, refreshAdminNotices, testNotifications }),

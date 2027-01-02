@@ -1,4 +1,5 @@
 import { audioCode, singleVersion } from "../audio-language";
+import { isIncompleteDuration, playlistVodDuration } from "../stream-duration";
 /**
  * Résolveurs d'embeds → flux jouables (portage TypeScript ciblé de
  * `gowaru-nuvio-providers/src/utils/resolvers.js`).
@@ -19,12 +20,16 @@ export type ResolvedStream = {
   type: "hls" | "mp4" | "dash";
   headers: Record<string, string>;
   quality: string | null;
+  /** Durée confirmée par une playlist VOD terminée (secondes). */
+  durationSeconds?: number;
   /** Résolutions proposées par le master HLS (`720p`, `1080p`…). */
   qualities?: string[];
   /** Pistes (sous-titres, audio) trouvées dans l'embed du provider. */
   tracks?: import("./types").ProviderTracks;
   /** Master HLS signé : seul fichier qui déclare les pistes audio. */
   masterUrl?: string | null;
+  /** Transformation serveur à appliquer par le proxy (MP4 Abyss, direct ou chunké). */
+  decrypt?: "abyss-mp4" | "abyss-chunk";
 };
 
 /**
@@ -55,6 +60,7 @@ async function resolveLulustream(url: string, signal?: AbortSignal): Promise<Res
         headers: { "User-Agent": BROWSER_UA },
         quality: qualities.at(-1) ?? null,
         qualities,
+        durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined),
         tracks: playlistAudioTracks(master?.ok ? master.text : undefined),
       };
     }
@@ -109,7 +115,7 @@ export function masterAudioTracks(master: string): Array<{ name: string; lang: s
   for (const line of master.split(/\r?\n/)) {
     if (!/^#EXT-X-MEDIA:/i.test(line) || !/TYPE=AUDIO/i.test(line)) continue;
     const name = /NAME="([^"]*)"/i.exec(line)?.[1] ?? "";
-    const lang = /LANGUAGE="([^"]*)"/i.exec(line)?.[1] ?? "";
+    const lang = /[,:]\s*LANGUAGE="([^"]*)"/i.exec(line)?.[1] ?? "";
     const uri = /URI="([^"]*)"/i.exec(line)?.[1] ?? null;
     tracks.push({ name: name || lang.toUpperCase() || `Piste ${tracks.length + 1}`, lang: audioCode(lang, name), uri });
   }
@@ -154,7 +160,7 @@ const resolveAnsembed: Resolver = async (url, signal) => {
   const master = await fetchText(media, { signal, timeoutMs: 5_000, headers });
   const variant = master?.ok ? firstVariant(master.text, media) : null;
   const qualities = master?.ok ? masterQualities(master.text) : [];
-  return { url: media, type: "hls", headers, quality: variant?.quality ?? null, qualities, tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
+  return { url: media, type: "hls", headers, quality: variant?.quality ?? null, qualities, durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined), tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
 };
 
 /**
@@ -228,7 +234,8 @@ const resolveByse: Resolver = async (url, signal) => {
       headers,
       quality: qualities[0] ?? (media.label && /^\d+p$/.test(media.label) ? media.label : null),
       qualities,
-      tracks: playlistAudioTracks(master?.ok ? master.text : undefined),
+      durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined),
+        tracks: playlistAudioTracks(master?.ok ? master.text : undefined),
     };
   } catch {
     return null;
@@ -303,7 +310,7 @@ const resolveUqload: Resolver = async (url, signal) => {
     if (type !== "hls") return { url: absolute, type, headers, quality: null };
     const master = await fetchText(absolute, { signal, timeoutMs: 5_000, headers });
     const variant = master?.ok ? firstVariant(master.text, absolute) : null;
-    return { url: absolute, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
+    return { url: absolute, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined), tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
   }
   return null;
 };
@@ -335,7 +342,7 @@ const resolveVoe: Resolver = async (url, signal) => {
   if (type !== "hls") return { url: media, type, headers, quality: null };
   const master = await fetchText(media, { signal, timeoutMs: 5_000, headers });
   const variant = master?.ok ? firstVariant(master.text, media) : null;
-  return { url: media, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
+  return { url: media, type, headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined), tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
 };
 
 const resolveVidhide: Resolver = async (url, signal) => {
@@ -355,7 +362,7 @@ const resolveVidhide: Resolver = async (url, signal) => {
     const headers = { Referer: new URL(url).origin + "/", Origin: new URL(url).origin };
     const master = await fetchText(absolute, { signal, timeoutMs: 5_000, headers });
     const variant = master?.ok ? firstVariant(master.text, absolute) : null;
-    return { url: absolute, type: "hls", headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
+    return { url: absolute, type: "hls", headers, quality: variant?.quality ?? null, qualities: master?.ok ? masterQualities(master.text) : [], durationSeconds: playlistVodDuration(master?.ok ? master.text : undefined), tracks: playlistAudioTracks(master?.ok ? master.text : undefined) };
   }
   return null;
 };
@@ -405,9 +412,10 @@ async function resolveVidzy(url: string, signal?: AbortSignal): Promise<Resolved
   // dans une page qui n'en a pas, et le flux était perdu.
   let html = "";
   let target = url;
+  const pageOrigin = (() => { try { return new URL(url).origin + "/"; } catch { return "https://vidzy.cc/"; } })();
   {
     const page = await fetchText(target, {
-      headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Accept: "text/html,*/*", Referer: "https://vidzy.cc/" },
+      headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Accept: "text/html,*/*", Referer: pageOrigin },
       signal,
       timeoutMs: 8_000,
     });
@@ -415,10 +423,10 @@ async function resolveVidzy(url: string, signal?: AbortSignal): Promise<Resolved
     html = page.text;
     const embed = /<iframe[^>]+id=["']pf["'][^>]+src=["']([^"']+)["']/i.exec(html)?.[1]
       ?? /<iframe[^>]+src=["']([^"']*\/embed-[^"']+)["']/i.exec(html)?.[1];
-    if (embed && !/vidzy\.cc\/embed-|vidzy\.cc\/e\//i.test(target)) {
+    if (embed && !/vidzy\.(?:cc|live|org)\/embed-|vidzy\.(?:cc|live|org)\/e\//i.test(target)) {
       target = embed.startsWith("http") ? embed : new URL(embed, "https://vidzy.cc/").toString();
       const inner = await fetchText(target, {
-        headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Accept: "text/html,*/*", Referer: "https://vidzy.cc/" },
+        headers: { ...BASE_HEADERS, "User-Agent": BROWSER_UA, Accept: "text/html,*/*", Referer: pageOrigin },
         signal,
         timeoutMs: 8_000,
       });
@@ -426,68 +434,85 @@ async function resolveVidzy(url: string, signal?: AbortSignal): Promise<Resolved
       html = inner.text;
     }
   }
-  const page = { text: html };
+  // Les lecteurs récents écrivent l'URL HLS échappée (`https:\/\/…`) dans
+  // une variable `SRC="…"` : on travaille donc sur une copie déséchappée.
+  const text = html.replace(/\\\//g, "/");
 
-  const media = /sources\s*:\s*\[\s*\{[^}]*?src\s*:\s*["']([^"']+)["']/i.exec(page.text)?.[1]
-    ?? /["'](https?:\/\/[^"']+?\.m3u8[^"']*)["']/i.exec(page.text)?.[1];
+  const media = /sources\s*:\s*\[\s*\{[^}]*?src\s*:\s*["']([^"']+)["']/i.exec(text)?.[1]
+    ?? /["'](https?:\/\/[^"']+?\.m3u8[^"']*)["']/i.exec(text)?.[1];
   if (!media) return null;
 
   // Vidzy sert un master PUBLIC `s1.fsvid.lol/troll/master.m3u8` (bouton
   // « télécharger ») : ce n'est PAS la vidéo, il ne contient que ~13 s.
-  // La vraie piste est le lien HLS signé de l'embed (`v6.vidzy.org/hls2/…`).
-  // On ne garde donc que les URL signées, dans cet ordre de préférence.
-  // Deux formes existent : la playlist de variantes (`…/index.m3u8`) et celle
-  // de segments (`…/index-v1-a1.m3u8`). Le master n'étant pas réécrit par le
-  // proxy, il faut lui donner DIRECTEMENT la playlist de segments, sinon le
-  // navigateur reçoit une playlist de variantes là où il attend des segments
-  // (« Missing Target Duration »).
+  // La vraie piste est le lien HLS signé de l'embed (`v6.vidzy.org/hls2/…`
+  // ou, sur vidzy.live, `u14.vidzy.org/hls/<code>/master.m3u8?s=…&e=…`).
   const candidates = [
-    ...page.text.matchAll(/https?:\/\/[^"'\s]*\/hls2\/[^"'\s]+?\.m3u8[^"'\s]*/gi),
-    ...page.text.matchAll(/https?:\/\/[^"'\s]+\.m3u8\?t=[^"'\s]*/gi),
+    ...text.matchAll(/https?:\/\/[^"'\s]*\/hls2\/[^"'\s]+?\.m3u8[^"'\s]*/gi),
+    ...text.matchAll(/https?:\/\/[^"'\s]*\/hls\/[^"'\s]+?\.m3u8[^"'\s]*/gi),
+    ...text.matchAll(/https?:\/\/[^"'\s]+\.m3u8\?t=[^"'\s]*/gi),
+    ...text.matchAll(/https?:\/\/[^"'\s]+\.m3u8[^"'\s]*/gi),
   ].map((match) => match[0]);
   const masterUrl = candidates[0] ?? null;
   if (!masterUrl) return null;
-  // Le master est signé (`?t=…&s=…&e=…`) : la playlist de segments se
-  // reconstruit à partir de son CHEMIN en gardant la même signature, comme le
-  // fait le lecteur de Vidzy (`…/,code_n,.urlset/index-v1-a1.m3u8` + la query).
-  const signed = (() => {
-    const parsed = new URL(masterUrl);
-    const dir = parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1);
-    // `i`/`sp` sont propres au MASTER : sur la playlist de segments, le CDN
-    // répond une playlist de variantes (aucun `#EXTINF`) -> « Missing Target
-    // Duration ». On repart de la signature (t, s, e, f) et de `fr` seuls.
-    const query = new URLSearchParams();
-    for (const key of ["t", "s", "e", "f", "fr"]) {
-      const value = parsed.searchParams.get(key);
-      if (value) query.set(key, value);
+
+  // Deux générations de Vidzy :
+  //  - `/hls/<code>/master.m3u8?s=…&e=…` (vidzy.live actuel) : c'est déjà un
+  //    master HLS standard ; ses URI enfants doivent recevoir la signature
+  //    (le proxy la propage depuis l'URL parente).
+  //  - `/hls2/…/master.m3u8?t=…` (ancien) : le master n'était pas réécrit, il
+  //    fallait reconstruire la playlist de segments `index-v1-a1.m3u8`.
+  const isDirectMaster = (() => {
+    try {
+      const parsed = new URL(masterUrl);
+      return /^\/hls\/[^/]+\/master\.m3u8$/i.test(parsed.pathname) && parsed.searchParams.has("s");
+    } catch {
+      return false;
     }
-    return `${parsed.origin}${dir}index-v1-a1.m3u8?${query.toString()}`;
   })();
+
+  const signed = isDirectMaster
+    ? masterUrl
+    : (() => {
+      const parsed = new URL(masterUrl);
+      const dir = parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1);
+      // `i`/`sp` sont propres au MASTER : sur la playlist de segments, le CDN
+      // répond une playlist de variantes (aucun `#EXTINF`) -> « Missing Target
+      // Duration ». On repart de la signature (t, s, e, f) et de `fr` seuls.
+      const query = new URLSearchParams();
+      for (const key of ["t", "s", "e", "f", "fr"]) {
+        const value = parsed.searchParams.get(key);
+        if (value) query.set(key, value);
+      }
+      return `${parsed.origin}${dir}index-v1-a1.m3u8?${query.toString()}`;
+    })();
 
   // Le master donne les résolutions proposées au sélecteur de qualité.
   // Le master (`…/master.m3u8`) est le seul fichier qui déclare les pistes
   // audio (VF + japonais pour un même fichier) : on le lit pour ça, même si le
   // flux joué est la playlist de segments.
-  const declaredMasterUrl = (() => {
-    const parsed = new URL(signed);
-    const query = new URLSearchParams();
-    for (const key of ["t", "s", "e", "f", "fr"]) {
-      const value = parsed.searchParams.get(key);
-      if (value) query.set(key, value);
-    }
-    const dir = parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1);
-    return `${parsed.origin}${dir}master.m3u8?${query.toString()}`;
-  })();
-  const master = await fetchText(declaredMasterUrl, { headers: { "User-Agent": BROWSER_UA, Referer: "https://vidzy.cc/" }, signal, timeoutMs: 5_000 });
+  const declaredMasterUrl = isDirectMaster
+    ? masterUrl
+    : (() => {
+      const parsed = new URL(signed);
+      const query = new URLSearchParams();
+      for (const key of ["t", "s", "e", "f", "fr"]) {
+        const value = parsed.searchParams.get(key);
+        if (value) query.set(key, value);
+      }
+      const dir = parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/") + 1);
+      return `${parsed.origin}${dir}master.m3u8?${query.toString()}`;
+    })();
+  const streamHeaders = { "User-Agent": BROWSER_UA, Referer: pageOrigin };
+  const master = await fetchText(declaredMasterUrl, { headers: streamHeaders, signal, timeoutMs: 5_000 });
   const qualities = master?.ok ? masterQualities(master.text) : [];
-  const subtitles = subtitleTracks(page.text, url);
+  const subtitles = subtitleTracks(text, url);
   const audioTracks = master?.ok ? masterAudioTracks(master.text) : [];
   const audioLanguages = audioTracks.map((track) => track.lang);
   const playback = singleVersion(audioLanguages);
   return {
     url: signed,
     type: "hls",
-    headers: { "User-Agent": BROWSER_UA, Referer: "https://vidzy.cc/" },
+    headers: streamHeaders,
     quality: qualities.at(-1) ?? null,
     qualities,
     tracks: {
@@ -561,8 +586,9 @@ export async function resolveProviderStream(
     const direct: ResolvedStream = {
       url: stream.url, type: directType, headers, quality: null,
       qualities: stream.qualities ?? [], tracks: stream.tracks,
+      ...(stream.decrypt ? { decrypt: stream.decrypt } : {}),
     };
-    if (directType === "hls" && stream.language === "vf" && !stream.tracks?.audioLanguages?.length) {
+    if (directType === "hls" && !stream.tracks?.audioLanguages?.length) {
       // Lire le master sert à connaître ses vraies pistes audio/sous-titres.
       // Un échec réseau ou un refus ne doit pas jeter le flux : le proxy
       // saura peut-être le lire, et beaucoup de masters n'ont de toute façon
@@ -571,6 +597,7 @@ export async function resolveProviderStream(
       if (master?.ok && master.text.includes("#EXTM3U")) {
         const qualities = masterQualities(master.text);
         const audio = playlistAudioTracks(master.text);
+        direct.durationSeconds = playlistVodDuration(master.text);
         if (qualities.length) direct.qualities = qualities;
         if (audio) direct.tracks = { ...stream.tracks, ...audio };
       }
@@ -602,4 +629,41 @@ export async function resolveProviderStream(
   } catch {
     return null;
   }
+}
+
+/** Contrôle ciblé des playlists Webflix, sans télécharger les segments vidéo.
+ * Certains lecteurs ne renvoient qu'un extrait sous forme de playlist VOD. */
+export async function inspectHlsDuration(stream: ResolvedStream, signal: AbortSignal, expectedSeconds?: number | null): Promise<number | undefined> {
+  if (stream.durationSeconds !== undefined) return stream.durationSeconds;
+  if (stream.type !== "hls") return undefined;
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(3500)]);
+  const url = stream.masterUrl || stream.url;
+  const options = { headers: stream.headers, signal: budget, redirect: "follow" as const, timeoutMs: 2000 };
+  const manifest = await fetchText(url, options);
+  if (!manifest?.ok) return undefined;
+  const direct = playlistVodDuration(manifest.text);
+  if (direct !== undefined) return direct;
+  const parent = new URL(manifest.url || url);
+  const lines = manifest.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const variants = lines.flatMap((line, index) => line.startsWith("#EXT-X-STREAM-INF:") && lines[index + 1] && !lines[index + 1]!.startsWith("#") ? [lines[index + 1]!] : []);
+  if (!variants.length) return undefined;
+  const unique = [...new Set(variants)];
+  const read = async (target: string) => {
+    const child = new URL(target, parent);
+    if (child.origin === parent.origin) for (const [key, value] of parent.searchParams) {
+      if (!child.searchParams.has(key)) child.searchParams.set(key, value);
+    }
+    const playlist = await fetchText(child.toString(), options);
+    return playlist?.ok ? playlistVodDuration(playlist.text) : undefined;
+  };
+  const first = await read(unique[0]!);
+  if (first === undefined || !isIncompleteDuration(first, expectedSeconds) || unique.length === 1) return first;
+  // Une qualité peut être abîmée alors qu'une autre est complète. Si le master
+  // a de nombreuses variantes ou si le contrôle expire, laisser le lecteur vérifier.
+  if (unique.length > 3) return undefined;
+  const remaining = await Promise.all(unique.slice(1).map(read));
+  const complete = remaining.find(duration => duration !== undefined && !isIncompleteDuration(duration, expectedSeconds));
+  if (complete !== undefined) return complete;
+  if (remaining.some(duration => duration === undefined)) return undefined;
+  return Math.max(first, ...remaining.filter((duration): duration is number => duration !== undefined));
 }

@@ -8,11 +8,16 @@ type Props = {
   label: string;
   icon: ReactNode;
   value: string;
-  options: { value: string; label: string }[];
+  options: { value: string; label: ReactNode; text?: string }[];
   onChange: (value: string) => void;
+  pill?: boolean;
+  /** Préfixe affiché uniquement sur la valeur sélectionnée, pas dans le menu. */
+  prefix?: string;
+  /** Appelé quand une option est survolée ou ciblée au clavier, pour préchauffer le résultat. */
+  onOptionPrefetch?: (value: string) => void;
 };
 
-export function SearchSelect({ label, icon, value, options, onChange }: Props) {
+export function SearchSelect({ label, icon, value, options, onChange, pill = false, prefix, onOptionPrefetch }: Props) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -21,6 +26,9 @@ export function SearchSelect({ label, icon, value, options, onChange }: Props) {
     0,
     options.findIndex((item) => item.value === value),
   );
+  const selectedOption = options[selected];
+  const selectedText = selectedOption?.text
+    ?? (typeof selectedOption?.label === "string" ? selectedOption.label : label);
 
   useEffect(() => {
     if (!open) return;
@@ -76,8 +84,9 @@ export function SearchSelect({ label, icon, value, options, onChange }: Props) {
         ref={trigger}
         aria-haspopup="menu"
         aria-expanded={open}
+        data-selected={value ? "true" : undefined}
         aria-controls={id}
-        aria-label={label + " · " + options[selected].label}
+        aria-label={label + " · " + selectedText}
         popoverTarget={id}
         onClick={(event) => {
           event.preventDefault();
@@ -90,19 +99,28 @@ export function SearchSelect({ label, icon, value, options, onChange }: Props) {
             show();
           }
         }}
-        className={cn(
-          "group flex h-12 w-full items-center gap-2 rounded-xl border px-3 text-left text-[13px] font-semibold transition focus-visible:outline-brand sm:gap-3",
+        className={pill ? cn(
+          "group flex h-10 w-full items-center gap-2 rounded-full border px-4 text-left text-xs font-semibold transition duration-300 ease-out focus-visible:outline-brand",
+          open || value ? "border-brand bg-brand text-white shadow-[0_4px_16px_rgba(165,17,32,0.35)]" : "border-white/10 bg-black/45 text-white/75 backdrop-blur-md hover:border-white/25 hover:bg-white/10 hover:text-white",
+        ) : cn(
+          "group flex h-12 w-full items-center gap-2 rounded-xl border px-3 text-left text-[13px] font-semibold transition duration-300 ease-out focus-visible:outline-brand sm:gap-3",
           open || selected ? "border-brand bg-brand text-white" : "border-line bg-panel text-ink hover:border-brand",
         )}
       >
-        <span className={cn("hidden shrink-0 sm:block", open || selected ? "text-white group-hover:text-brand" : "text-brand-2")}>{icon}</span>
+        {!pill && <span className={cn("hidden shrink-0 sm:block", open || selected ? "text-white group-hover:text-brand" : "text-brand-2")}>{icon}</span>}
         <span className="min-w-0 flex-1 truncate">
-          {!value ? <><span className="sm:hidden">{label}</span><span className="hidden sm:inline">{options[selected].label}</span></> : options[selected].label}
+          {pill
+            ? (prefix ? <>{prefix} {selectedOption?.label}</> : selectedOption?.label)
+            : !value
+              ? <><span className="sm:hidden">{label}</span><span className="hidden sm:inline">{selectedOption?.label}</span></>
+              : selectedOption?.label}
         </span>
         <ChevronDownIcon
           className={cn(
-            "size-4 shrink-0 transition-transform",
-            open || selected ? "text-white group-hover:text-brand" : "text-muted group-hover:text-ink group-focus-visible:text-ink",
+            "size-4 shrink-0 transition-transform duration-200 ease-out",
+            pill
+              ? (open || value ? "text-white" : "text-white/50 group-hover:text-white")
+              : (open || selected ? "text-white group-hover:text-brand" : "text-muted group-hover:text-ink group-focus-visible:text-ink"),
             open && "rotate-180",
           )}
         />
@@ -141,11 +159,13 @@ export function SearchSelect({ label, icon, value, options, onChange }: Props) {
             aria-checked={item.value === value}
             key={item.value}
             tabIndex={-1}
+            onPointerEnter={() => onOptionPrefetch?.(item.value)}
+            onFocus={() => onOptionPrefetch?.(item.value)}
             onClick={() => {
               close();
               onChange(item.value);
             }}
-            className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium hover:bg-panel-2 focus-visible:bg-panel-2 focus-visible:outline-1 focus-visible:outline-brand/60 aria-checked:bg-brand aria-checked:text-white"
+            className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors duration-200 hover:bg-panel-2 focus-visible:bg-panel-2 focus-visible:outline-1 focus-visible:outline-brand/60 aria-checked:bg-brand aria-checked:text-white"
           >
             {item.label}
             {item.value === value && <CheckIcon className="size-4 shrink-0" />}

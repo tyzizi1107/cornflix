@@ -66,7 +66,7 @@ export function warmWatch(href: string, options: WarmOptions = {}) {
   let storedLanguage: string | null = null;
   try { storedLanguage = window.localStorage.getItem("cornflix-player-language"); } catch { /* stockage indisponible */ }
   const preferred = url.searchParams.get("lang") ?? options.preferLanguage ?? storedLanguage;
-  const preference = slug === "film" || preferred === "vf" ? "vf" : "vostfr";
+  const preference = preferred === "vo" || preferred === "vf" || preferred === "vostfr" ? preferred : slug === "film" ? "vf" : "vostfr";
   const prepare = () => {
     if (!options.prepareVideo || options.shouldContinue?.() === false) return;
     const cached = recentStreams.get(key);

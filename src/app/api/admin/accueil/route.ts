@@ -3,7 +3,27 @@ import { getSessionUser } from "@/lib/auth";
 import { isSameOrigin, jsonError, readJson } from "@/lib/api";
 import { catalogueBrowserData } from "@/lib/animes";
 import { parseLayout } from "@/lib/home-editor";
+import { shelfSuggestions } from "@/lib/shelf-suggestions";
 import { homeLayouts } from "@/lib/home-layout";
+
+export async function GET(request: Request) {
+  if ((await getSessionUser())?.role !== "admin") return jsonError(403, "Accès réservé.");
+  const query = (new URL(request.url).searchParams.get("q") ?? "").trim().slice(0, 70);
+  if (query.length < 3) return Response.json({ items: [] }, { headers: { "Cache-Control": "no-store" } });
+  const { items } = await catalogueBrowserData();
+  const picks = shelfSuggestions(items, query, 12);
+  return Response.json(
+    {
+      items: picks.map((item) => ({
+        id: item.id,
+        title: item.titre,
+        poster: item.affiche,
+        year: /^\d{4}/.test(item.date ?? "") ? Number(item.date.slice(0, 4)) : undefined,
+      })),
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
 
 export async function PUT(request: Request) {
   if (!isSameOrigin(request) || (await getSessionUser())?.role !== "admin")

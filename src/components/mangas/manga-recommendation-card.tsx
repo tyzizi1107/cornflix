@@ -6,11 +6,14 @@ import { mangaCoverDisplayUrl, mangaTmdbPoster, MANGA_SCAN_ORIGIN } from "@/lib/
 import { getClientCached } from "@/lib/client-cache";
 import type { MangaInfo } from "@/lib/mangas-types";
 
+import { useHomeCardDisplay } from "@/components/home-card-display";
 import { TitlePoster } from "@/components/title-poster";
 import { useMangaProgress } from "@/lib/manga-library";
 import type { MangaRecommendation } from "@/lib/manga-recommendations";
 
 export function MangaRecommendationCard({ item }: { item: MangaRecommendation }) {
+  const display = useHomeCardDisplay();
+  const landscape = display?.format === "landscape";
   const { progress } = useMangaProgress();
   const [art, setArt] = useState<{ slug: string; titre: string; firstChapterImage: string | null; affiche: string | null; info?: MangaInfo | null } | null>(null);
   const firstChapter = mangaCoverDisplayUrl(item.affiche?.startsWith(`${MANGA_SCAN_ORIGIN}/s2/scans/`) ? item.affiche : null);
@@ -30,12 +33,15 @@ export function MangaRecommendationCard({ item }: { item: MangaRecommendation })
     <Link
       href={`/mangas/${item.slug}`}
       prefetch={false}
-      className="group block w-[148px] shrink-0 snap-start sm:w-[190px] lg:w-[calc((100%-80px)/5)] xl:w-[calc((100%-100px)/6)]"
+      className="group block cf-card-rail"
       aria-label={current?.titre ?? item.titre}
     >
       <TitlePoster
         title={current?.titre ?? item.titre}
-        poster={current?.firstChapterImage ?? firstChapter ?? current?.affiche ?? fallback}
+        poster={current?.firstChapterImage ?? firstChapter ?? (landscape ? current?.info?.banniere ?? item.banniere : null) ?? current?.affiche ?? fallback}
+        homeDisplay={Boolean(display)}
+        displayWidth={display?.width}
+        landscape={landscape}
         fallbackPoster={current?.affiche ?? fallback}
         type={item.type}
         year={current?.info?.year ?? item.year}

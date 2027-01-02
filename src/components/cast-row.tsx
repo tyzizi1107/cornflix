@@ -3,6 +3,7 @@ import { parseCatalogId } from "@/lib/animes";
 import { getCatalogueDocument } from "@/lib/catalogue-db";
 import { imageUrl, tmdbCached } from "@/lib/tmdb";
 import { SectionRow } from "./section-row";
+import { LazyImage } from "./lazy-image";
 
 type Credit = {
   id: number;
@@ -44,7 +45,14 @@ export async function CastRow({ id }: { id: string }) {
           return (
             <ActorLink key={person.id} id={person.id} name={person.name} className="group/person relative w-32 shrink-0 snap-start overflow-hidden rounded-xl focus-visible:outline-brand sm:w-40">
               <div className="relative grid aspect-[3/4] place-items-center bg-black text-xl font-semibold text-muted">
-                {photo ? <img src={photo} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover object-[center_35%] transition-transform duration-300 group-hover/person:scale-105" /> : <img src="/images/distribution-indisponible.png" alt="Photo non disponible" loading="lazy" decoding="async" className="absolute inset-0 size-full object-contain" />}
+                <LazyImage
+                  src={photo}
+                  fallbackSrc="/images/distribution-indisponible.png"
+                  alt=""
+                  fallbackAlt="Photo non disponible"
+                  className="absolute inset-0 size-full object-cover object-[center_35%] transition-[opacity,transform] duration-300 group-hover/person:scale-105"
+                  fallbackClassName="absolute inset-0 size-full object-contain transition-opacity duration-300"
+                />
               </div>
               <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black via-black/80 to-transparent px-3 pb-3 pt-12">
                 <p className="text-sm font-bold leading-tight text-white">{person.name}</p>

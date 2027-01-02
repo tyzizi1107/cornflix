@@ -121,7 +121,7 @@ const CARDS = [
   {
     key: "catalogue" as const,
     title: "Catalogue",
-    description: "Importe les catalogues Miaw et Anime-Sama puis enrichit les fiches avec TMDB.",
+    description: "Importe les catalogues Miaw, Anime-Sama et DessinAnime puis enrichit les fiches avec TMDB.",
     icon: SparklesIcon,
     tag: "Catalogue",
     points: ["Films, séries et animes", "Métadonnées TMDB · reprise automatique par lots"],
@@ -333,20 +333,48 @@ export function WatchPanel() {
       {(busy === "catalogue" || shown?.catalogueSync?.complete === false || shown?.catalogueSync?.coverage) && (
         <section className="rounded-[28px] border border-line bg-panel/55 p-5 sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div><h2 className="text-lg font-black text-white">Import du catalogue</h2><p className="mt-1 text-xs text-muted">{stopping ? "Fin du lot en cours" : busy === "catalogue" ? (waiting ? "En attente du prochain lot · reprise automatique" : "Import en cours") : shown?.catalogueSync?.complete ? "Parcours terminé · couverture à vérifier" : "En attente · reprise disponible"}</p></div>
+            <div><h2 className="text-lg font-black text-white">Import du catalogue</h2><p className="mt-1 text-xs text-muted">{stopping ? "Fin du lot en cours" : busy === "catalogue" ? (waiting ? "En attente du prochain lot · reprise automatique" : "Import en cours") : shown?.catalogueSync?.complete ? "Parcours terminé" : "En attente · reprise disponible"}</p></div>
             {busy === "catalogue" && <button type="button" disabled={stopping} onClick={() => { stopRequested.current = true; setStopping(true); }} className="rounded-full border border-line px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{stopping ? "Pause en cours…" : "Mettre en pause"}</button>}
           </div>
           {shown?.catalogueSync && <p className="mt-4 text-sm text-muted">{shown.catalogueSync.pagesDone ?? 0} / {shown.catalogueSync.pagesTotal ?? 0} parcours terminés · {shown.catalogueSync.pending ?? 0} fiches à enrichir.</p>}
           {shown?.catalogueSync?.coverage && (() => {
             const c=shown.catalogueSync.coverage;
-            const percent=Math.min(100,Math.round(c.miawImported/c.miawReference*100));
             const number=(n:number)=>n.toLocaleString("fr-FR");
-            return <>
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-white">
-                <span>Miaw · {number(c.miawImported)} / {number(c.miawReference)} fiches locales</span><span className="text-brand-2">{percent} %</span>
-              </div>
-              <div role="progressbar" aria-label="Couverture Miaw" aria-valuenow={percent} aria-valuemax={100} aria-valuemin={0} className="mt-2 h-2.5 overflow-hidden rounded-full bg-bg">
+            const percentFor=(imported:number,unmatched:number,discovered:number)=>discovered>0?Math.min(100,Math.round((imported+unmatched)/discovered*100)):0;
+            const miawPercent=percentFor(c.miawImported,c.miawUnmatched??0,c.miawDiscovered);
+            const animeSamaPercent=percentFor(c.animeSamaImported,c.animeSamaUnmatched??0,c.animeSamaDiscovered);
+            const dessinAnimeImported=c.dessinAnimeImported??0;
+            const dessinAnimeUnmatched=c.dessinAnimeUnmatched??0;
+            const dessinAnimeDiscovered=c.dessinAnimeDiscovered??0;
+            const dessinAnimePercent=percentFor(dessinAnimeImported,dessinAnimeUnmatched,dessinAnimeDiscovered);
+            const progress=(label:string,percent:number)=>(
+              <div role="progressbar" aria-label={label} aria-valuenow={percent} aria-valuemax={100} aria-valuemin={0} className="mt-2 h-2.5 overflow-hidden rounded-full bg-bg">
                 <div className="h-full rounded-full bg-brand transition-[width] duration-500" style={{width:`${percent}%`}} />
+              </div>
+            );
+            return <>
+              <div className="mt-5 space-y-4">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-white">
+                    <span>Miaw · {number(c.miawImported)} fiches locales</span><span className="text-brand-2">{miawPercent} %</span>
+                  </div>
+                  {progress("Couverture Miaw", miawPercent)}
+                  <p className="mt-1.5 text-[11px] text-muted">{number(c.miawDiscovered)} entrées recensées · {number(c.miawUnmatched??0)} sans correspondance</p>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-white">
+                    <span>Anime-Sama · {number(c.animeSamaImported)} fiches locales</span><span className="text-brand-2">{animeSamaPercent} %</span>
+                  </div>
+                  {progress("Couverture Anime-Sama", animeSamaPercent)}
+                  <p className="mt-1.5 text-[11px] text-muted">{number(c.animeSamaDiscovered)} entrées recensées · {number(c.animeSamaUnmatched??0)} sans correspondance</p>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-white">
+                    <span>DessinAnime · {number(dessinAnimeImported)} fiches locales</span><span className="text-brand-2">{dessinAnimePercent} %</span>
+                  </div>
+                  {progress("Couverture DessinAnime", dessinAnimePercent)}
+                  <p className="mt-1.5 text-[11px] text-muted">{number(dessinAnimeDiscovered)} entrées recensées · {number(dessinAnimeUnmatched)} sans correspondance</p>
+                </div>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <ResultMetric label="Miaw recensés" value={c.miawDiscovered} detail="entrées dans l’inventaire" />
@@ -354,7 +382,7 @@ export function WatchPanel() {
                 <ResultMetric label="En commun" value={c.overlap} detail="fiches comptées une seule fois" />
                 <ResultMetric label="Catalogue CornFlix" value={shown.catalogueSync.totalVisible} detail="fiches locales distinctes" />
               </div>
-              <p className="mt-3 text-xs text-muted">Référence Miaw : {number(c.miawReference)} résultats constatés. Un même titre présent sur plusieurs sources reste une seule fiche.</p>
+              <p className="mt-3 text-xs text-muted">Référence Miaw : {number(c.miawReference)} résultats constatés. Les entrées sans correspondance TMDB sont comptées comme traitées. Un même titre présent sur plusieurs sources reste une seule fiche.</p>
             </>;
           })()}
         </section>

@@ -1,6 +1,7 @@
 import { declaredVersion } from "../audio-language";
 /**
- * Webflix (`webflix.life`) — films et séries, VF et VOSTFR.
+ * Webflix (`webflix.quest`, ancien domaine `webflix.life`) — films et séries,
+ * VF et VOSTFR.
  *
  * Le site est une SPA : tout vient d'une API JSON publique, sans Cloudflare :
  *
@@ -22,6 +23,7 @@ import { declaredVersion } from "../audio-language";
  *    résolus ; les autres sont ignorés (un embed non résolu ne se lit pas).
  */
 
+import { resolveHeiwaStreams } from "./miaw-extra";
 import {
   BASE_HEADERS,
   BROWSER_UA,
@@ -35,7 +37,208 @@ import {
   type ProviderStream,
 } from "./types";
 
-const SITE = "https://webflix.life";
+const SITE = "https://webflix.quest";
+const HEIWA_SITE = "https://heiwastream.fr";
+
+function webflixSite(context: ProviderContext): string {
+  return (context.providerSite ?? SITE).replace(/\/+$/, "");
+}
+
+function webflixTitle(context: ProviderContext, season: number, episode: number, language?: ProviderLanguage): string {
+  const base = context.exactTitle ?? context.titles[0] ?? "Webflix";
+  const suffix = context.mediaType === "movie" ? "" : ` S${season}E${episode}`;
+  const lang = language ? ` ${language === "vf" ? "VF" : "VOSTFR"}` : "";
+  return `${base}${suffix}${lang}`;
+}
+
+/** Langue annoncée par les lecteurs Webflix (`VF`, `VFQ`, `VOSTFR`, …). */
+function webflixLanguage(value: string | null | undefined): ProviderLanguage | null {
+  const raw = String(value ?? "").trim().toUpperCase();
+  if (!raw) return null;
+  if (raw.includes("VOSTFR") || raw.includes("SUBFR") || raw.includes("SUB FR")) return "vostfr";
+  if (/\b(?:VF|VFQ|VFF|TRUEFRENCH|FRENCH|FR|FRA)\b/.test(raw)) return "vf";
+  // « VO » seul est une version originale sans garantie de sous-titres FR.
+  return null;
+}
+
+function webflixTmdbParams(context: ProviderContext, season: number, episode: number): URLSearchParams {
+  const query = new URLSearchParams();
+  if (context.mediaType === "movie") {
+    query.set("type", "movie");
+    query.set("tmdb_id", String(context.tmdbId));
+  } else {
+    query.set("type", "episode");
+    query.set("tmdb_id", String(context.tmdbId));
+    query.set("season", String(season));
+    query.set("episode", String(episode));
+  }
+  return query;
+}
+
+/**
+ * Lecteur Heiwa de Webflix : les fiches `/tmdb/series/<id>` et
+ * `/tmdb/movie/<id>` existent même quand le titre n'est pas dans le catalogue
+ * `/api/series` (Mr Bean : la série animée, TMDB 2530, par exemple). Webflix
+ * passe alors par son lecteur Heiwa par identifiant TMDB, sans embed dans la
+ * fiche. On interroge donc Heiwa directement avec le même identifiant.
+ */
+async function extractWebflixHeiwaStreams(context: ProviderContext): Promise<ProviderStream[]> {
+  const tmdbId = Number(context.tmdbId);
+  if (!Number.isFinite(tmdbId) || tmdbId <= 0) return [];
+  const season = Math.max(1, Number(context.season ?? 1));
+  const episode = Math.max(1, Number(context.episode ?? 1));
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const suffix = context.mediaType === "movie"
+    ? `/embed/movie/${tmdbId}`
+    : `/embed/tv/${tmdbId}/s${pad(season)}e${pad(episode)}`;
+  const titles = new Map<ProviderLanguage, string>([
+    ["vf", webflixTitle(context, season, episode, "vf")],
+    ["vostfr", webflixTitle(context, season, episode, "vostfr")],
+  ]);
+  const streams: ProviderStream[] = [];
+  const seen = new Set<string>();
+  const languages: ProviderLanguage[] = ["vf", "vostfr"];
+  const results = await Promise.allSettled(languages.map(async (language) => {
+    const found = await resolveHeiwaStreams(`${HEIWA_SITE}${suffix}?lang=${language}`, context.signal);
+    return { language, found };
+  }));
+  for (const result of results) {
+    if (result.status !== "fulfilled") continue;
+    const { language, found } = result.value;
+    for (const extra of found) {
+      const key = `${extra.url}|${language}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      streams.push({
+        url: extra.url,
+        provider: "webflix",
+        source: `Webflix · Heiwa${extra.host ? ` (${extra.host})` : ""}`,
+        language,
+        format: extra.format,
+        tracks: extra.tracks,
+        qualities: extra.qualities,
+        headers: extra.headers ?? {},
+        title: titles.get(language) ?? webflixTitle(context, season, episode, language),
+        providerSeason: context.mediaType === "movie" ? undefined : season,
+        providerEpisode: context.mediaType === "movie" ? undefined : episode,
+        tmdbSeason: context.mediaType === "movie" ? undefined : season,
+        tmdbEpisode: context.mediaType === "movie" ? undefined : episode,
+        startAt: extra.startAt,
+        clipDuration: extra.clipDuration,
+      });
+    }
+  }
+  return streams;
+}
+
+type WfFastfluxPayload = {
+  success?: boolean;
+  available?: boolean;
+  data?: {
+    url?: string;
+    language?: string;
+    quality?: string;
+  } | null;
+};
+
+/**
+ * Blinkflux / Fastflux (lecteur « S4 » de Webflix) : l'API par TMDB renvoie
+ * directement un MP4 (`data.url`) avec sa langue et sa qualité.
+ */
+async function extractWebflixFastfluxStreams(context: ProviderContext): Promise<ProviderStream[]> {
+  const tmdbId = Number(context.tmdbId);
+  if (!Number.isFinite(tmdbId) || tmdbId <= 0) return [];
+  const site = webflixSite(context);
+  const season = Math.max(1, Number(context.season ?? 1));
+  const episode = Math.max(1, Number(context.episode ?? 1));
+  const payload = await getJson<WfFastfluxPayload>(
+    site,
+    `/api/fastflux?${webflixTmdbParams(context, season, episode).toString()}`,
+    context.signal,
+  );
+  const url = payload?.data?.url;
+  if (!payload?.success || !payload.available || !url || !/^https?:\/\//i.test(url)) return [];
+  const declared = webflixLanguage(payload.data?.language);
+  // Une fiche « VO » seule n'est pas exploitable comme VF/VOSTFR.
+  if (payload.data?.language && !declared) return [];
+  const language = declared ?? "vf";
+  const quality = payload.data?.quality && !/^unknown$/i.test(payload.data.quality)
+    ? payload.data.quality
+    : undefined;
+  return [{
+    url,
+    provider: "webflix",
+    source: "Webflix · Fastflux",
+    language,
+    format: "mp4",
+    qualities: quality ? [quality] : undefined,
+    // Sans Referer, le proxy Fastflux renvoie une page Telegram.
+    headers: { Referer: `${site}/` },
+    title: webflixTitle(context, season, episode, language),
+    providerSeason: context.mediaType === "movie" ? undefined : season,
+    providerEpisode: context.mediaType === "movie" ? undefined : episode,
+    tmdbSeason: context.mediaType === "movie" ? undefined : season,
+    tmdbEpisode: context.mediaType === "movie" ? undefined : episode,
+  }];
+}
+
+type WfBlypboxPayload = {
+  available?: boolean;
+  url?: string;
+  preferredUrl?: string;
+  lang?: string;
+  languages?: Array<{ lang?: string; label?: string; url?: string }>;
+};
+
+/**
+ * Blypbox / Cinebig (lecteur « Blypbox » de Webflix) : API de catalogue par
+ * TMDB, avec un MP4 direct. Le CDN exige le Referer de Webflix.
+ */
+async function extractWebflixBlypboxStreams(context: ProviderContext): Promise<ProviderStream[]> {
+  const tmdbId = Number(context.tmdbId);
+  if (!Number.isFinite(tmdbId) || tmdbId <= 0) return [];
+  const site = webflixSite(context);
+  const season = Math.max(1, Number(context.season ?? 1));
+  const episode = Math.max(1, Number(context.episode ?? 1));
+  const payload = await getJson<WfBlypboxPayload>(
+    site,
+    `/api/blypbox-catalog/source?${webflixTmdbParams(context, season, episode).toString()}`,
+    context.signal,
+  );
+  if (!payload?.available) return [];
+  const candidates: Array<{ url: string; lang?: string }> = [];
+  for (const entry of payload.languages ?? []) {
+    if (entry?.url && /^https?:\/\//i.test(entry.url)) {
+      candidates.push({ url: entry.url, lang: entry.lang ?? entry.label });
+    }
+  }
+  for (const url of [payload.preferredUrl, payload.url]) {
+    if (url && /^https?:\/\//i.test(url)) candidates.push({ url, lang: payload.lang });
+  }
+  const seen = new Set<string>();
+  const streams: ProviderStream[] = [];
+  for (const candidate of candidates) {
+    if (seen.has(candidate.url)) continue;
+    seen.add(candidate.url);
+    const declared = webflixLanguage(candidate.lang);
+    if (candidate.lang && !declared) continue;
+    const language = declared ?? "vf";
+    streams.push({
+      url: candidate.url,
+      provider: "webflix",
+      source: "Webflix · Blypbox",
+      language,
+      format: /\.mp4(?:$|[?#])/i.test(candidate.url) ? "mp4" : undefined,
+      headers: { Referer: `${site}/`, Origin: new URL(site).origin },
+      title: webflixTitle(context, season, episode, language),
+      providerSeason: context.mediaType === "movie" ? undefined : season,
+      providerEpisode: context.mediaType === "movie" ? undefined : episode,
+      tmdbSeason: context.mediaType === "movie" ? undefined : season,
+      tmdbEpisode: context.mediaType === "movie" ? undefined : episode,
+    });
+  }
+  return streams;
+}
 
 async function getJson<T>(site: string, path: string, signal?: AbortSignal): Promise<T | null> {
   const response = await fetchText(`${site}${path}`, {
@@ -142,7 +345,7 @@ async function findSerie(site: string, context: ProviderContext, signal: AbortSi
   return detail;
 }
 
-export async function extractWebflixStreams(context: ProviderContext): Promise<ProviderStream[]> {
+async function extractWebflixCatalogStreams(context: ProviderContext): Promise<ProviderStream[]> {
   const { signal, mediaType } = context;
   const site = (context.providerSite ?? SITE).replace(/\/+$/, "");
 
@@ -168,7 +371,10 @@ export async function extractWebflixStreams(context: ProviderContext): Promise<P
     if (!bestSlug) return [];
     const movie = await getJson<WfMovie>(site, `/api/movies?slug=${encodeURIComponent(bestSlug.slug)}`, signal);
     if (!movie) return [];
-    if (Number(context.tmdbId) > 0 && Number(movie.tmdb_id) !== Number(context.tmdbId)) return [];
+    // L'API films de Webflix n'expose pas toujours `tmdb_id` (absent sur
+    // webflix.quest) : on ne rejette que lorsqu'un identifiant est fourni et
+    // qu'il désigne une autre fiche. Le titre + l'année ont déjà filtré.
+    if (Number(context.tmdbId) > 0 && Number(movie.tmdb_id) > 0 && Number(movie.tmdb_id) !== Number(context.tmdbId)) return [];
     return moviePlayers(movie).map((player) => ({
       url: player.url,
       provider: "webflix",
@@ -230,6 +436,36 @@ export async function extractWebflixStreams(context: ProviderContext): Promise<P
     if (streams.length > 0) break;
   }
   return streams;
+}
+
+function dedupeStreams(groups: ProviderStream[][]): ProviderStream[] {
+  const streams: ProviderStream[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const stream of group) {
+      const key = `${stream.url}|${stream.language}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      streams.push(stream);
+    }
+  }
+  return streams;
+}
+
+export async function extractWebflixStreams(context: ProviderContext): Promise<ProviderStream[]> {
+  // Les lecteurs du catalogue, Fastflux et Blypbox ne consomment pas le quota
+  // journalier de Heiwa. On ne contacte Heiwa qu'en dernier recours : les
+  // fiches absentes du catalogue Webflix (Mr Bean : la série animée, par ex.)
+  // n'ont que ce lecteur, et le quota est partagé par toute l'instance.
+  const primary = await Promise.all([
+    extractWebflixCatalogStreams(context).catch(() => []),
+    extractWebflixFastfluxStreams(context).catch(() => []),
+    extractWebflixBlypboxStreams(context).catch(() => []),
+  ]);
+  const streams = dedupeStreams(primary);
+  if (streams.length > 0) return streams;
+  const heiwa = await extractWebflixHeiwaStreams(context).catch(() => []);
+  return dedupeStreams([streams, heiwa]);
 }
 
 export const __webflixInternals = { titleScore, moviePlayers, episodePlayers, languageOf };

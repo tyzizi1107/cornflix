@@ -12,6 +12,8 @@ type Props = {
   isHls: boolean;
   duration: number;
   currentTime: number;
+  /** Décalage du média quand le flux contient plusieurs épisodes. */
+  startAt?: number;
   disabled?: boolean;
   formatTime: (seconds: number, showHours?: boolean) => string;
   /** Affiche le temps écoulé à gauche et la durée totale à droite, au-dessus de la barre. */
@@ -38,11 +40,13 @@ export function PlayerProgress({
   isHls,
   duration,
   currentTime,
+  startAt = 0,
   disabled = false,
   formatTime,
   showTimeLabels = false,
   segments = [],
 }: Props) {
+  const clipStart = Math.max(0, Number(startAt) || 0);
   const trackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previewVideoRef = useRef<HTMLVideoElement>(null);
@@ -111,11 +115,11 @@ export function PlayerProgress({
     if (target === null || !video) return;
     lastSeekAtRef.current = performance.now();
     try {
-      video.currentTime = target;
+      video.currentTime = clipStart + target;
     } catch {
       // Média pas encore prêt : la prochaine interaction réessaiera.
     }
-  }, [videoRef]);
+  }, [videoRef, clipStart]);
 
   /** Déplace la vidéo pendant le glissement, sans la bombarder de seeks. */
   const scheduleSeek = useCallback((time: number, immediate = false) => {
@@ -144,11 +148,11 @@ export function PlayerProgress({
     const target = previewTargetRef.current;
     if (!video || target === null || !previewReadyRef.current || video.readyState < 1) return;
     try {
-      video.currentTime = target;
+      video.currentTime = clipStart + target;
     } catch {
       // Le média d'aperçu n'est pas encore prêt à se déplacer.
     }
-  }, []);
+  }, [clipStart]);
 
   const seekPreview = useCallback((time: number) => {
     previewTargetRef.current = time;
@@ -196,7 +200,7 @@ export function PlayerProgress({
           const hls = new HlsLib({
             enableWorker: true,
             autoStartLoad: false,
-            startPosition: target,
+            startPosition: clipStart + target,
             maxBufferLength: 8,
             maxMaxBufferLength: 16,
             maxBufferSize: 8 * 1024 * 1024,
@@ -212,7 +216,7 @@ export function PlayerProgress({
             if (!started) {
               started = true;
               try {
-                hls.startLoad(Math.max(0, pending));
+                hls.startLoad(Math.max(0, clipStart + pending));
               } catch {
                 // hls.js relancera au prochain déplacement.
               }
@@ -245,7 +249,7 @@ export function PlayerProgress({
       video.src = playableUrl;
       video.load();
     }
-  }, [applyPreviewTargetNow, isHls, playableUrl]);
+  }, [applyPreviewTargetNow, clipStart, isHls, playableUrl]);
 
   const requestPreview = useCallback((time: number, immediate = false) => {
     if (!playableUrl || previewBrokenRef.current) return;
@@ -329,7 +333,7 @@ export function PlayerProgress({
     const onLoaded = () => {
       const target = previewTargetRef.current;
       if (!previewActiveRef.current || target === null) return;
-      if (Math.abs(video.currentTime - target) < 1.5) {
+      if (Math.abs(video.currentTime - (clipStart + target)) < 1.5) {
         setPreviewLoading(false);
         setPreviewFailed(false);
       }
@@ -347,7 +351,7 @@ export function PlayerProgress({
       video.removeEventListener("loadeddata", onLoaded);
       video.removeEventListener("seeked", onSeeked);
     };
-  }, [applyPreviewTargetNow]);
+  }, [applyPreviewTargetNow, clipStart]);
 
   // Une fois le seek terminé, le temps courant rattrape la position glissée.
   useEffect(() => {

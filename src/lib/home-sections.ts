@@ -1,17 +1,19 @@
+import { WEEKLY_RANKING_TITLE } from "./weekly-ranking";
+
 export type DiscoverHomeSectionId =
   | "discoverClassics"
-  | "discoverThriller"
   | "discoverAnime"
-  | "discoverComedy"
   | "discoverSciFi"
-  | "discoverFamily";
+  | "discoverAction";
 
 export type StaticHomeSectionId =
   | "continueWatching"
   | "continueMangaReading"
   | "mangaRecommendations"
   | "trending"
+  | "topRated"
   | "recentAnime"
+  | "recentMovies"
   | "promo"
   | "calendar"
   | DiscoverHomeSectionId;
@@ -55,21 +57,9 @@ export const DISCOVER_HOME_SECTION_OPTIONS: HomeSectionOption[] = [
     defaultEnabled: true,
   },
   {
-    id: "discoverThriller",
-    label: "Séries à suspense",
-    description: "Séries policières, mystères et thrillers.",
-    defaultEnabled: true,
-  },
-  {
     id: "discoverAnime",
     label: "L’univers des animes",
     description: "Une sélection d’animes du catalogue.",
-    defaultEnabled: true,
-  },
-  {
-    id: "discoverComedy",
-    label: "Soirée comédie",
-    description: "Les comédies à revoir ou découvrir.",
     defaultEnabled: true,
   },
   {
@@ -79,9 +69,9 @@ export const DISCOVER_HOME_SECTION_OPTIONS: HomeSectionOption[] = [
     defaultEnabled: true,
   },
   {
-    id: "discoverFamily",
-    label: "À regarder en famille",
-    description: "Des titres adaptés à toute la famille.",
+    id: "discoverAction",
+    label: "Action et aventure",
+    description: "Films et séries d’action, d’aventure et de guerre.",
     defaultEnabled: true,
   },
 ];
@@ -107,14 +97,26 @@ export const HOME_SECTION_OPTIONS: HomeSectionOption[] = [
   },
   {
     id: "trending",
-    label: "Top 10",
-    description: "Les films, séries et animes les mieux notés.",
+    label: WEEKLY_RANKING_TITLE,
+    description: "Les films, séries et animes tendance sur TMDB ces sept derniers jours, présents sur CornFlix.",
+    defaultEnabled: true,
+  },
+  {
+    id: "topRated",
+    label: "Les mieux notés",
+    description: "Les films, séries et animes les mieux notés du catalogue.",
     defaultEnabled: true,
   },
   {
     id: "recentAnime",
     label: "Ajouts récents",
     description: "Les derniers films, séries, animes et mangas ajoutés au catalogue.",
+    defaultEnabled: true,
+  },
+  {
+    id: "recentMovies",
+    label: "Films récents",
+    description: "Les films sortis ces dernières années, les mieux notés.",
     defaultEnabled: true,
   },
   {
@@ -138,6 +140,7 @@ const LOCKED_CONTENT_SECTIONS = new Set<string>([
   "continueMangaReading",
   "mangaRecommendations",
   "recentAnime",
+  "trending",
 ]);
 
 export function isHomeSectionId(value: unknown): value is HomeSectionId {
@@ -159,7 +162,9 @@ export const DEFAULT_HOME_SECTION_ORDER: Array<StaticHomeSectionId | typeof SHEL
   "mangaRecommendations",
   "trending",
   SHELVES_TOKEN,
+  "topRated",
   "recentAnime",
+  "recentMovies",
   "promo",
   "calendar",
   ...DISCOVER_HOME_SECTION_OPTIONS.map((option) => option.id as DiscoverHomeSectionId),

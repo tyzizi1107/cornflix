@@ -1,6 +1,6 @@
+import { PosterHover } from "./poster-hover";
 import type { ReactNode } from "react";
 import { PosterImage } from "./poster-image";
-import { FigPlayIcon } from "./figma-icons";
 import { CheckIcon } from "./icons";
 import { cn, episodeDuration, remainingTime } from "@/lib/utils";
 import { episodeCompleted } from "@/lib/resume";
@@ -14,17 +14,21 @@ type Props = {
   hideEpisodeImages: boolean;
   showEpisodeDetails: boolean;
   heading?: string;
-  action?: { icon: ReactNode; label: string };
+  large?: boolean;
+  playable?: boolean;
+  action?: { icon: ReactNode; label: string; play?: boolean };
+  /** Icône de lecture au survol, réservée à la liste des épisodes d'une fiche. */
+  showPlay?: boolean;
 };
 
-export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisodeImages, showEpisodeDetails, heading, action }: Props) {
+export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisodeImages, showEpisodeDetails, heading, action, large, playable = true, showPlay = false }: Props) {
   const image = episode.still;
   const watched = episodeCompleted(saved);
   const percent = saved?.duration && saved.position ? Math.min(100, saved.position / saved.duration * 100) : null;
   const remaining = isCurrent || !watched ? remainingTime(saved) : null;
   return (
     <>
-      <div className="relative aspect-[424/167] overflow-hidden rounded-lg bg-panel">
+      <div className={`relative cf-hover-poster ${large ? "cf-home-card-media" : "cf-landscape-media"} overflow-hidden rounded-lg bg-panel`} data-default-format="landscape">
         <PosterImage episode={episode.number}
             src={image}
             alt=""
@@ -33,13 +37,13 @@ export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisode
               hideEpisodeImages && image && "scale-110 blur-xl",
             )}
           />
-        {image && <div className="absolute inset-0 bg-gradient-to-b from-bg/0 via-bg/5 to-bg/95" />}
+        {(remaining !== null || action || watched) && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 to-transparent" />}
+        <PosterHover play={showPlay && (action ? Boolean(action.play) : playable)} />
         <div className="absolute bottom-[25px] left-4 flex items-center gap-3.5">
-          {/* Épisode vu : la coche prend la place du bouton lecture ;
-              sinon le bouton lecture habituel. */}
+          {/* La coche reste visible, même lorsque le bouton de lecture est masqué. */}
           {action ? (
             <>
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">{action.icon}</span>
+              {!action.play && <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white">{action.icon}</span>}
               <span className="text-xs font-medium text-white">{action.label}</span>
             </>
           ) : watched ? (
@@ -50,11 +54,7 @@ export function EpisodeCard({ episode, seasonName, saved, isCurrent, hideEpisode
             >
               <CheckIcon className="h-5 w-5" />
             </span>
-          ) : (
-            <span className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white group-hover/cw:bg-white group-hover/cw:text-brand">
-              <FigPlayIcon className="h-5 w-5" />
-            </span>
-          )}
+          ) : null}
           {!action && remaining !== null && (
             <span className="text-xs font-medium text-white">Il reste {remaining}</span>
           )}

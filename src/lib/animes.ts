@@ -12,6 +12,7 @@ import { classifyMediaType, hasAnimationGenre, isFilm } from "./anime-types";
 import { hdIds, hiddenIds } from "./availability";
 import type { AdminOverride, CatalogueDocument } from "./catalogue-db";
 import { applyFicheOverride, catalogueCollection, getCatalogueDocument, loadCatalogueExclusions, markCatalogueRemoved, summaryFromDocument, withCatalogueVisibility } from "./catalogue-db";
+import { clearCatalogueQueryCache } from "./catalogue-query-cache";
 import {
   queryCatalogueTmdb,
   tmdbGenreStats,
@@ -23,6 +24,7 @@ import { titleMatcher } from "./title-search";
 import { cataloguePage, catalogueNewReleases, catalogueTopRated, tmdbLogo } from "./catalogue-plan";
 import { imageUrl, localeParams, tmdbCached, tmdbTry, ANIMATION_GENRE_ID, JAPAN_COUNTRY, type MediaType } from "./tmdb";
 import { isFrenchSynopsis, TMDB_OVERVIEW_FALLBACK } from "./tmdb-overview";
+import { firstImdbId } from "./introdb-client.mjs";
 
 export type { MediaType };
 
@@ -76,8 +78,8 @@ export type RecentEpisode = {
   season: string;
   number: number;
   titreEpisode: string;
-  language?: "vostfr" | "vf";
-  availableLanguages: Array<"vostfr" | "vf">;
+  language?: "vostfr" | "vf" | "vo";
+  availableLanguages: Array<"vostfr" | "vf" | "vo">;
   updatedAt: number | null;
 };
 
@@ -334,6 +336,7 @@ type TmdbDetail = {
     overview?: string;
   }>;
   alternative_titles?: { titles?: Array<{ iso_3166_1?: string; title?: string }> };
+  imdb_id?: string | null;
   external_ids?: { imdb_id?: string | null };
 };
 
@@ -359,10 +362,13 @@ export type TmdbTitles = {
   titles: string[];
   /** Titre original TMDB (japonais) : dernier recours, jamais en tête. */
   originalTitle?: string;
+  originalLanguage?: string;
   year: string;
   /** Date de première diffusion (AAAA-MM-JJ) : distingue deux adaptations. */
   firstAirDate?: string | null;
   imdbId: string | null;
+  /** Slug DessinAnime de la fiche catalogue, pour le provider du même nom. */
+  dessinAnimeSlug?: string | null;
 };
 
 /** Titres exploitables pour les providers FR (FR, original, alternatifs, IMDb). */
@@ -390,7 +396,8 @@ async function localTitlesForProviders(documentId: string, mediaType: MediaType 
     originalTitle: text(localDoc.originalTitle) || undefined,
     year: String(localDoc.year ?? ""),
     firstAirDate: text(localDoc.startDate) || null,
-    imdbId: null,
+    imdbId: firstImdbId(localDoc.imdbId),
+    dessinAnimeSlug: text(localDoc.dessinAnimeSlug) || null,
   };
 }
 
@@ -413,9 +420,9 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
       { ...localeParams(), append_to_response: "alternative_titles,external_ids" },
       CATALOG_TTL,
     ),
-    getCatalogueDocument(id, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null)
+    getCatalogueDocument(id, { title: 1, originalTitle: 1, titles: 1, dessinAnimeSlug: 1, imdbId: 1 }).catch(() => null)
       .then(row => row || (id !== canonicalId
-        ? getCatalogueDocument(canonicalId, { title: 1, originalTitle: 1, titles: 1 }).catch(() => null)
+        ? getCatalogueDocument(canonicalId, { title: 1, originalTitle: 1, titles: 1, dessinAnimeSlug: 1, imdbId: 1 }).catch(() => null)
         : null)),
   ]);
   if (!detail) return null;
@@ -444,9 +451,11 @@ export async function getTitlesForProviders(id: string): Promise<TmdbTitles | nu
     mediaType: parsed.mediaType,
     titles: [...new Set([...storedTitles, summary.titre, ...summary.autresNoms, ...alternatives].filter(Boolean))],
     originalTitle: text(detail.original_name) || text(detail.original_title) || undefined,
+    originalLanguage: text(detail.original_language) || undefined,
     year: yearOf(summary.date),
     firstAirDate: text(detail.first_air_date) || text(detail.release_date) || null,
-    imdbId: text(detail.external_ids?.imdb_id) || null,
+    imdbId: firstImdbId(detail.external_ids?.imdb_id, detail.imdb_id, stored?.imdbId),
+    dessinAnimeSlug: stored ? text((stored as { dessinAnimeSlug?: unknown }).dessinAnimeSlug) || null : null,
   };
 }
 
@@ -502,7 +511,7 @@ async function buildSeasons(detail: TmdbDetail, tmdbId: number, forHero: boolean
       .filter((episode) => Number(episode.episode_number) > 0)
       .sort((a, b) => Number(a.episode_number) - Number(b.episode_number));
     if (rawEpisodes.length === 0) return null;
-    const imdbId = text(detail.external_ids?.imdb_id) || null;
+    const imdbId = firstImdbId(detail.external_ids?.imdb_id, detail.imdb_id);
     const needsImdb = rawEpisodes.some((episode) => !text(episode.name) || !text(episode.air_date));
     const needsTvmaze = rawEpisodes.some((episode) =>
       !text(episode.name) || !text(episode.air_date) || !text(episode.overview) || !episode.still_path || !episode.runtime,
@@ -834,6 +843,7 @@ export async function removeCatalogueEntry(id: string): Promise<{ id: string; ti
     format: 1,
     miawSlug: 1,
     animeSamaSlug: 1,
+    dessinAnimeSlug: 1,
     mergedFrom: 1,
     mergedInto: 1,
     title: 1,
@@ -1000,7 +1010,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
   // Champs de la fiche nécessaires au lecteur : on évite de rapatrier le
   // document complet (saisons et gros overrides d'épisodes font plus d'1 Mo,
   // soit plusieurs secondes de latence sur une fiche longue comme One Piece).
-  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1, status: 1, franimeTmdbMetadataVersion: 1 } as const;
+  const ficheProjection = { title: 1, titles: 1, adminOverride: 1, miawSeasons: 1, genres: 1, status: 1, franimeTmdbMetadataVersion: 1, imdbId: 1 } as const;
   const storedDocument = (await getCatalogueDocument(catalogId(parsed.mediaType, parsed.tmdbId), ficheProjection).catch(() => null))
     ?? (await getCatalogueDocument(`${parsed.mediaType}-${parsed.tmdbId}`, ficheProjection).catch(() => null));
   // La fiche n'est pas toujours rangée sous `<type>-<tmdbId>` : l'import Miaw
@@ -1077,7 +1087,7 @@ async function loadAnimeDetail(id: string, forHero: boolean): Promise<AnimeDetai
     absoluteEpisode: absoluteEpisodeResolver(seasons),
     // Identifiant IMDb : les repères d'ouverture/générique (IntroDB) se
     // demandent par lui, TMDB le donne dans `external_ids`.
-    imdbId: text(detail.external_ids?.imdb_id) || null,
+    imdbId: firstImdbId(detail.external_ids?.imdb_id, detail.imdb_id, fiche?.imdbId),
     // La correspondance TMDB ↔ sagas des sources vit dans `sources.ts`.
     ...numbering,
   };
@@ -1133,7 +1143,7 @@ async function detailFromLocalDocument(
     absoluteEpisode: absoluteEpisodeResolver(seasons),
     // Identifiant IMDb de la fiche locale : sans lui, IntroDB n'était jamais
     // interrogé pour les fiches ajoutées à la main sans identifiant TMDB.
-    imdbId: text(document.imdbId) || null,
+    imdbId: firstImdbId(document.imdbId),
   };
 }
 
@@ -1676,12 +1686,20 @@ export function clearAnimeCaches(options: { files?: boolean } = {}): void {
     __cornCatalogueEntries?: unknown;
     __cornCatalogueEntriesPending?: unknown;
     __catalogueBrowserRefresh?: unknown;
+    __cornflixTitleIndexVideo?: unknown;
+    __cornflixTitleIndexManga?: unknown;
+    __cornflixTitleIndexVersion?: number;
     cornClearWatchCaches?: () => void;
   };
   if (cacheHost.__catalogueBrowserData instanceof Map) cacheHost.__catalogueBrowserData.clear();
+  // Les suggestions de demandes d’ajout ne doivent pas garder une fiche retirée.
+  delete cacheHost.__cornflixTitleIndexVideo;
+  delete cacheHost.__cornflixTitleIndexManga;
+  cacheHost.__cornflixTitleIndexVersion = (cacheHost.__cornflixTitleIndexVersion ?? 0) + 1;
   delete cacheHost.__cornCatalogueEntries;
   delete cacheHost.__cornCatalogueEntriesPending;
   delete cacheHost.__catalogueBrowserRefresh;
+  clearCatalogueQueryCache();
   if (options.files === false) return;
   void (async () => {
     try {

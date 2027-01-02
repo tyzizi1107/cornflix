@@ -2,6 +2,7 @@
 
 import type { AnnouncementImage } from "@/lib/db-types";
 import { cn } from "@/lib/utils";
+import { LazyImage } from "@/components/lazy-image";
 
 export const ANNOUNCEMENT_IMAGE_EVENT = "cornflix:announcement-image";
 
@@ -12,8 +13,8 @@ export function AnnouncementImages({images,compact=false}:{images?:AnnouncementI
       onClick={()=>window.dispatchEvent(new CustomEvent(ANNOUNCEMENT_IMAGE_EVENT,{detail:{images,index}}))}
       aria-label={`Afficher ${image.name} en grand`} aria-haspopup="dialog"
       className="block cursor-zoom-in overflow-hidden rounded-xl border border-line bg-black/20 transition hover:border-brand/50 focus-visible:outline-2 focus-visible:outline-brand">
-      <img src={image.url} alt={image.name} width={image.width} height={image.height} loading="lazy"
-        className={cn("block w-full object-contain",compact?"max-h-28":"max-h-[420px]")} />
+      <LazyImage src={image.url} alt={image.name} width={image.width} height={image.height}
+        className={cn("block w-full object-contain transition-opacity duration-300",compact?"max-h-28":"max-h-[420px]")} />
     </button>)}
   </div>;
 }

@@ -1,23 +1,11 @@
-import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
-import { MangaBrowser } from "@/components/mangas/manga-browser";
-import { listMangas } from "@/lib/mangas";
-import { loadMangaCovers } from "@/lib/manga-covers";
-
-export const metadata: Metadata = {
-  title: "CornFlix · Mangas",
-  description: "Lisez les scans et webtoons des animes chapitre par chapitre sur CornFlix.",
-};
-
-export const dynamic = "force-dynamic";
-
+// Les anciennes adresses du catalogue manga restent valables.
 export default async function MangasPage({ searchParams }: { searchParams: Promise<{ q?: string; lang?: string; sort?: string }> }) {
   const query = await searchParams;
-  const entries = await listMangas().catch(() => []);
-  const covers = await loadMangaCovers().catch(() => ({}));
-  return (
-    <main className="relative isolate min-h-screen">
-      <MangaBrowser entries={entries} covers={covers} initialQuery={query.q} initialLang={query.lang} initialSort={query.sort} />
-    </main>
-  );
+  const params = new URLSearchParams({ type: "manga" });
+  for (const key of ["q", "lang", "sort"] as const) {
+    if (typeof query[key] === "string" && query[key]) params.set(key, query[key]);
+  }
+  redirect(`/catalogue?${params.toString()}`);
 }

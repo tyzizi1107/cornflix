@@ -211,7 +211,7 @@ export function PreferencesPanel({ options }: { options?: HomeSectionOption[] })
               <p className="mb-2 text-sm font-semibold">Langue par défaut</p>
               <SearchSelect label="Langue par défaut" icon={null} value={preferences.preferredLanguage}
                 onChange={value => update("preferredLanguage", value as Preferences["preferredLanguage"])}
-                options={[{ value: "auto", label: "Automatique · VOSTFR puis VF" }, { value: "vostfr", label: "VOSTFR" }, { value: "vf", label: "VF" }]} />
+                options={[{ value: "auto", label: "Automatique · VOSTFR puis VF" }, { value: "vostfr", label: "VOSTFR" }, { value: "vf", label: "VF" }, { value: "vo", label: "VO" }]} />
             </div>
           </div>
           <div className="mt-4 border-t border-line pt-1">

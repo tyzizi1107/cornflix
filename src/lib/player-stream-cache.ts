@@ -12,14 +12,21 @@ export type StreamItem = {
   providerSite?: string;
   readerName?: string;
   readerHost?: string;
-  language: "vf" | "vostfr";
+  language: "vf" | "vostfr" | "vo";
   languageLabel: string;
+  originalLanguage?: string;
+  expectedDurationSeconds?: number | null;
+  durationSeconds?: number;
   quality?: string | null;
   qualities?: string[];
   type: "hls" | "mp4" | "dash";
   title: string;
   /** Master HLS du provider (déclare les pistes audio) au lieu des segments. */
   masterUrl?: string | null;
+  /** Fichier groupé : secondes à sauter avant le début de cet épisode. */
+  startAt?: number | null;
+  /** Durée de l'épisode dans le fichier, quand il en contient plusieurs. */
+  clipDuration?: number | null;
   /** Pistes du provider : VF/VOSTFR ne sont souvent qu'un choix de piste. */
   tracks?: {
     videoCodec?: string;

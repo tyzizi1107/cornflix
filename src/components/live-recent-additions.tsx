@@ -8,9 +8,10 @@ import type { LiveAddition } from "@/lib/live-additions";
 
 const INTERVAL = 60_000;
 const REFRESH_TIMEOUT = 8_000;
+const MAX_ITEMS = 16;
 
 export function LiveRecentAdditions({ title, initial }: { title: string; initial: LiveAddition[] }) {
-  const [items, setItems] = useState(initial);
+  const [items, setItems] = useState(initial.slice(0, MAX_ITEMS));
   useEffect(() => {
     let closed = false, timer: ReturnType<typeof setTimeout> | undefined;
     let active: AbortController | undefined;
@@ -27,7 +28,7 @@ export function LiveRecentAdditions({ title, initial }: { title: string; initial
         if (res.ok) {
           const data = await res.json() as { items?: LiveAddition[]; checkedAt?: Record<string, number> };
           // Un résultat vide (source indisponible) ne doit pas effacer le rail affiché.
-          if (!closed && Array.isArray(data.items) && data.items.length) setItems(data.items);
+          if (!closed && Array.isArray(data.items) && data.items.length) setItems(data.items.slice(0, MAX_ITEMS));
         }
       } catch { /* Garder le dernier rail connu. */ }
       finally {

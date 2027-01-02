@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 
@@ -26,6 +26,31 @@ type Props = {
  */
 export function ScrollRow({ children, className, label = "la liste", mobileGutter = false, showArrows = true }: Props) {
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const [hasOverflow, setHasOverflow] = useState(true);
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const update = () => {
+      const overflow = scroller.scrollWidth - scroller.clientWidth > 2;
+      setHasOverflow((previous) => (previous === overflow ? previous : overflow));
+    };
+    update();
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    resizeObserver?.observe(scroller);
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(update);
+    mutationObserver?.observe(scroller, { childList: true, subtree: true });
+    window.addEventListener("resize", update);
+    const frame = window.requestAnimationFrame(update);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
+  const arrows = showArrows && hasOverflow;
 
   const scrollBy = (direction: 1 | -1) => {
     const scroller = scrollerRef.current;
@@ -34,32 +59,30 @@ export function ScrollRow({ children, className, label = "la liste", mobileGutte
   };
 
   return (
-    // Gouttière en CSS inline : elle ne dépend d'aucune classe générée, donc
-    // les flèches restent hors du contenu même si le CSS servi est en retard.
     // Sur téléphone (`mobileGutter`), la rangée touche le bord : les flèches
-    // sont masquées là, le glissement au doigt suffit.
+    // sont masquées là, le glissement au doigt suffit. Dès `lg`, une gouttière
+    // de 52 px de chaque côté garde les flèches hors des affiches.
     <div className="group/row relative">
       <div
         ref={scrollerRef}
-        style={{
-          marginInline: `var(--gutter, ${mobileGutter ? "0px" : "48px"})`,
-          scrollPaddingInline: `var(--gutter, ${mobileGutter ? "0px" : "48px"})`,
-        }}
         className={cn(
-          "no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 sm:gap-5",
+          "no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 sm:gap-5 lg:scroll-px-[52px]",
+          arrows
+            ? mobileGutter ? "mx-0 lg:mx-[52px]" : "mx-[48px] lg:mx-[52px]"
+            : "mx-0",
           className,
         )}
       >
         {children}
       </div>
 
-      {showArrows && <>
+      {arrows && <>
       <button
         type="button"
         aria-label={`Faire défiler ${label} vers la gauche`}
         onClick={() => scrollBy(-1)}
         style={{ left: "4px" }}
-        className="absolute top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/70 text-white opacity-0 backdrop-blur-md transition hover:bg-black/90 focus-visible:opacity-100 group-hover/row:opacity-100 lg:grid"
+        className="absolute top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white bg-white text-brand opacity-0 shadow-[0_4px_16px_rgba(165,17,32,0.35)] backdrop-blur-md transition duration-300 ease-out hover:border-brand hover:bg-brand hover:text-white focus-visible:border-brand focus-visible:bg-brand focus-visible:text-white focus-visible:opacity-100 group-hover/row:opacity-100 lg:grid"
       >
         <ChevronLeftIcon className="h-5 w-5" />
       </button>
@@ -68,7 +91,7 @@ export function ScrollRow({ children, className, label = "la liste", mobileGutte
         aria-label={`Faire défiler ${label} vers la droite`}
         onClick={() => scrollBy(1)}
         style={{ right: "4px" }}
-        className="absolute top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/70 text-white opacity-0 backdrop-blur-md transition hover:bg-black/90 focus-visible:opacity-100 group-hover/row:opacity-100 lg:grid"
+        className="absolute top-1/2 z-10 hidden h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white bg-white text-brand opacity-0 shadow-[0_4px_16px_rgba(165,17,32,0.35)] backdrop-blur-md transition duration-300 ease-out hover:border-brand hover:bg-brand hover:text-white focus-visible:border-brand focus-visible:bg-brand focus-visible:text-white focus-visible:opacity-100 group-hover/row:opacity-100 lg:grid"
       >
         <ChevronRightIcon className="h-5 w-5" />
       </button>
