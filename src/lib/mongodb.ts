@@ -232,6 +232,10 @@ async function ensureIndexes(db: Db): Promise<void> {
     safely(catalogue.createIndex({ title: 1 }, { name: "catalogue_title", ...animeOnly }), "catalogue.title"),
     safely(catalogue.createIndex({ originalTitle: 1 }, { name: "catalogue_originalTitle", ...animeOnly }), "catalogue.originalTitle"),
     safely(catalogue.createIndex({ "titles.fr": 1 }, { name: "catalogue_titles_fr", ...animeOnly }), "catalogue.titles.fr"),
+    // Accueil : lectures bornées triées par note, activité ou date d'ajout.
+    safely(catalogue.createIndex({ kind: 1, tmdbRating: -1, popularite: -1, id: 1 }, { name: "catalogue_home_rating", ...animeOnly }), "catalogue.homeRating"),
+    safely(catalogue.createIndex({ kind: 1, sourceActivityAt: -1, id: 1 }, { name: "catalogue_home_activity", ...animeOnly }), "catalogue.homeActivity"),
+    safely(catalogue.createIndex({ kind: 1, createdAt: -1, id: 1 }, { name: "catalogue_home_created", ...animeOnly }), "catalogue.homeCreated"),
     safely(catalogue.createIndex({ retryAt: 1 }, { name: "catalogue_import_retry", partialFilterExpression: { kind: KINDS.catalogueImport } }), "catalogue.importRetry"),
     safely(catalogue.createIndex({ count: -1 }, { name: "catalogue_search_popularity", partialFilterExpression: { kind: KINDS.searchPopularity } }), "catalogue.searchPopularity"),
   ]);

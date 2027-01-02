@@ -7,7 +7,7 @@ import { HomeRanking } from "@/components/home-ranking";
 import { getWeeklyRanking } from "@/lib/weekly-ranking-data";
 import { WEEKLY_RANKING_TITLE } from "@/lib/weekly-ranking";
 import { cachedHomeLayout } from "@/lib/home-layout";
-import { homePins, catalogueNewReleases } from "@/lib/catalogue-plan";
+import { homePins, catalogueNewReleases, homeCatalogueSample } from "@/lib/catalogue-plan";
 import { emptyLayout } from "@/lib/home-editor";
 import { AnimeCard } from "@/components/anime-card";
 import { CalendarTeaser } from "@/components/calendar/calendar-teaser";
@@ -23,7 +23,7 @@ import { HomePromo, promoTiles } from "@/components/home-promo";
 import { HomeSections } from "@/components/home-sections";
 import { SectionRow } from "@/components/section-row";
 import { classifyMediaType, isFilm, firstPlayable, watchHref, type AnimeSummary } from "@/lib/anime-types";
-import { catalogueBrowserData, filterAvailable, getHomeData } from "@/lib/animes";
+import { filterAvailable, getHomeData } from "@/lib/animes";
 import { shelfSectionId, type HomeSectionId } from "@/lib/home-sections";
 import { unstable_cache } from "next/cache";
 
@@ -33,6 +33,20 @@ export const metadata: Metadata = { title: "CornFlix · Accueil" };
 const cachedPins = unstable_cache(homePins, ["home-pins"], {
   revalidate: 300, tags: ["home-layout", "home-data"],
 });
+
+// Les rubriques de l'accueil ne lisent qu'un échantillon borné du catalogue,
+// mémorisé 5 minutes (et invalidé par le tag home-data).
+const cachedHomeCatalogue = unstable_cache(
+  (extraIds: string[]) => homeCatalogueSample(extraIds),
+  ["home-catalogue-sample-v2"],
+  { revalidate: 300, tags: ["home-data"] },
+);
+
+const cachedWeeklyRanking = unstable_cache(
+  getWeeklyRanking,
+  ["home-weekly-ranking-v2"],
+  { revalidate: 1800, tags: ["home-data"] },
+);
 
 export default async function HomePage() {
   const [home, layout] = await Promise.all([
@@ -68,18 +82,26 @@ async function HomeHeroWithPins({ home, layout }: { home: Home; layout: typeof e
 type Home = Awaited<ReturnType<typeof getHomeData>>;
 type Row = { title: string; items: AnimeSummary[]; href?: string };
 
-// Le catalogue possède déjà son propre cache mémoire. Le parcours de 25 000
-// fiches ne doit pas retenir le rendu de la page, même si Mongo est lent.
+/** Identifiants explicitement choisis dans la mise en page de l'accueil. */
+function layoutCatalogueIds(layout: typeof emptyLayout): string[] {
+  const ids = new Set<string>();
+  for (const section of layout.sections) for (const id of section.ids ?? []) if (id) ids.add(id);
+  for (const row of layout.shelves) for (const id of row.ids ?? []) if (id) ids.add(id);
+  return [...ids].sort();
+}
+
+// Seul un échantillon borné et mémorisé du catalogue est lu pour construire les
+// rubriques : plus de parcours des 25 000 fiches à chaque rendu de l'accueil.
 async function loadHomeShelves(home: Home, layout: typeof emptyLayout, fallback: ReturnType<typeof selectShelves>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      catalogueBrowserData().then(catalogue => filterHomeShelves(selectShelves(home, layout, catalogue.items))),
+      cachedHomeCatalogue(layoutCatalogueIds(layout)).then((items) => filterHomeShelves(selectShelves(home, layout, items))),
       new Promise<ReturnType<typeof selectShelves>>(resolve => {
         timer = setTimeout(() => {
           console.warn("[accueil] Catalogue lent : affichage de la sélection de secours.");
           resolve(fallback);
-        }, 12_000);
+        }, 6_000);
       }),
     ]);
   } catch (error) {
@@ -306,7 +328,7 @@ async function RecentAdditions({ title }: { title: string }) {
 }
 
 async function WeeklyRanking({ title }: { title: string }) {
-  const groups = await getWeeklyRanking().catch(() => []);
+  const groups = await cachedWeeklyRanking().catch(() => []);
   return <HomeRanking groups={groups} title={title} />;
 }
 

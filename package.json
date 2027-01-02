@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "veille": "node scripts/veille.mjs",
     "veille:boucle": "node scripts/veille.mjs --minutes=10",
+    "veille:auto": "node scripts/auto-veille.mjs",
     "catalogue:sync": "node scripts/veille.mjs --target=catalogue",
     "catalogue:import": "node scripts/veille.mjs --target=catalogue --complete",
     "donnees:reset": "node --env-file=.env.local scripts/reset-content.mjs",

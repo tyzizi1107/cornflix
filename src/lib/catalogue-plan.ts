@@ -1,6 +1,6 @@
 import { COLLECTIONS, KINDS, getDb, scopedCollection } from "./mongodb";
-import { activityTimestamp, latestActivity, sortCatalogueRecency, recentCatalogueEntries } from "./catalogue-recency.mjs";
-import { summaryFromDocument, getAdminOverrides, loadCatalogueExclusions, catalogueVisibilityClauses, type CatalogueDocument } from "./catalogue-db";
+import { activityTimestamp, latestActivity, sortCatalogueRecency } from "./catalogue-recency.mjs";
+import { summaryFromDocument, getAdminOverrides, catalogueCollection, loadCatalogueExclusions, catalogueVisibilityClauses, withCatalogueVisibility, type CatalogueDocument } from "./catalogue-db";
 import type { AnimeSummary } from "./anime-types";
 import { hiddenIds } from "./availability";
 import type { MediaType } from "./tmdb";
@@ -78,6 +78,15 @@ async function writeEntriesSnapshot(snapshot: { at: number; data: CatalogueEntry
   }
 }
 
+function entryFromDocument(doc: CatalogueDocument): CatalogueEntry {
+  const item = summaryFromDocument(doc);
+  const mediaType: MediaType = item.type.toLowerCase() === "film" || doc.id.startsWith("movie-") ? "movie" : "tv";
+  return {id:doc.id,mediaType,tmdbId:Number(doc.tmdbId ?? /^(?:tv|movie)-(\d+)$/.exec(doc.id)?.[1] ?? 0),
+    slug:doc.miawSlug??doc.animeSamaSlug??doc.dessinAnimeSlug??doc.id,title:item.titre,posterPath:null,year:doc.year??null,voteAverage:item.score,
+    date:item.date,poster:item.affiche,banner:item.banniere,genres:item.genres,synopsis:item.synopsis,aliases:item.autresNoms,
+    anime:item.type.toLowerCase()==="anime",sourceUpdated:latestActivity([doc.sourceActivityAt])??latestActivity([doc.createdAt,doc.updatedAt])};
+}
+
 async function loadCatalogueEntries(): Promise<CatalogueEntry[]> {
   const db = await getDb();
   const docs = await scopedCollection<CatalogueDocument>(db, COLLECTIONS.catalogue, KINDS.anime)
@@ -85,14 +94,7 @@ async function loadCatalogueEntries(): Promise<CatalogueEntry[]> {
       { $and: [{ mergedInto: { $exists: false } }, ...catalogueVisibilityClauses(await loadCatalogueExclusions())] },
       {projection:{seasons:0,miawSeasons:0,franimeSeasons:0,cast:0}},
     ).toArray();
-  return sortCatalogueRecency(docs.map(doc => {
-    const item = summaryFromDocument(doc);
-    const mediaType: MediaType = item.type.toLowerCase() === "film" || doc.id.startsWith("movie-") ? "movie" : "tv";
-    return {id:doc.id,mediaType,tmdbId:Number(doc.tmdbId ?? /^(?:tv|movie)-(\d+)$/.exec(doc.id)?.[1] ?? 0),
-      slug:doc.miawSlug??doc.animeSamaSlug??doc.dessinAnimeSlug??doc.id,title:item.titre,posterPath:null,year:doc.year??null,voteAverage:item.score,
-      date:item.date,poster:item.affiche,banner:item.banniere,genres:item.genres,synopsis:item.synopsis,aliases:item.autresNoms,
-      anime:item.type.toLowerCase()==="anime",sourceUpdated:latestActivity([doc.sourceActivityAt])??latestActivity([doc.createdAt,doc.updatedAt])};
-  }));
+  return sortCatalogueRecency(docs.map(entryFromDocument));
 }
 
 async function refreshCatalogueEntries(host: EntriesHost): Promise<CatalogueEntry[]> {
@@ -350,29 +352,109 @@ export async function cataloguePage(options: {
  * Les nouveautés de Miaw : les fiches les plus récemment ajoutées à son
  * catalogue, séries et films mêlés.
  */
-/** Le hero épinglé ne doit pas attendre la lecture de tout le catalogue. */
+// Ne transfère que les champs utiles aux cartes de l'accueil (pas les saisons,
+// épisodes, casting ni surcharges complètes).
+const HOME_PROJECTION = {
+  _id: 0, id: 1, numero: 1, tmdbId: 1, title: 1, originalTitle: 1, titles: 1, synopsis: 1,
+  genres: 1, format: 1, affiche: 1, afficheSmall: 1, banniere: 1, rating: 1, tmdbRating: 1,
+  startDate: 1, year: 1, sourceActivityAt: 1, createdAt: 1, updatedAt: 1,
+  miawSlug: 1, animeSamaSlug: 1, dessinAnimeSlug: 1,
+  "adminOverride.titre": 1, "adminOverride.synopsis": 1, "adminOverride.affiche": 1,
+  "adminOverride.banniere": 1, "adminOverride.logo": 1, "adminOverride.genres": 1,
+  "adminOverride.autresNoms": 1, "adminOverride.date": 1,
+};
+
+/** Fiche catalogue → carte publique, avec l'identifiant interne stable de l'accueil. */
+function homeSummary(doc: CatalogueDocument): AnimeSummary {
+  return { ...summaryFromDocument(doc), id: doc.id };
+}
+
+/** Le hero épinglé ne lit que les fiches demandées, jamais tout le catalogue. */
 export async function homePins(ids: string[]) {
-  if (!ids.length) return [];
-  const byId = new Map((await siteCatalogueEntries()).map(entry => [entry.id, entry]));
-  const entries = await withoutHidden(ids.flatMap(id => byId.get(id) ?? []));
-  return withLogos(entries, false);
+  const unique = [...new Set(ids.filter((id): id is string => typeof id === "string" && Boolean(id.trim())))];
+  if (!unique.length) return [];
+  const [col, exclusions] = await Promise.all([catalogueCollection(), loadCatalogueExclusions()]);
+  const docs = await col.find(
+    withCatalogueVisibility({ mergedInto: { $exists: false }, id: { $in: unique } }, exclusions),
+    { projection: HOME_PROJECTION },
+  ).toArray();
+  const byId = new Map(docs.map((doc) => [doc.id, homeSummary(doc)]));
+  const items = unique.flatMap((id) => byId.get(id) ?? []);
+  return withoutHidden(items);
 }
 
-async function homeEntries(sort: "recent" | "rating", limit: number) {
-  const size = Math.max(1, Math.min(200, limit));
-  return [...await siteCatalogueEntries()].filter(entry => entry.tmdbId > 0).sort((a,b) => sort === "rating" ? (b.voteAverage ?? 0)-(a.voteAverage ?? 0) : (b.sourceUpdated??"").localeCompare(a.sourceUpdated??"")).slice(0,size);
-}
-
+/** Dernières fiches ajoutées, lues directement en base avec une limite bornée. */
 export async function catalogueNewReleases(limit = 24): Promise<CatalogueNewRelease[]> {
   const size = Math.max(1, Math.min(200, limit));
-  const entries = recentCatalogueEntries(await withoutHidden(await siteCatalogueEntries()),size);
-  const summaries = await withLogos(entries, false);
-  return summaries.map((summary, index) => ({...summary,sourceUpdatedAt:activityTimestamp(entries[index]?.sourceUpdated)||null}));
+  const [col, exclusions] = await Promise.all([catalogueCollection(), loadCatalogueExclusions()]);
+  const windowSize = Math.min(400, Math.max(size + 20, size * 2));
+  const baseFilter = { mergedInto: { $exists: false } };
+  const started = new Date(0);
+  const [byActivity, byCreated] = await Promise.all([
+    col.find(
+      withCatalogueVisibility({ ...baseFilter, sourceActivityAt: { $gte: started } }, exclusions),
+      { projection: HOME_PROJECTION },
+    ).sort({ sourceActivityAt: -1, id: 1 }).limit(windowSize).toArray(),
+    col.find(
+      withCatalogueVisibility({ ...baseFilter, createdAt: { $gte: started } }, exclusions),
+      { projection: HOME_PROJECTION },
+    ).sort({ createdAt: -1, id: 1 }).limit(windowSize).toArray(),
+  ]);
+  const byId = new Map<string, CatalogueDocument>();
+  for (const doc of [...byActivity, ...byCreated]) byId.set(doc.id, doc);
+  const entries = [...byId.values()].map(entryFromDocument)
+    .filter((entry) => activityTimestamp(entry.sourceUpdated) > 0)
+    .sort((a, b) => activityTimestamp(b.sourceUpdated) - activityTimestamp(a.sourceUpdated))
+    .slice(0, size);
+  const kept = await withoutHidden(entries);
+  return kept.map((entry) => ({ ...entryToSummary(entry), sourceUpdatedAt: activityTimestamp(entry.sourceUpdated) || null }));
 }
 
-/** Les mieux notées du plan (`?sort=rating` chez Miaw). */
+/** Les mieux notées, sans charger tout le catalogue. */
 export async function catalogueTopRated(limit = 12): Promise<AnimeSummary[]> {
-  const entries = await withoutHidden(await homeEntries("rating", limit));
-  return withLogos(entries, false);
+  const size = Math.max(1, Math.min(200, limit));
+  const [col, exclusions] = await Promise.all([catalogueCollection(), loadCatalogueExclusions()]);
+  const docs = await col.find(
+    withCatalogueVisibility({
+      mergedInto: { $exists: false },
+      tmdbId: { $gt: 0 },
+      tmdbRating: { $gt: 0 },
+    }, exclusions),
+    { projection: HOME_PROJECTION },
+  ).sort({ tmdbRating: -1, popularite: -1, id: 1 }).limit(Math.min(600, Math.max(size + 30, size * 3))).toArray();
+  const items = docs.map(homeSummary)
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, size);
+  return withoutHidden(items);
+}
+
+/**
+ * Échantillon borné pour les rubriques de l'accueil : les meilleures fiches
+ * suffisent aux groupes et aux découvertes, plus les fiches explicitement
+ * choisies dans la mise en page. Le catalogue complet n'est jamais chargé.
+ */
+export async function homeCatalogueSample(extraIds: string[] = [], limit = 360): Promise<AnimeSummary[]> {
+  const size = Math.max(120, Math.min(800, limit));
+  const uniqueExtra = [...new Set(extraIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim())))];
+  const [col, exclusions] = await Promise.all([catalogueCollection(), loadCatalogueExclusions()]);
+  const [sampleDocs, extraDocs] = await Promise.all([
+    col.find(
+      withCatalogueVisibility({
+        mergedInto: { $exists: false },
+        tmdbRating: { $gt: 0 },
+      }, exclusions),
+      { projection: HOME_PROJECTION },
+    ).sort({ tmdbRating: -1, popularite: -1, id: 1 }).limit(size).toArray(),
+    uniqueExtra.length
+      ? col.find(
+          withCatalogueVisibility({ mergedInto: { $exists: false }, id: { $in: uniqueExtra } }, exclusions),
+          { projection: HOME_PROJECTION },
+        ).toArray()
+      : Promise.resolve([] as CatalogueDocument[]),
+  ]);
+  const byId = new Map<string, AnimeSummary>();
+  for (const doc of [...sampleDocs, ...extraDocs]) byId.set(doc.id, homeSummary(doc));
+  return withoutHidden([...byId.values()]);
 }
 
